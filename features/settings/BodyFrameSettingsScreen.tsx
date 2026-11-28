@@ -4,7 +4,7 @@ import { Feather } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import {
   router } from "expo-router";
-import { useMemo,
+import { type ReactNode, useMemo,
   useState } from "react";
 import {
   Linking,
@@ -18,9 +18,8 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppGuideOverlay } from "@/components/app-guide-overlay";
-import { SectionBlock } from "@/components/section-block";
 import { BodyFrameSheetHandle, BodyFrameSheetHeader } from "@/components/body-frame-sheet";
-import { bodyFrameDesign, bodyFrameSheetDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
+import { bodyFrameAccent, bodyFrameDesign, bodyFrameSheetDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
 import { PRIVACY_POLICY_URL, TERMS_OF_SERVICE_URL } from "@/constants/legal-links";
 import {
   saveAppSettings,
@@ -61,8 +60,8 @@ const settingRowIcons: Record<string, keyof typeof Feather.glyphMap> = {
   "저장 방식": "save",
   "프로젝트 클라우드 백업": "cloud",
   "저장·백업 세부 설정": "archive",
-  "사진 간격": "clock",
-  "출력 규격": "film",
+  "기본 사진 간격": "clock",
+  "기본 화질": "film",
   "화면 모드": "moon",
   "폰트 스타일": "type",
   "글자 크기": "align-left",
@@ -75,6 +74,24 @@ const settingRowIcons: Record<string, keyof typeof Feather.glyphMap> = {
   "이용약관": "file-text"
 };
 
+
+function SettingsSectionBlock({ title, children }: { title: string; children: ReactNode }) {
+  const { palette } = useAppAppearance();
+
+  return (
+    <View style={styles.section}>
+      <View style={styles.sectionHeading}>
+        <View style={styles.sectionAccent} />
+        <Text accessibilityRole="header" style={[styles.sectionTitle, { color: palette.text }]}>
+          {title}
+        </Text>
+      </View>
+      <View style={[styles.sectionCard, { borderColor: palette.line, backgroundColor: palette.line }]}>
+        {children}
+      </View>
+    </View>
+  );
+}
 
 function BodyFrameSettingRow({
   label,
@@ -105,7 +122,6 @@ function BodyFrameSettingRow({
         styles.settingRow,
         wrapValue && styles.settingRowLargeText,
         {
-          borderColor: palette.line,
           backgroundColor: palette.surface,
           opacity: pressed && onPress ? 0.82 : 1
         }
@@ -247,13 +263,10 @@ export default function BodyFrameSettingsScreen() {
         ]}
       >
         <View style={styles.header}>
-          <Text style={[styles.pageTitle, { color: palette.text }]}>설정</Text>
-          <Text numberOfLines={1} style={[styles.pageDetail, { color: palette.muted }]}>
-            촬영·저장·영상·계정 설정
-          </Text>
+          <Text accessibilityRole="header" style={[styles.pageTitle, { color: palette.text }]}>설정</Text>
         </View>
 
-        <SectionBlock title="촬영">
+        <SettingsSectionBlock title="촬영 설정">
           <BodyFrameSettingRow
             label="기준 사진 표시"
             detail="촬영할 때 이전 기록을 기준 사진으로 겹쳐 표시"
@@ -261,10 +274,16 @@ export default function BodyFrameSettingsScreen() {
             onPress={() => setActiveSetting("referencePhotoVisible")}
           />
           <BodyFrameSettingRow
-            label="기준 사진 투명도"
-            detail="촬영 화면에 겹쳐 보이는 기준 사진의 투명도"
-            mark={`${Math.round(settings.overlayOpacity * 100)}%`}
-            onPress={() => setActiveSetting("overlayOpacity")}
+            label="기본 사진 간격"
+            detail="영상 화면에서 사진 간격을 조절합니다."
+            mark="0.1초"
+            onPress={() => router.push("/video-create")}
+          />
+          <BodyFrameSettingRow
+            label="기본 화질"
+            detail="기본은 세로 1080p이며 영상 화면에서 변경합니다."
+            mark="1080p"
+            onPress={() => router.push("/video-create")}
           />
           <BodyFrameSettingRow
             label="촬영 비율"
@@ -272,22 +291,9 @@ export default function BodyFrameSettingsScreen() {
             mark={settings.cameraRatio}
             onPress={() => setActiveSetting("cameraRatio")}
           />
-          <BodyFrameSettingRow
-            label="촬영 세부 설정"
-            detail="가이드, 줌, 저장 범위와 카메라 옵션"
-            mark="열기"
-            onPress={() => router.push("/advanced-settings")}
-          />
-        </SectionBlock>
+        </SettingsSectionBlock>
 
-        <SectionBlock title="저장 및 백업">
-          <BodyFrameSettingRow
-            label="저장 방식"
-            showDetail
-            detail="프로젝트 저장 방식이 설정되지 않은 이전 기록에 적용됩니다."
-            mark={getStorageModeLabel(settings.storageMode)}
-            onPress={() => setActiveSetting("storageMode")}
-          />
+        <SettingsSectionBlock title="데이터 관리">
           <BodyFrameSettingRow
             label="프로젝트 클라우드 백업"
             showDetail={!planEntitlements.canBackupToCloud}
@@ -301,30 +307,63 @@ export default function BodyFrameSettingsScreen() {
               <Text style={[styles.planButtonText, { color: palette.text }]}>백업 플랜 보기</Text>
             </Pressable>
           ) : null}
+        </SettingsSectionBlock>
+
+        <SettingsSectionBlock title="계정 및 이용">
+          <BodyFrameSettingRow
+            label={isLoggedIn ? "내 계정" : "로그인"}
+            showDetail
+            detail={isLoggedIn ? user?.email ?? "로그인된 계정" : "Google 또는 이메일로 로그인"}
+            mark={isLoggedIn ? planEntitlements.label : "무료"}
+            onPress={() => router.push("/account")}
+          />
+          <BodyFrameSettingRow
+            label="플랜 및 Google Play 결제"
+            showDetail
+            detail="Pro/Plus/Expert 구독, 기존 구매 복원과 구독 상태"
+            mark={planEntitlements.label}
+            onPress={() => openPlans("settings")}
+          />
+        </SettingsSectionBlock>
+
+        <SettingsSectionBlock title="고객 지원">
+          <BodyFrameSettingRow
+            label="사용 가이드"
+            detail="바디 프레임의 핵심 사용 방법을 다시 확인합니다."
+            mark="다시 보기"
+            onPress={() => setGuideReplaySignal((value) => value + 1)}
+          />
+        </SettingsSectionBlock>
+
+        <SettingsSectionBlock title="촬영·저장 세부 설정">
+          <BodyFrameSettingRow
+            label="기준 사진 투명도"
+            detail="촬영 화면에 겹쳐 보이는 기준 사진의 투명도"
+            mark={`${Math.round(settings.overlayOpacity * 100)}%`}
+            onPress={() => setActiveSetting("overlayOpacity")}
+          />
+          <BodyFrameSettingRow
+            label="촬영 세부 설정"
+            detail="가이드, 줌, 저장 범위와 카메라 옵션"
+            mark="열기"
+            onPress={() => router.push("/advanced-settings")}
+          />
+          <BodyFrameSettingRow
+            label="저장 방식"
+            showDetail
+            detail="프로젝트 저장 방식이 설정되지 않은 이전 기록에 적용됩니다."
+            mark={getStorageModeLabel(settings.storageMode)}
+            onPress={() => setActiveSetting("storageMode")}
+          />
           <BodyFrameSettingRow
             label="저장·백업 세부 설정"
             detail="사진 화질, 저장 범위, 백업 대상과 복원"
             mark="열기"
             onPress={() => router.push("/advanced-settings")}
           />
-        </SectionBlock>
+        </SettingsSectionBlock>
 
-        <SectionBlock title="변화 영상">
-          <BodyFrameSettingRow
-            label="사진 간격"
-            detail="영상 화면에서 사진 간격을 조절합니다."
-            mark="기본 0.1초"
-            onPress={() => router.push("/video-create")}
-          />
-          <BodyFrameSettingRow
-            label="출력 규격"
-            detail="기본은 세로 1080p이며 영상 화면에서 변경합니다."
-            mark="3:4 · 1080p"
-            onPress={() => router.push("/video-create")}
-          />
-        </SectionBlock>
-
-        <SectionBlock title="화면">
+        <SettingsSectionBlock title="화면">
           <BodyFrameSettingRow
             label="화면 모드"
             detail="다크를 기본으로 라이트/시스템 모드도 지원합니다."
@@ -343,32 +382,9 @@ export default function BodyFrameSettingsScreen() {
             mark={fontSizeLabel[settings.fontSize]}
             onPress={() => setActiveSetting("fontSize")}
           />
-          <BodyFrameSettingRow
-            label="사용 가이드"
-            detail="바디 프레임의 핵심 사용 방법을 다시 확인합니다."
-            mark="다시 보기"
-            onPress={() => setGuideReplaySignal((value) => value + 1)}
-          />
-        </SectionBlock>
+        </SettingsSectionBlock>
 
-        <SectionBlock title="계정 및 플랜">
-          <BodyFrameSettingRow
-            label={isLoggedIn ? "내 계정" : "로그인"}
-            showDetail
-            detail={isLoggedIn ? user?.email ?? "로그인된 계정" : "Google 또는 이메일로 로그인"}
-            mark={isLoggedIn ? planEntitlements.label : "무료"}
-            onPress={() => router.push("/account")}
-          />
-          <BodyFrameSettingRow
-            label="플랜 및 Google Play 결제"
-            showDetail
-            detail="Pro/Plus/Expert 구독, 기존 구매 복원과 구독 상태"
-            mark={planEntitlements.label}
-            onPress={() => openPlans("settings")}
-          />
-        </SectionBlock>
-
-        <SectionBlock title="정보 및 개인정보">
+        <SettingsSectionBlock title="정보 및 개인정보">
           <BodyFrameSettingRow
             label="바디 프레임"
             detail="현재 설치된 앱 버전"
@@ -386,7 +402,7 @@ export default function BodyFrameSettingsScreen() {
             mark="열기"
             onPress={() => void Linking.openURL(TERMS_OF_SERVICE_URL)}
           />
-        </SectionBlock>
+        </SettingsSectionBlock>
       </ScrollView>
 
       <Modal
@@ -555,18 +571,42 @@ const styles = StyleSheet.create({
     gap: 10
   },
   header: {
-    gap: 2
+    alignItems: "center",
+    justifyContent: "center",
+    minHeight: 40
+  },
+  section: {
+    gap: 6
+  },
+  sectionHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8
+  },
+  sectionAccent: {
+    width: 3,
+    height: 15,
+    borderRadius: 2,
+    backgroundColor: bodyFrameAccent
+  },
+  sectionTitle: {
+    fontSize: bodyFrameTypography.caption,
+    fontWeight: "700"
+  },
+  sectionCard: {
+    borderWidth: bodyFrameDesign.borderWidth,
+    borderRadius: bodyFrameDesign.cardRadius,
+    overflow: "hidden",
+    gap: StyleSheet.hairlineWidth
   },
   settingRow: {
-    minHeight: 52,
+    minHeight: 48,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.cardRadius
+    paddingVertical: 6
   },
   settingRowLargeText: {
     flexWrap: "wrap",
@@ -612,11 +652,8 @@ const styles = StyleSheet.create({
   },
   pageTitle: {
     fontSize: bodyFrameTypography.pageTitle,
-    fontWeight: "600"
-  },
-  pageDetail: {
-    fontSize: bodyFrameTypography.body,
-    lineHeight: 20
+    fontWeight: "700",
+    textAlign: "center"
   },
   modalBackdrop: {
     flex: 1,

@@ -92,7 +92,7 @@ test("UI-R07 settings row wraps current values on small screens and modal remain
     "maxHeight: bodyFrameSheetDesign.maxHeight",
     "nestedScrollEnabled"
   ]) assert.ok(settings.includes(token), token);
-  for (const group of ["촬영", "저장 및 백업", "변화 영상", "화면", "계정 및 플랜", "정보 및 개인정보"]) {
+  for (const group of ["촬영 설정", "데이터 관리", "계정 및 이용", "고객 지원", "촬영·저장 세부 설정", "화면", "정보 및 개인정보"]) {
     assert.ok(settings.includes('SectionBlock title="' + group + '"'));
   }
 });

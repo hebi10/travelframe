@@ -24,8 +24,8 @@ const detail = read("features/records/BodyFrameProjectDetailScreen.tsx");
 assert.ok(tabs.includes('studio: "image"') && tabs.includes('video: "film"'));
 assert.ok(settings.includes("const settingRowIcons: Record<string, keyof typeof Feather.glyphMap>"));
 assert.ok(settings.includes("styles.settingRowIcon") && settings.includes("size={18} color={palette.muted}"));
-assert.ok(settings.includes("minHeight: 52") && settings.includes("minHeight: 56"));
-for (const group of ["촬영", "저장 및 백업", "변화 영상", "화면", "계정 및 플랜", "정보 및 개인정보"]) {
+assert.ok(settings.includes("minHeight: 48") && settings.includes("minHeight: 56"));
+for (const group of ["촬영 설정", "데이터 관리", "계정 및 이용", "고객 지원", "촬영·저장 세부 설정", "화면", "정보 및 개인정보"]) {
   assert.ok(settings.includes('SectionBlock title="' + group + '"'));
 }
 assert.ok(settings.includes("saveAppSettings("));

@@ -45,11 +45,12 @@ assert.ok(
 );
 
 for (const group of [
-  "촬영",
-  "저장 및 백업",
-  "변화 영상",
+  "촬영 설정",
+  "데이터 관리",
+  "계정 및 이용",
+  "고객 지원",
+  "촬영·저장 세부 설정",
   "화면",
-  "계정 및 플랜",
   "정보 및 개인정보"
 ]) {
   assert.ok(
@@ -59,11 +60,12 @@ for (const group of [
 }
 
 for (const token of [
-  'label="사진 간격"',
-  'label="출력 규격"',
+  'label="기본 사진 간격"',
+  'label="기본 화질"',
   'label="글자 크기"',
   'label="사용 가이드"',
-  "fontSizeLabel[settings.fontSize]"
+  "fontSizeLabel[settings.fontSize]",
+  "bodyFrameAccent"
 ]) {
   assert.ok(
     settingsSource.includes(token),

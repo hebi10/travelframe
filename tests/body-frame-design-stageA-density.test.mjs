@@ -21,11 +21,11 @@ test("Stage A four screens and optional chart layout parse without changing app 
   }
 });
 
-test("Stage A settings keep six groups and accessible full details with denser rows", () => {
-  for (const section of ["촬영", "저장 및 백업", "변화 영상", "화면", "계정 및 플랜", "정보 및 개인정보"]) {
+test("Stage A settings keep grouped navigation and accessible full details with denser rows", () => {
+  for (const section of ["촬영 설정", "데이터 관리", "계정 및 이용", "고객 지원", "촬영·저장 세부 설정", "화면", "정보 및 개인정보"]) {
     assert.ok(settings.includes('SectionBlock title="' + section + '"'));
   }
-  assert.match(settings, /settingRow:\s*\{[^}]*minHeight:\s*52/);
+  assert.match(settings, /settingRow:\s*\{[^}]*minHeight:\s*48/);
   assert.match(settings, /settingRow:\s*\{[^}]*paddingVertical:\s*6/);
   assert.ok(settings.includes("showDetail && detail"));
   assert.ok(settings.includes("accessibilityHint={onPress ? detail : undefined}"));

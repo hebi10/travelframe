@@ -68,8 +68,8 @@ test("video library and options preserve delete/select/ratio/overlay semantics a
   ]) assert.ok(options.includes(token), token);
 });
 
-test("six settings groups preserve policies and show actionable context without changing storage or account rules", () => {
-  for (const group of ["촬영", "저장 및 백업", "변화 영상", "화면", "계정 및 플랜", "정보 및 개인정보"]) {
+test("settings groups preserve policies and show actionable context without changing storage or account rules", () => {
+  for (const group of ["촬영 설정", "데이터 관리", "계정 및 이용", "고객 지원", "촬영·저장 세부 설정", "화면", "정보 및 개인정보"]) {
     assert.ok(settings.includes('SectionBlock title="' + group + '"'), group);
   }
   for (const token of [
