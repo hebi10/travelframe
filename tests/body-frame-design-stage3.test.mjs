@@ -19,7 +19,9 @@ for (const [name, source] of [
   ["settings", settings]
 ]) {
   assert.ok(source.includes("getBodyFrameControlColors(palette)"), name + " should use semantic CTA tokens");
-  assert.equal(source.includes("bodyFrameAccent"), false, name + " should not use success green as default CTA");
+  const controls = source.replace(/sectionAccent:\s*\{[^}]*\},/, "");
+  assert.doesNotMatch(controls, /(?:color|backgroundColor|borderColor):\s*bodyFrameAccent/i,
+    name + " should use the green accent only on decorative section markers");
   assert.ok(source.includes("bodyFrameDesign"), name + " should consume existing spacing/tap tokens");
 }
 assert.ok(theme.includes("getBodyFrameControlColors"));
@@ -77,7 +79,7 @@ for (const snippet of [
 }
 
 for (const group of [
-  "촬영", "저장 및 백업", "변화 영상", "화면", "계정 및 플랜", "정보 및 개인정보"
+  "촬영 설정", "데이터 관리", "계정 및 이용", "고객 지원", "촬영·저장 세부 설정", "화면", "정보 및 개인정보"
 ]) {
   assert.ok(settings.includes('SectionBlock title="' + group + '"'), "keep settings group: " + group);
 }
