@@ -37,17 +37,19 @@ export const isProjectCloudSaveMode = (mode: ProjectSaveMode) =>
 
 export const getProjectSaveTargets = ({
   projectMode,
+  cloudResumeMode,
   legacyScope = "app_device",
   cloudAllowed = true
 }: {
   projectMode?: ProjectSaveMode | null;
+  cloudResumeMode?: BodyProject["cloudResumeMode"];
   legacyScope?: CameraSaveScope;
   cloudAllowed?: boolean;
 }): ProjectSaveTargets => {
   if (projectMode && isProjectSaveMode(projectMode)) {
     return {
       app: true,
-      device: projectMode !== "cloud",
+      device: projectMode !== "cloud" && !(projectMode === "local_only" && cloudResumeMode === "cloud"),
       cloud: isProjectCloudSaveMode(projectMode) && cloudAllowed
     };
   }
@@ -58,6 +60,19 @@ export const getProjectSaveTargets = ({
     cloud: cloudAllowed && ["cloud", "app_cloud", "device_cloud", "all"].includes(legacyScope)
   };
 };
+
+export const getCloudModePreservingAlbum = (
+  project: Pick<BodyProject, "saveMode" | "cloudResumeMode">,
+  legacyScope: CameraSaveScope
+): NonNullable<BodyProject["cloudResumeMode"]> =>
+  getProjectSaveTargets({
+    projectMode: project.saveMode, cloudResumeMode: project.cloudResumeMode, legacyScope
+  }).device ? "local_cloud" : "cloud";
+
+export const getPausedSaveDescription = (mode: BodyProject["cloudResumeMode"]) =>
+  mode === "cloud"
+    ? "새 백업 중지 중 · 사진은 앱 보관함에만 저장됩니다. ‘로컬에만’을 선택하면 기기 앨범에도 저장됩니다."
+    : "새 백업 중지 중 · 사진은 앱 보관함과 기기 앨범에 저장됩니다.";
 
 export const projectWantsCloudBackup = (
   project: Pick<BodyProject, "saveMode"> | null | undefined,

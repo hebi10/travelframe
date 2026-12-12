@@ -136,6 +136,35 @@ assert.equal((await lib.getBodyProjectById("project-a")).saveMode, "cloud");
 const afterReload = await lib.getBodyProjects();
 assert.equal(afterReload.find(x => x.id === newProject.id).saveMode, "local_only");
 
+for (const previous of ["cloud", "local_cloud"]) {
+  const device = previous === "local_cloud";
+  await lib.updateBodyProject("project-a", { saveMode: "local_only", cloudResumeMode: previous });
+  const paused = await lib.getBodyProjectById("project-a");
+  assert.equal(paused.cloudResumeMode, previous, "reload must preserve the album choice");
+  for (const allowed of [true, false]) {
+    assert.deepEqual({ ...policy.getProjectSaveTargets({
+      projectMode: paused.saveMode, cloudResumeMode: paused.cloudResumeMode, cloudAllowed: allowed
+    }) }, { app: true, device, cloud: false }, "stopping uploads must not create new gallery copies");
+  }
+  await lib.updateBodyProject("project-a", { name: "new title" });
+  assert.equal((await lib.getBodyProjectById("project-a")).cloudResumeMode, previous);
+  await lib.updateBodyProject("project-a", { saveMode: previous, cloudResumeMode: null });
+  const resumed = await lib.getBodyProjectById("project-a");
+  assert.equal(resumed.cloudResumeMode, undefined);
+  assert.deepEqual({ ...policy.getProjectSaveTargets({ projectMode: resumed.saveMode }) },
+    { app: true, device, cloud: true });
+}
+
+for (const scope of ["cloud", "app", "app_cloud", "device_cloud", "app_device", "all"]) {
+  const hasAlbum = ["device_cloud", "app_device", "all"].includes(scope);
+  assert.equal(policy.getCloudModePreservingAlbum({}, scope), hasAlbum ? "local_cloud" : "cloud");
+  assert.equal(policy.getCloudModePreservingAlbum({saveMode:"local_only", cloudResumeMode:"cloud"}, scope), "cloud");
+}
+await lib.updateBodyProject("project-a", {saveMode:"local_only", cloudResumeMode:"cloud"});
+await lib.updateBodyProject("project-a", {saveMode:"local_only"});
+assert.equal((await lib.getBodyProjectById("project-a")).cloudResumeMode, undefined,
+  "explicit album selection must clear pause state");
+
 const globalSettings = fs.readFileSync("lib/app-settings.ts", "utf8");
 assert.ok(globalSettings.includes("...cameraSaveScopeTargets[scope],\n  app: true"),
   "old device/cloud-only scopes must still force an app-library copy");
@@ -145,6 +174,7 @@ const wrap = fs.readFileSync("features/camera/BodyFrameCameraScreen.tsx", "utf8"
 const detail = fs.readFileSync("features/records/BodyFrameProjectDetailScreen.tsx", "utf8");
 assert.ok(camera.includes("getBodyProjectById(captureProjectId)"));
 assert.ok(camera.includes("getProjectSaveTargets({"));
+assert.ok(camera.includes("cloudResumeMode: captureProject?.cloudResumeMode"));
 assert.ok(camera.includes("if (target === \"app\") return;"));
 const saveJob = camera.slice(camera.indexOf("const runSaveJob = async () =>"), camera.indexOf("const capturePhoto = async () =>"));
 assert.ok(saveJob.indexOf("saveCapturedPhoto(captureInput, captureReservation)") <

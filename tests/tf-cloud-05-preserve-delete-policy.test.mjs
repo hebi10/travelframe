@@ -26,7 +26,7 @@ assert.ok(slots.includes("confirmDeletePreviousProjectId: string"));
 assert.ok(slots.includes("{ slotId, projectId, confirmDeletePreviousProjectId }"));
 assert.ok(ui.includes("confirmDeletePreviousProjectId: slot.projectId"));
 assert.ok(ui.includes('saveMode: "local_only"'), "non-destructive stop must change only future sync");
-assert.ok(ui.includes('cloudResumeMode: project.saveMode === "cloud" ? "cloud" : "local_cloud"'), "stop must preserve the prior cloud-only save mode");
+assert.ok(ui.includes('cloudResumeMode: getCloudModePreservingAlbum(project, (await getAppSettings()).cameraSaveScope)'), "stop must preserve the prior cloud-only save mode");
 assert.ok(ui.includes('project.cloudResumeMode === "cloud" ? "cloud" : "local_cloud"'), "resume must restore the previous device save behavior");
 assert.ok(ui.includes('cloudResumeMode: null'), "resume clears the temporary pause marker");
 assert.ok(ui.includes('kind: "initial"'), "resume must resync changes made while the project was paused");

@@ -23,6 +23,8 @@ import {
 } from "@/lib/cloud-backup-project-slots";
 import { getBodyProjects, updateBodyProject } from "@/lib/body-project-library";
 import { getPhotos } from "@/lib/photo-library";
+import { getAppSettings } from "@/lib/app-settings";
+import { getCloudModePreservingAlbum } from "@/lib/project-save-policy";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
 import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
@@ -163,13 +165,13 @@ export function CloudBackupProjectSlotsSection({
     try {
       await updateBodyProject(project.id, {
         saveMode: "local_only",
-        cloudResumeMode: project.saveMode === "cloud" ? "cloud" : "local_cloud"
+        cloudResumeMode: getCloudModePreservingAlbum(project, (await getAppSettings()).cameraSaveScope)
       });
       await enqueueProjectCloudSync({ projectId: project.id, kind: "project-state" });
       await reload();
       onBackupChanged?.();
       setMessage(
-        `"${project.name}" 프로젝트의 새 클라우드 백업을 중지했습니다. 이 기기의 앱 보관함·앨범 저장은 유지되며 기존 원격 파일은 삭제되지 않습니다. 슬롯은 계속 사용합니다.`
+        `"${project.name}" 프로젝트의 새 클라우드 백업을 중지했습니다. 기기 앨범 저장 여부는 그대로 유지되며 기존 원격 파일은 삭제되지 않습니다. 슬롯은 계속 사용합니다.`
       );
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "백업 중지 설정을 저장하지 못했습니다.");

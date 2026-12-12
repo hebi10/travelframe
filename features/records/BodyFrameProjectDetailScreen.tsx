@@ -84,7 +84,7 @@ import { useAuth } from "@/lib/auth-context";
 import { getPlanEntitlements } from "@/lib/plan-entitlements";
 import { getSelectedCloudBackupProjectIds } from "@/lib/cloud-backup-project-slots";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
-import { PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
+import { getPausedSaveDescription, PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
 import {
   DEFAULT_PROJECT_REMINDER_MESSAGE,
   PROJECT_REMINDER_WEEKDAY_OPTIONS,
@@ -608,7 +608,7 @@ export default function BodyFrameProjectDetailScreen() {
     if (storedProject) {
       setNameDraft(storedProject.name);
       setTargetDraft(String(storedProject.targetPhotoCount));
-      setSaveModeDraft(storedProject.saveMode ?? null);
+      setSaveModeDraft(storedProject.cloudResumeMode ? null : storedProject.saveMode ?? null);
       if (!storedProject.archived) await setLastActiveProjectId(storedProject.id);
     }
   }, [projectId]);
@@ -2040,6 +2040,7 @@ export default function BodyFrameProjectDetailScreen() {
               <Text style={[styles.settingHint, { color: palette.muted }]}>
                 {saveModeDraft
                   ? PROJECT_SAVE_MODE_OPTIONS.find((item) => item.value === saveModeDraft)?.detail
+                  : project.cloudResumeMode ? getPausedSaveDescription(project.cloudResumeMode)
                   : "기존 프로젝트는 이전 공통 저장 설정을 유지합니다. 선택하면 이 프로젝트부터 새 방식이 적용됩니다."}
               </Text>
               <Text style={[styles.settingHint, { color: palette.muted }]}>
