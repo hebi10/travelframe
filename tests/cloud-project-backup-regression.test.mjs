@@ -197,6 +197,8 @@ function harness() {
   await h.api.backupPhoto({ user, photo: { ...photo, updatedAt: "2026-09-19T00:00:00.000Z" }, enabled: true });
   assert.equal(h.uploads(), 1, "new edit must upload even when the ID was backed up");
   assert.equal(h.remote.get("users/owner/photoBackups/photo-a").sourceUpdatedAt, "2026-09-19T00:00:00.000Z");
+  assert.equal(await h.api.backupPhoto({user, photo, enabled:true}), null);
+  assert.equal(h.uploads(), 1, "stale recovery must not overwrite a newer remote edit");
   assert.ok(h.released.includes("old-session"), "replacement should retire the old upload");
 }
 // Regression: repeated backup preserves a project's photo, measurement and selected UI settings.
@@ -217,7 +219,12 @@ function harness() {
   assert.equal(h.measurementSettings()[project.id].promptAfterCapture,true);
   assert.equal(h.poseSettings()[project.id].enabled,true);
   assert.equal(h.captureContext()[project.id].enabled,true);
-  await h.api.restoreCloudBackupToLocal({user});
+  assert.equal((await h.api.restoreCloudBackupToLocal({user})).measurementCount, 0);
+  h.setMeasurements([]);
+  const onlyMeasurement = await h.api.restoreCloudBackupToLocal({user, projectIds:[project.id]});
+  assert.equal(onlyMeasurement.measurementCount, 1);
+  assert.equal(onlyMeasurement.photoCount, 0);
+  assert.equal(onlyMeasurement.videoCount, 0);
   assert.equal(h.measurements().length,1,"repeat restore must not duplicate measurements");
   h.setMeasurements([{ ...h.measurements()[0], weightKg: 72.9 }]);
   await h.api.restoreCloudBackupToLocal({user});

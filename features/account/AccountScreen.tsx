@@ -384,7 +384,7 @@ export default function AccountScreen() {
       const summary = await restoreCloudBackupToLocal({ user, ...(projectId ? { projectIds: [projectId] } : {}) });
       void refreshProjectStatuses();
       setMessage(
-        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 영상 ${summary.videoCount}개를 추가했습니다.`
+        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 영상 ${summary.videoCount}개, 수치 기록 ${summary.measurementCount}건을 추가했습니다.`
       );
     } catch (error) {
       setMessage(getUserFacingErrorMessage(error, "클라우드 백업을 불러오지 못했습니다."));

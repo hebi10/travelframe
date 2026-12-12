@@ -72,7 +72,12 @@ export function ProjectCloudStatusCards({
             확인된 보관 용량 {formatBytes(item.cloudBytes)} · 대기 {item.waitingItems}건
           </Text>
           <Text style={[styles.detail, { color: colors.muted }]}>
-            마지막 파일 백업: {item.lastBackedUpAt
+            마지막 파일 백업 · {item.lastFileBackedUpAt
+              ? new Date(item.lastFileBackedUpAt).toLocaleString("ko-KR")
+              : "기록 없음"}
+          </Text>
+          <Text style={[styles.detail, { color: colors.muted }]}>
+            최근 동기화(수치·설정 포함) · {item.lastBackedUpAt
               ? new Date(item.lastBackedUpAt).toLocaleString("ko-KR")
               : "기록 없음"}
           </Text>

@@ -981,14 +981,25 @@ const isSamePhotoVersion = (current: PhotoItem, expected: PhotoItem) =>
   current.uri === expected.uri &&
   (current.updatedAt ?? current.createdAt) === (expected.updatedAt ?? expected.createdAt);
 
-export const markPhotoVersionBackedUp = (expected: PhotoItem) =>
+export const markPhotoVersionsBackedUp = (expected: readonly PhotoItem[]) =>
   runPhotoLibraryMutation(async () => {
+    if (!expected.length) return;
+    const versions = new Map(expected.map(photo => [photo.id, photo]));
     const photos = await getPhotos();
-    const current = photos.find((photo) => photo.id === expected.id);
-    if (!current || current.backupStatus !== "pending" || !isSamePhotoVersion(current, expected)) return;
-    const updated: PhotoItem = { ...current, backupStatus: "backed_up" };
-    await writePhotos(photos.map((photo) => photo.id === current.id ? updated : photo));
+    let changed = false;
+    const updated = photos.map((current): PhotoItem => {
+      const item = versions.get(current.id);
+      if (!item || current.projectId !== item.projectId || current.sequence !== item.sequence ||
+          current.backupStatus === "backed_up" || current.backupStatus === "restored" ||
+          !isSamePhotoVersion(current, item)) return current;
+      changed = true;
+      return { ...current, backupStatus: "backed_up" };
+    });
+    if (changed) await writePhotos(updated);
   });
+
+export const markPhotoVersionBackedUp = (expected: PhotoItem) =>
+  markPhotoVersionsBackedUp([expected]);
 
 export const updatePhotoMetadata = (id: string, updates: Partial<PhotoItem>, expectedDraft?: PhotoItem) =>
   runPhotoLibraryMutation(async () => {

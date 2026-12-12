@@ -19,6 +19,7 @@ export type ProjectCloudBackupStatus = {
   cloudMeasurements: number;
   cloudBytes: number;
   waitingItems: number;
+  lastFileBackedUpAt: string | null;
   lastBackedUpAt: string | null;
 };
 
@@ -33,6 +34,11 @@ const dateValue = (value: unknown): string | null => {
   }
   return null;
 };
+
+const latestDate = (values: Array<string | null>) => values.reduce<string | null>(
+  (latest, value) => value && (!latest || Date.parse(value) > Date.parse(latest)) ? value : latest,
+  null
+);
 
 export const getProjectCloudBackupStatuses = async ({
   user
@@ -73,13 +79,13 @@ export const getProjectCloudBackupStatuses = async ({
     const projectPhotos = remotePhotos.docs.filter((item) => item.data().projectId === projectId);
     const projectVideos = remoteVideos.docs.filter((item) => item.data().projectId === projectId);
     const projectMeasurements = remoteMeasurements.docs.filter((item) => item.data().projectId === projectId);
-    const dates = [...projectPhotos, ...projectVideos, ...projectMeasurements]
-      .map((item) => dateValue(item.data().lastBackedUpAt ?? item.data().backedUpAt))
-      .filter((value): value is string => Boolean(value));
+    const lastFileBackedUpAt = latestDate([...projectPhotos, ...projectVideos]
+      .map(item => dateValue(item.data().lastBackedUpAt ?? item.data().backedUpAt)));
+    const measurementDates = projectMeasurements
+      .map(item => dateValue(item.data().lastBackedUpAt ?? item.data().backedUpAt));
     const settingsDate = dateValue(
       remoteSettings.docs.find((item) => item.id === projectId)?.data().backedUpAt
     );
-    if (settingsDate) dates.push(settingsDate);
     const cloudBytes =
       projectPhotos.reduce((sum, item) => sum + finiteSize(item.data().imageBackupSize ?? item.data().fileSize), 0) +
       projectVideos.reduce((sum, item) => sum + finiteSize(item.data().fileSize), 0);
@@ -94,7 +100,8 @@ export const getProjectCloudBackupStatuses = async ({
       cloudMeasurements: projectMeasurements.length,
       cloudBytes,
       waitingItems: tasks.filter((task) => task.projectId === projectId).length,
-      lastBackedUpAt: dates.length > 0 ? dates.sort().at(-1) ?? null : null
+      lastFileBackedUpAt,
+      lastBackedUpAt: latestDate([lastFileBackedUpAt, settingsDate, ...measurementDates])
     };
   });
 };

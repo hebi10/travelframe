@@ -14,8 +14,24 @@ export function ProjectCloudSyncBridge() {
     }
 
     let mounted = true;
+    let needsPreparation = true;
+    let preparing = false;
     const flush = () => {
       if (!mounted || AppState.currentState !== "active") return;
+      if (preparing) return;
+      if (needsPreparation) {
+        preparing = true;
+        void prepareProjectCloudSync({ user, subscription })
+          .then(() => { needsPreparation = false; })
+          .catch(() => undefined)
+          .finally(() => {
+            preparing = false;
+            if (mounted && AppState.currentState === "active") {
+              void flushProjectCloudSync({ user, subscription }).catch(() => undefined);
+            }
+          });
+        return;
+      }
       void flushProjectCloudSync({ user, subscription }).catch(() => undefined);
     };
 
@@ -25,9 +41,7 @@ export function ProjectCloudSyncBridge() {
     });
     const interval = setInterval(flush, 60_000);
 
-    void prepareProjectCloudSync({ user, subscription })
-      .catch(() => undefined)
-      .then(flush);
+    flush();
 
     return () => {
       mounted = false;
