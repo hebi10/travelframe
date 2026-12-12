@@ -189,7 +189,7 @@ export const updateBodyProject = async (
           : {}),
         ...(isProjectSaveMode(patch.saveMode) ? { saveMode: patch.saveMode } : {}),
         ...(patch.cloudResumeMode === null ||
-        (isProjectSaveMode(patch.saveMode) && patch.saveMode !== "local_only")
+        (isProjectSaveMode(patch.saveMode) && (patch.saveMode !== "local_only" || !patch.cloudResumeMode))
           ? { cloudResumeMode: undefined }
           : patch.cloudResumeMode === "cloud" || patch.cloudResumeMode === "local_cloud"
             ? { cloudResumeMode: patch.cloudResumeMode }

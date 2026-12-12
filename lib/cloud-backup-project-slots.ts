@@ -5,6 +5,8 @@ import { httpsCallable } from "firebase/functions";
 import { getBodyProjectById, updateBodyProject } from "@/lib/body-project-library";
 import { assertLocalLibraryOwner } from "@/lib/local-library-owner";
 import { firebaseAuth, firebaseFunctions, firestore } from "@/lib/firebase";
+import { getAppSettings } from "@/lib/app-settings";
+import { getCloudModePreservingAlbum } from "@/lib/project-save-policy";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
 
 export type CloudBackupProjectSlot = {
@@ -73,7 +75,9 @@ const startSelectedProjectBackup = async (user: User, projectId: string) => {
   const project = await getBodyProjectById(projectId);
   if (!project) throw new Error("선택한 프로젝트를 찾지 못했습니다.");
   if (!project.saveMode || project.saveMode === "local_only") {
-    await updateBodyProject(projectId, { saveMode: project.cloudResumeMode ?? "local_cloud", cloudResumeMode: null });
+    const saveMode = getCloudModePreservingAlbum(project, (await getAppSettings()).cameraSaveScope);
+    if (firebaseAuth?.currentUser?.uid !== user.uid) throw new Error("백업 계정이 변경되었습니다.");
+    await updateBodyProject(projectId, { saveMode, cloudResumeMode: null });
   }
   await enqueueProjectCloudSync({ projectId, kind: "initial" });
 };

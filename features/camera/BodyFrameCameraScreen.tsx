@@ -382,6 +382,7 @@ export default function BodyFrameCameraScreen() {
         projectReferenceMode={activeProject?.referenceMode}
         onProjectReferenceModeChange={activeProject ? handleChangeReferenceMode : undefined}
         projectSaveMode={activeProject?.saveMode ?? null}
+        projectCloudResumeMode={activeProject?.cloudResumeMode}
         onProjectSaveModeChange={activeProject ? handleChangeProjectSaveMode : undefined}
         onPhotoSaved={handleCapturedPhotoSaved}
         externalModalOpen={projectSheetOpen || Boolean(isScreenFocused && activeCapturePrompt)}

@@ -135,7 +135,7 @@ import { styles } from "@/features/camera/camera-screen.styles";
 import { useAppAppearance } from "@/lib/app-appearance";
 import { useAuth } from "@/lib/auth-context";
 import { getBodyProjectById } from "@/lib/body-project-library";
-import { getProjectSaveTargets, PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
+import { getPausedSaveDescription, getProjectSaveTargets, PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
 import type { ProjectSaveMode } from "@/types/body-project";
 import { clearBackupFailure, recordBackupFailure } from "@/lib/backup-failure-queue";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
@@ -198,6 +198,7 @@ type CameraScreenProps = {
   projectReferenceMode?: "first" | "latest";
   onProjectReferenceModeChange?: (projectId: string, mode: "first" | "latest") => Promise<void>;
   projectSaveMode?: ProjectSaveMode | null;
+  projectCloudResumeMode?: "cloud" | "local_cloud";
   onProjectSaveModeChange?: (projectId: string, mode: ProjectSaveMode) => Promise<void>;
   onPhotoSaved?: (photo: PhotoItem) => void;
   externalModalOpen?: boolean;
@@ -213,6 +214,7 @@ export default function CameraScreen({
   projectReferenceMode = "latest",
   onProjectReferenceModeChange,
   projectSaveMode = null,
+  projectCloudResumeMode,
   onProjectSaveModeChange,
   onPhotoSaved,
   externalModalOpen = false,
@@ -2365,6 +2367,7 @@ export default function CameraScreen({
       }
       const captureSaveScope = createCameraSaveScope(getProjectSaveTargets({
         projectMode: captureProject?.saveMode,
+        cloudResumeMode: captureProject?.cloudResumeMode,
         legacyScope: cameraSaveScope,
         cloudAllowed: canSelectCloudSaveTarget
       }));
@@ -3336,7 +3339,7 @@ export default function CameraScreen({
                           <Feather name="check-square" size={21} color={bodyFrameDarkColors.text} />
                         </View>
                         {PROJECT_SAVE_MODE_OPTIONS.map((option) => {
-                          const selected = projectSaveMode === option.value;
+                          const selected = !projectCloudResumeMode && projectSaveMode === option.value;
                           const cloudUnavailable = isProjectCloudSaveMode(option.value) && !canSelectCloudSaveTarget;
                           return (
                             <Pressable
@@ -3364,7 +3367,11 @@ export default function CameraScreen({
                             </Pressable>
                           );
                         })}
-                        {!projectSaveMode ? (
+                        {projectCloudResumeMode ? (
+                          <Text style={styles.cameraSettingsSectionDetail}>
+                            {getPausedSaveDescription(projectCloudResumeMode)}
+                          </Text>
+                        ) : !projectSaveMode ? (
                           <Text style={styles.cameraSettingsSectionDetail}>
                             기존 프로젝트는 이전 저장 설정을 유지합니다. 새로운 방식을 선택하면 이 프로젝트에만 적용됩니다.
                           </Text>
