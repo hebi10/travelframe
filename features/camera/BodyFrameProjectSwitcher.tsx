@@ -563,6 +563,9 @@ export function BodyFrameProjectSwitcher({
 
             </ScrollView>
             <View style={[styles.createFooter, keyboardVisible && styles.createFooterKeyboard]}>
+              <Text style={[styles.albumNotice, { color: palette.text }]}>
+                사진은 앱 보관함과 기기 앨범에 함께 저장됩니다.
+              </Text>
               <BodyFrameSheetFooter
                 compactTypography={compact}
                 onCancel={dismissCreateSheet}
@@ -590,6 +593,11 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     paddingTop: 12,
     paddingBottom: 4
+  },
+  albumNotice: {
+    fontSize: bodyFrameTypography.caption,
+    lineHeight: 18,
+    marginBottom: 8
   },
   createFooterKeyboard: {
     paddingTop: 8,

@@ -2178,8 +2178,19 @@ export default function CameraScreen({
   }, []);
 
   const showDeviceAlbumPermissionPrompt = useCallback(
-    (message: string) => {
+    (message: string, projectId = getBodyFrameCameraSessionSnapshot().projectId) => {
       setErrorMessage(message);
+      if (projectId) {
+        Alert.alert(
+          "기기 앨범에 저장하지 못했습니다",
+          "다음 촬영부터 앨범에도 저장하려면 설정에서 사진 및 동영상 권한을 허용해 주세요.",
+          [
+            { text: "이번만 건너뛰기", style: "cancel" },
+            { text: "설정 열기", onPress: () => void Linking.openSettings() }
+          ]
+        );
+        return;
+      }
       Alert.alert(
         "핸드폰 앨범 저장 권한이 필요합니다.",
         `${message}\n\n설정에서 사진 및 동영상 권한을 허용하거나 앱에만 저장하도록 바꿀 수 있습니다.`,
@@ -2188,10 +2199,6 @@ export default function CameraScreen({
           {
             text: "앱에만 저장",
             onPress: () => {
-              if (getBodyFrameCameraSessionSnapshot().projectId) {
-                setErrorMessage("사진은 앱 보관함에 저장했습니다. 프로젝트 설정에서 저장 위치를 변경할 수 있습니다.");
-                return;
-              }
               const fallback = createAppOnlySaveFallback();
               setCameraSaveScope(fallback.cameraSaveScope);
               queueAppSettingsUpdate(fallback);
@@ -2305,7 +2312,7 @@ export default function CameraScreen({
               "기기 앨범 저장에 실패했습니다. 사진은 앱 보관함에 저장되었습니다."
             );
             if (isDeviceAlbumPermissionError(deviceSaveError)) {
-              showDeviceAlbumPermissionPrompt(message);
+              showDeviceAlbumPermissionPrompt(message, savedPhoto?.projectId ?? null);
             } else {
               setErrorMessage(message);
             }
