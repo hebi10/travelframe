@@ -13,23 +13,32 @@ import {
 
 export function useAppGuide(tabKey: AppGuideTabKey, replaySignal = 0, autoShowFirstRun = true) {
   const steps = useMemo(() => APP_GUIDE_STEPS[tabKey] ?? [], [tabKey]);
+  const skipInitialGuideCheck = steps.length <= 0 || tabKey !== "camera" || !autoShowFirstRun;
   const [visible, setVisible] = useState(false);
+  const [checkingInitialGuide, setCheckingInitialGuide] = useState(!skipInitialGuideCheck);
   const [stepIndex, setStepIndex] = useState(0);
 
   useFocusEffect(
     useCallback(() => {
+      if (skipInitialGuideCheck) {
+        setCheckingInitialGuide(false);
+        return;
+      }
+
       let isActive = true;
+      setCheckingInitialGuide(true);
 
       const loadGuide = async () => {
-        if (steps.length <= 0 || tabKey !== "camera" || !autoShowFirstRun) {
+        const shouldShow = await shouldShowInitialAppGuide().catch(() => false);
+        if (!isActive) {
           return;
         }
-        const shouldShow = await shouldShowInitialAppGuide();
 
-        if (isActive && shouldShow && steps.length > 0) {
+        if (shouldShow) {
           setStepIndex(0);
           setVisible(true);
         }
+        setCheckingInitialGuide(false);
       };
 
       void loadGuide();
@@ -37,7 +46,7 @@ export function useAppGuide(tabKey: AppGuideTabKey, replaySignal = 0, autoShowFi
       return () => {
         isActive = false;
       };
-    }, [steps.length, tabKey, autoShowFirstRun])
+    }, [skipInitialGuideCheck])
   );
 
   useEffect(() => {
@@ -83,6 +92,7 @@ export function useAppGuide(tabKey: AppGuideTabKey, replaySignal = 0, autoShowFi
 
   return {
     visible,
+    blocking: visible || checkingInitialGuide,
     step: steps[stepIndex] as AppGuideStep | undefined,
     stepIndex,
     totalSteps: steps.length,
