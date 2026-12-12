@@ -252,8 +252,8 @@ class CaptureHelpersTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):qa.option_sheet_evidence(xml.replace('[372,1456][688,1552]','[372,1563][688,1600]'),(0,48,720,1552))
 
     def test_camera_header_hint_must_not_overlap_project_progress(self):
-        old='<hierarchy><node text="3 / 100 · 0.3초" bounds="[162,162][558,232]"/><node text="오늘 4번째 기록" bounds="[282,190][437,224]"/></hierarchy>'
-        with self.assertRaises(RuntimeError):qa.camera_header_evidence(old)
+        old='<hierarchy><node text="3 / 100 · 0.3초" bounds="[162,162][558,232]"/><node text="프로젝트 4번째 사진" bounds="[282,190][437,224]"/></hierarchy>'
+        with self.assertRaisesRegex(RuntimeError, "Camera hint overlaps project progress"):qa.camera_header_evidence(old)
         self.assertTrue(qa.camera_header_evidence(old.replace('[282,190][437,224]','[282,240][437,274]'))['disjoint'])
 
     def test_no_scrollable_content_never_swipes_a_dismissing_modal_backdrop(self):
