@@ -1,4 +1,6 @@
 import { AppText as Text, AppTextInput as TextInput } from "@/components/app-text";
+import { PlayUpdateDialog } from "@/components/play-update-dialog";
+import { isCameraUpdateReady } from "@/lib/play-updates/session";
 import { createAppOnlySaveFallback } from "@/features/camera/camera-save-fallback";
 import {
   Feather } from "@expo/vector-icons";
@@ -9,7 +11,8 @@ import { CAMERA_CAPTURE_TIMEOUT_MESSAGE,
 import * as Haptics from "expo-haptics";
 import * as ImagePicker from "expo-image-picker";
 import { router,
-  useFocusEffect } from "expo-router";
+  useFocusEffect,
+  usePathname } from "expo-router";
 import { useCallback,
   useEffect,
   useMemo,
@@ -224,7 +227,8 @@ export default function CameraScreen({
 }: CameraScreenProps = {}) {
   const [isReferenceModeChanging, setIsReferenceModeChanging] = useState(false);
   const referenceModeChangeInProgressRef = useRef(false);
-  const { user, subscription } = useAuth();
+  const { user, subscription, isAuthLoading } = useAuth();
+  const updatePath = usePathname();
   const { palette } = useAppAppearance();
   const planEntitlements = useMemo(
     () => getPlanEntitlements({ isLoggedIn: Boolean(user), subscription }),
@@ -397,6 +401,18 @@ export default function CameraScreen({
   const hasReferenceOverlay = referenceOverlayVisible && hasReferenceSource;
   const isPhotoGuideActive = hasReferenceOverlay;
   const isPhotoSavePending = pendingPhotoSaveCount > 0;
+  const readyForPlayUpdate = isCameraUpdateReady({
+    path: updatePath,
+    permission: hasCameraPermission,
+    focused: isCameraScreenFocused,
+    ready: isCameraReady && !cameraRecoveryPending,
+    authLoading: isAuthLoading,
+    modalOpen: isCameraModalOpen,
+    capturing: isCapturing,
+    saving: isPhotoSavePending,
+    countdown,
+    adjusting: overlaySetupActive || activeCameraControlPanel !== null,
+  });
   useEffect(() => {
     // A manually picked guide belongs to the project where it was selected.
     setReferenceUri(null);
@@ -2598,6 +2614,7 @@ export default function CameraScreen({
 
   return (
     <View style={styles.screen}>
+      <PlayUpdateDialog ready={readyForPlayUpdate} />
       <View
         style={[styles.cameraPreviewViewport, cameraPreviewViewportStyle]}
         onLayout={(event) => {
