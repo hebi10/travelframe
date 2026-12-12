@@ -15,12 +15,12 @@ const { createPlayUpdateSession: session, isCameraUpdateReady } = exports;
 test('the update stays behind permission, capture, countdown and saving', () => {
   const gate = isCameraUpdateReady;
   const camera = { path: '/camera', permission: true, focused: true, ready: true, authLoading: false,
-    modalOpen: false, capturing: false, saving: false, countdown: null, adjusting: false };
+    modalOpen: false, capturing: false, saving: false, countdown: null, adjusting: false, guideBlocking: false };
   assert.equal(gate(camera), true);
   for (const key of ['permission', 'focused', 'ready']) {
     assert.equal(gate({ ...camera, [key]: false }), false, key);
   }
-  for (const key of ['authLoading', 'modalOpen', 'capturing', 'saving', 'adjusting']) {
+  for (const key of ['authLoading', 'modalOpen', 'capturing', 'saving', 'adjusting', 'guideBlocking']) {
     assert.equal(gate({ ...camera, [key]: true }), false, key);
   }
   assert.equal(gate({ ...camera, countdown: 3 }), false);

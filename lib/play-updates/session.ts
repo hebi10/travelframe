@@ -12,13 +12,14 @@ export function isCameraUpdateReady(camera: {
   ready: boolean;
   authLoading: boolean;
   modalOpen: boolean;
+  guideBlocking: boolean;
   capturing: boolean;
   saving: boolean;
   countdown: number | null;
   adjusting: boolean;
 }) {
   return camera.path === '/camera' && camera.permission && camera.focused && camera.ready &&
-    !camera.authLoading && !camera.modalOpen && !camera.capturing && !camera.saving &&
+    !camera.authLoading && !camera.modalOpen && !camera.guideBlocking && !camera.capturing && !camera.saving &&
     camera.countdown === null && !camera.adjusting;
 }
 

@@ -277,6 +277,7 @@ export default function CameraScreen({
     useState<number | null>(null);
   const [guideSettingsOpen, setGuideSettingsOpen] = useState(false);
   const [cameraSettingsOpen, setCameraSettingsOpen] = useState(false);
+  const [appGuideBlocking, setAppGuideBlocking] = useState(true);
   const [activeCameraControlPanel, setActiveCameraControlPanel] =
     useState<CameraControlPanel | null>(null);
   const [shutterTimer, setShutterTimer] = useState<CameraTimerValue>(0);
@@ -408,6 +409,7 @@ export default function CameraScreen({
     ready: isCameraReady && !cameraRecoveryPending,
     authLoading: isAuthLoading,
     modalOpen: isCameraModalOpen,
+    guideBlocking: appGuideBlocking,
     capturing: isCapturing,
     saving: isPhotoSavePending,
     countdown,
@@ -4041,7 +4043,7 @@ export default function CameraScreen({
           </Pressable>
         </View>
       ) : null}
-      <AppGuideOverlay tabKey="camera" transparentBackdrop />
+      <AppGuideOverlay tabKey="camera" transparentBackdrop onBlockingChange={setAppGuideBlocking} />
     </View>
   );
 }
