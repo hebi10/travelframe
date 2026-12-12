@@ -330,13 +330,20 @@ export default function BodyFrameVideoHomeScreen() {
             </Text>
           </Pressable>
 
-        {recentVideos.length > 0 ? savedVideosSection : null}
+        <Text accessibilityLiveRegion="polite" style={[styles.quotaText, { color: palette.muted }]}>
+          {isLoggedIn
+            ? "영상 출력 횟수 제한 없음"
+            : guestUsage
+              ? `비로그인 사용자는 주 1회 출력 · 이번 주 ${guestUsage.remaining}회 남음`
+              : "이번 주 남은 출력 횟수를 확인할 수 없습니다."}
+        </Text>
+        {savedVideosSection}
 
         {planEntitlements.showWatermark ? (
           <View style={[styles.policyRow, { borderColor: palette.line, backgroundColor: palette.surface }]}>
             <Feather name="film" size={16} color={palette.muted} />
             <Text style={[styles.policyText, { color: palette.muted }]}>
-              Pro 이상에서는 광고와 영상 워터마크를 제거하고 고급 출력 옵션을 사용할 수 있습니다.
+              Pro 이상 · 1080p 출력과 워터마크 제거
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -349,110 +356,93 @@ export default function BodyFrameVideoHomeScreen() {
           </View>
         ) : null}
 
-        <View
-          style={[
-            styles.policyRow,
-            {
-              borderColor: palette.line,
-              backgroundColor: palette.background
-            }
-          ]}
-        >
-          <Feather name="info" size={16} color={palette.muted} />
-          <Text style={[styles.policyText, { color: palette.muted }]}>
-            {isLoggedIn
-              ? "로그인 사용자는 영상 출력 횟수 제한이 없습니다."
-              : `비로그인 사용자는 주 1회 출력할 수 있습니다. 이번 주 ${guestUsage?.count ?? 0}/1회 사용`}
-          </Text>
-        </View>
+        {projects.length !== 1 ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>프로젝트</Text>
+              <Text style={[styles.sectionCount, { color: palette.muted }]}>
+                {projects.length}개
+              </Text>
+            </View>
 
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>프로젝트</Text>
-            <Text style={[styles.sectionCount, { color: palette.muted }]}>
-              {projects.length}개
-            </Text>
+            {projects.length > 0 ? (
+              <View style={styles.list}>
+                {projects.map((project) => {
+                  const summary = getBodyProjectProgressSummary(photos, project);
+                  const selected = project.id === activeProject?.id;
+                  const projectPhotos = getBodyProjectPhotos(photos, project.id);
+                  const coverPhoto =
+                    projectPhotos.find((photo) => photo.id === project.coverPhotoId) ??
+                    [...projectPhotos].sort(
+                      (first, second) => (second.sequence ?? 0) - (first.sequence ?? 0)
+                    )[0];
+                  return (
+                    <Pressable
+                      key={project.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${project.name} 프로젝트로 영상 만들기`}
+                      accessibilityState={{ selected }}
+                      onPress={() => void startVideo(project)}
+                      style={({ pressed }) => [
+                        styles.projectRow,
+                        {
+                          borderColor: selected ? palette.text : palette.line,
+                          backgroundColor: palette.surface,
+                          opacity: pressed ? 0.82 : 1
+                        }
+                      ]}
+                    >
+                      <View style={[styles.projectIcon, { backgroundColor: palette.surfaceStrong }]}>
+                        {coverPhoto ? (
+                          <Image
+                            source={{ uri: coverPhoto.previewUri ?? coverPhoto.uri }}
+                            style={styles.projectCoverImage}
+                            contentFit="contain"
+                            accessible={false}
+                          />
+                        ) : (
+                          <Feather name="folder" size={20} color={palette.muted} />
+                        )}
+                      </View>
+                      <View style={styles.rowCopy}>
+                        <Text
+                          numberOfLines={1}
+                          style={[styles.rowTitle, { color: palette.text }]}
+                        >
+                          {project.name}
+                        </Text>
+                        <Text style={[styles.rowDetail, { color: palette.muted }]}>
+                          기록 {summary.photoCount}개 · 예상 {formatDuration(summary.durationSeconds)}
+                        </Text>
+                      </View>
+                      <View style={styles.rowAction}>
+                        <Text style={[styles.rowActionText, { color: palette.text }]}>
+                          만들기
+                        </Text>
+                        <Feather name="chevron-right" size={16} color={palette.muted} />
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : (
+              <View style={[styles.emptyCard, { borderColor: palette.line }]}>
+                <Image
+                  source={require("../../assets/ui/illustrations/empty-project.png")}
+                  style={styles.emptyArtwork}
+                  contentFit="contain"
+                  accessibilityLabel="프로젝트가 없는 상태"
+                />
+                <Text style={[styles.emptyTitle, { color: palette.text }]}>
+                  프로젝트가 없습니다.
+                </Text>
+                <Text style={[styles.emptyDetail, { color: palette.muted }]}>
+                  기록 탭에서 프로젝트를 만든 뒤 영상 제작을 시작할 수 있습니다.
+                </Text>
+              </View>
+            )}
           </View>
-
-          {projects.length > 0 ? (
-            <View style={styles.list}>
-              {projects.map((project) => {
-                const summary = getBodyProjectProgressSummary(photos, project);
-                const selected = project.id === activeProject?.id;
-                const projectPhotos = getBodyProjectPhotos(photos, project.id);
-                const coverPhoto =
-                  projectPhotos.find((photo) => photo.id === project.coverPhotoId) ??
-                  [...projectPhotos].sort(
-                    (first, second) => (second.sequence ?? 0) - (first.sequence ?? 0)
-                  )[0];
-                return (
-                  <Pressable
-                    key={project.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${project.name} 프로젝트로 영상 만들기`}
-                    accessibilityState={{ selected }}
-                    onPress={() => void startVideo(project)}
-                    style={({ pressed }) => [
-                      styles.projectRow,
-                      {
-                        borderColor: selected ? palette.text : palette.line,
-                        backgroundColor: palette.surface,
-                        opacity: pressed ? 0.82 : 1
-                      }
-                    ]}
-                  >
-                    <View style={[styles.projectIcon, { backgroundColor: palette.surfaceStrong }]}>
-                      {coverPhoto ? (
-                        <Image
-                          source={{ uri: coverPhoto.previewUri ?? coverPhoto.uri }}
-                          style={styles.projectCoverImage}
-                          contentFit="contain"
-                          accessible={false}
-                        />
-                      ) : (
-                        <Feather name="folder" size={20} color={palette.muted} />
-                      )}
-                    </View>
-                    <View style={styles.rowCopy}>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.rowTitle, { color: palette.text }]}
-                      >
-                        {project.name}
-                      </Text>
-                      <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                        기록 {summary.photoCount}개 · 예상 {formatDuration(summary.durationSeconds)}
-                      </Text>
-                    </View>
-                    <View style={styles.rowAction}>
-                      <Text style={[styles.rowActionText, { color: palette.text }]}>
-                        만들기
-                      </Text>
-                      <Feather name="chevron-right" size={16} color={palette.muted} />
-                    </View>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : (
-            <View style={[styles.emptyCard, { borderColor: palette.line }]}>
-              <Image
-                source={require("../../assets/ui/illustrations/empty-project.png")}
-                style={styles.emptyArtwork}
-                contentFit="contain"
-                accessibilityLabel="프로젝트가 없는 상태"
-              />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>
-                프로젝트가 없습니다.
-              </Text>
-              <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                기록 탭에서 프로젝트를 만든 뒤 영상 제작을 시작할 수 있습니다.
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {recentVideos.length === 0 ? savedVideosSection : null}
+        ) : null}
 
         {message ? (
           <Text style={[styles.message, { color: palette.muted }]}>{message}</Text>
@@ -554,6 +544,7 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.button,
     fontWeight: "700"
   },
+  quotaText: { fontSize: bodyFrameTypography.caption, textAlign: "center" },
   policyRow: {
     minHeight: bodyFrameDesign.minTouchSize,
     flexDirection: "row",

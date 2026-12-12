@@ -27,12 +27,11 @@ test("video home prioritizes selected project's uncropped photo, then build CTA 
     "styles.heroCoverFrame", "styles.heroCoverImage", "선택 프로젝트",
     "예상 영상", "contentFit=\"contain\"",
     "startVideo(project)", "getGuestWeeklyVideoExportUsage",
-    "recentVideos.length > 0 ? savedVideosSection",
-    "recentVideos.length === 0 ? savedVideosSection"
+    "{savedVideosSection}", "guestUsage.remaining", "projects.length !== 1"
   ]) assert.ok(home.includes(token), token);
   assert.ok(home.indexOf("styles.heroCard") < home.indexOf('accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"'));
   assert.ok(home.indexOf('accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"') <
-    home.indexOf("recentVideos.length > 0 ? savedVideosSection"));
+    home.indexOf("{savedVideosSection}"));
   assert.ok(home.includes('router.push("/video-library")'));
   assert.ok(home.includes("styles.heroIllustrationFrame"));
 });

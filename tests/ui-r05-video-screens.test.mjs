@@ -23,11 +23,14 @@ test("UI-R05 renders valid TSX without new video APIs or styling", () => {
   }
 });
 
-test("UI-R05 shows previously saved video ahead of quota messaging without losing project navigation", () => {
+test("UI-R05 shows remaining quota at creation, then saved videos ahead of plan messaging without losing project navigation", () => {
   assert.ok(home.includes("const savedVideosSection = ("));
-  assert.ok(home.indexOf("recentVideos.length > 0 ? savedVideosSection") < home.indexOf("styles.policyRow"));
-  assert.ok(home.indexOf("recentVideos.length > 0 ? savedVideosSection") < home.indexOf('>프로젝트</Text>'));
-  assert.ok(home.includes("recentVideos.length === 0 ? savedVideosSection"));
+  assert.ok(home.indexOf("{savedVideosSection}") < home.indexOf("styles.policyRow"));
+  assert.ok(home.indexOf("{savedVideosSection}") < home.indexOf('>프로젝트</Text>'));
+  assert.equal(home.split("{savedVideosSection}").length, 2, "show saved or empty library exactly once");
+  assert.ok(home.indexOf("guestUsage.remaining") > home.indexOf("styles.primaryButton"));
+  assert.ok(home.indexOf("guestUsage.remaining") < home.indexOf("{savedVideosSection}"));
+  assert.ok(home.includes("projects.length !== 1"));
   for (const text of [
     'router.push("/video-library")',
     'router.push("/video-create")',

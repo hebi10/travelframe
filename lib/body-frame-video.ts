@@ -55,6 +55,12 @@ export const DEFAULT_BODY_FRAME_VIDEO_OPTIONS: BodyFrameVideoOptions = {
   ratio: BODY_FRAME_VIDEO_RATIO,
   overlay: DEFAULT_BODY_FRAME_VIDEO_OVERLAY
 };
+
+export const getBodyFrameOutputQuality = (
+  canUseAdvancedOutput: boolean,
+  quality: BodyFrameVideoOptions["quality"] = DEFAULT_BODY_FRAME_VIDEO_OPTIONS.quality
+): BodyFrameVideoOptions["quality"] => canUseAdvancedOutput ? quality : 720;
+
 export const normalizeBodyFrameVideoOptions = (value: unknown): BodyFrameVideoOptions | undefined => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const candidate = value as Partial<BodyFrameVideoOptions>;

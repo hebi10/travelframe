@@ -1,3 +1,4 @@
+import { DEFAULT_BODY_FRAME_VIDEO_OPTIONS, getBodyFrameOutputQuality } from "@/lib/body-frame-video";
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import { Feather } from "@expo/vector-icons";
@@ -212,6 +213,7 @@ export default function BodyFrameSettingsScreen() {
   const { settings, palette } = useAppAppearance();
   const { isLoggedIn, subscription, user } = useAuth();
   const planEntitlements = getPlanEntitlements({ isLoggedIn, subscription });
+  const outputQuality = getBodyFrameOutputQuality(planEntitlements.canUseAdvancedOutput);
   const version = Constants.expoConfig?.version ?? "1.0.0";
   const [guideReplaySignal, setGuideReplaySignal] = useState(0);
   const [activeSetting, setActiveSetting] = useState<InlineSettingKey | null>(null);
@@ -275,14 +277,18 @@ export default function BodyFrameSettingsScreen() {
           />
           <BodyFrameSettingRow
             label="기본 사진 간격"
-            detail="영상 화면에서 사진 간격을 조절합니다."
-            mark="0.1초"
+            showDetail
+            detail="새 영상의 시작 간격입니다. 영상마다 변경할 수 있습니다."
+            mark={`${DEFAULT_BODY_FRAME_VIDEO_OPTIONS.interval}초`}
             onPress={() => router.push("/video-create")}
           />
           <BodyFrameSettingRow
             label="기본 화질"
-            detail="기본은 세로 1080p이며 영상 화면에서 변경합니다."
-            mark="1080p"
+            showDetail
+            detail={planEntitlements.canUseAdvancedOutput
+              ? "새 영상은 1080p로 시작합니다. 영상마다 720p도 선택할 수 있습니다."
+              : "현재 플랜은 720p로 출력합니다. 1080p는 Pro 이상에서 지원합니다."}
+            mark={`${outputQuality}p`}
             onPress={() => router.push("/video-create")}
           />
           <BodyFrameSettingRow
@@ -314,7 +320,7 @@ export default function BodyFrameSettingsScreen() {
             label={isLoggedIn ? "내 계정" : "로그인"}
             showDetail
             detail={isLoggedIn ? user?.email ?? "로그인된 계정" : "Google 또는 이메일로 로그인"}
-            mark={isLoggedIn ? planEntitlements.label : "무료"}
+            mark={planEntitlements.label}
             onPress={() => router.push("/account")}
           />
           <BodyFrameSettingRow
