@@ -602,7 +602,7 @@ export default function SettingsScreen() {
         cloudBackupEnabled: true
       });
       setAuthMessage(
-        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개를 추가했습니다.`
+        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개, 수치 기록 ${summary.measurementCount}건을 추가했습니다.`
       );
     } catch (error) {
       setAuthMessage(getUserFacingErrorMessage(error, "클라우드 백업을 불러오지 못했습니다."));
@@ -703,7 +703,7 @@ export default function SettingsScreen() {
       });
       setShowProjectRestorePicker(false);
       setAuthMessage(
-        `"${project.name}" 프로젝트를 복원했습니다. 새로 추가한 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개입니다. 기존 기기 데이터는 유지됩니다.`
+        `"${project.name}" 프로젝트를 복원했습니다. 새로 추가한 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개, 수치 기록 ${summary.measurementCount}건입니다. 기존 기기 데이터는 유지됩니다.`
       );
     } catch (error) {
       setAuthMessage(getUserFacingErrorMessage(error, "선택한 프로젝트를 복원하지 못했습니다."));
