@@ -6,8 +6,8 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.SystemClock
-import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
 import com.google.android.play.core.appupdate.AppUpdateInfo
 import com.google.android.play.core.appupdate.AppUpdateManager
 import com.google.android.play.core.appupdate.AppUpdateManagerFactory
@@ -94,11 +94,12 @@ class PlayUpdatesModule : Module() {
     }
   }
 
-  private fun resumedMainActivity(): ComponentActivity? {
-    val activity = appContext.currentActivity as? ComponentActivity ?: return null
+  private fun resumedMainActivity(): Activity? {
+    val activity = appContext.currentActivity ?: return null
+    val lifecycle = (activity as? LifecycleOwner)?.lifecycle ?: return null
     return activity.takeIf {
       it.javaClass.simpleName == "MainActivity" &&
-        !it.isFinishing && it.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        !it.isFinishing && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
     }
   }
 
@@ -242,7 +243,7 @@ class PlayUpdatesModule : Module() {
 
   private data class PreparedUpdate(
     val token: Int,
-    val activity: WeakReference<ComponentActivity>,
+    val activity: WeakReference<Activity>,
     val generation: Int,
     val installing: Boolean,
     val state: String,

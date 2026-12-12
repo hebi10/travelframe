@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import ts from 'typescript';
 
-import { createPlayUpdateSession as session, isCameraUpdateReady } from '../lib/play-updates/session.ts';
+const source = readFileSync(new URL('../lib/play-updates/session.ts', import.meta.url), 'utf8');
+const compiled = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS },
+}).outputText;
+const exports = {};
+runInNewContext(compiled, { exports });
+const { createPlayUpdateSession: session, isCameraUpdateReady } = exports;
 
 test('the update stays behind permission, capture, countdown and saving', () => {
   const gate = isCameraUpdateReady;
