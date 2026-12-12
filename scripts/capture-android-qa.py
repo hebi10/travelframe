@@ -259,7 +259,7 @@ def camera_header_evidence(xml):
         text=node.get('text','');bounds=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
         if len(bounds)!=4:continue
         if re.search(r'\d+\s*/\s*\d+\s*·.*초',text):progress=bounds
-        if re.search(r'오늘\s+\d+번째 기록',text):hint=bounds
+        if re.fullmatch(r'프로젝트\s+\d+번째 사진',text):hint=bounds
     if not progress or not hint:raise RuntimeError('Camera project progress/hint bounds are unavailable')
     if hint[1]<progress[3]:raise RuntimeError(f'Camera hint overlaps project progress: {progress}, {hint}')
     return dict(disjoint=True,progressBounds=progress,hintBounds=hint)
