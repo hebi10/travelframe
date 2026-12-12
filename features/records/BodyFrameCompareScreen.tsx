@@ -9,6 +9,7 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -18,6 +19,7 @@ import { BodyFrameStatusNotice } from "@/components/body-frame-status-notice";
 import { Image } from "@/components/private-media-image";
 import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
 import { getBodyFrameComparisonCandidates, getBodyFrameComparisonPhotos, selectBodyFrameComparisonPhotos } from "@/lib/body-frame-photo-compare";
+import { emptyComparisonFields, includedComparisonMetrics } from "@/lib/body-frame-comparison-export";
 import { shouldStartComparisonPan } from "./comparison-pan-gesture";
 import { createBodyFrameImageReadiness } from "@/lib/body-frame-video-export";
 import { getBodyFrameVideoMeasurement } from "@/lib/body-frame-video";
@@ -73,6 +75,11 @@ export default function BodyFrameCompareScreen() {
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [measurements, setMeasurements] = useState<BodyMeasurementEntry[]>([]);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
+  const { width: windowWidth } = useWindowDimensions();
+  const [previewAction, setPreviewAction] = useState<"save" | "share" | null>(null);
+  const [fields, setFields] = useState(emptyComparisonFields);
+  const [readyImages, setReadyImages] = useState(0);
+  const [previewError, setPreviewError] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportImages, setExportImages] = useState<string[] | null>(null);
   const exportInProgress = useRef(false);
@@ -111,8 +118,8 @@ export default function BodyFrameCompareScreen() {
   const beforeMeasurement = getBodyFrameVideoMeasurement(comparison?.before, measurements);
   const afterMeasurement = getBodyFrameVideoMeasurement(comparison?.after, measurements);
   const comparisonMetrics = [
-    { label: "몸무게", before: beforeMeasurement?.weightKg, after: afterMeasurement?.weightKg, unit: "kg", deltaUnit: "kg" },
-    { label: "체지방률", before: beforeMeasurement?.bodyFatPercent, after: afterMeasurement?.bodyFatPercent, unit: "%", deltaUnit: "%p" }
+    { field: "weight" as const, label: "몸무게", before: beforeMeasurement?.weightKg, after: afterMeasurement?.weightKg, unit: "kg", deltaUnit: "kg" },
+    { field: "bodyFat" as const, label: "체지방률", before: beforeMeasurement?.bodyFatPercent, after: afterMeasurement?.bodyFatPercent, unit: "%", deltaUnit: "%p" }
   ].filter((metric) => metric.before !== undefined || metric.after !== undefined);
   const validDraft = Boolean(selectBodyFrameComparisonPhotos(photos, projectId, draftBeforeId ?? "", draftAfterId ?? ""));
 
@@ -158,6 +165,8 @@ export default function BodyFrameCompareScreen() {
       setLoading(true);
       setError(null);
       changeDivider(0.5);
+      setPreviewAction(null);
+      setFields(emptyComparisonFields());
       setChosenBeforeId(null);
       setChosenAfterId(null);
       setPickerOpen(false);
@@ -193,10 +202,52 @@ export default function BodyFrameCompareScreen() {
     void removeExpiredComparisonShares().catch(() => undefined);
   }, []);
 
-  const exportComparison = async (action: "save" | "share") => {
+  const canvasWidth = Math.max(1, Math.min(COMPARISON_EXPORT_WIDTH, windowWidth - 40));
+  const closePreview = () => {
+    if (exportInProgress.current) return;
+    setPreviewAction(null);
+    setFields(emptyComparisonFields());
+    setPreviewError(false);
+  };
+  const openPreview = (action: "save" | "share") => {
     if (!comparison || exportInProgress.current) return;
+    setExportMessage(null);
+    setFields(emptyComparisonFields());
+    setPreviewError(false);
+    setReadyImages(0);
+    setPreviewAction(action);
+  };
+  const renderCanvas = (sources: string[], recording: boolean) => comparison ? (
+    <>
+      <View style={styles.exportPhotos}>
+        {[comparison.before, comparison.after].map((photo, index) => (
+          <View key={photo.id} style={styles.exportPhoto}>
+            {fields.date ? <Text style={styles.exportCaption}>{formatDate(photo)}</Text> : null}
+            <Image
+              source={{ uri: sources[index] }}
+              style={styles.exportImage}
+              contentFit="contain"
+              onDisplay={() => recording
+                ? readiness.current.displayed(String(index))
+                : setReadyImages(bits => bits | (1 << index))}
+              onError={() => recording ? readiness.current.failed(String(index)) : setPreviewError(true)}
+            />
+          </View>
+        ))}
+      </View>
+      {includedComparisonMetrics(comparisonMetrics, fields).map((metric) => (
+        <Text key={metric.label} style={styles.exportCaption}>
+          {metric.label}  {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}  ·  {formatChange(metric.before, metric.after, metric.deltaUnit)}
+        </Text>
+      ))}
+    </>
+  ) : null;
+
+  const exportComparison = async (action: "save" | "share") => {
+    if (!comparison || previewAction !== action || readyImages !== 3 || previewError || exportInProgress.current) return;
     const cacheDirectory = FileSystem.cacheDirectory;
     if (!cacheDirectory || !recorderAvailable) {
+      closePreview();
       setExportMessage("이 기기에서는 비교 이미지 내보내기를 사용할 수 없습니다.");
       return;
     }
@@ -219,7 +270,7 @@ export default function BodyFrameCompareScreen() {
       await recorder.snapshot({
         output: uri.replace(/^file:\/\//, ""),
         width: COMPARISON_EXPORT_WIDTH * 3,
-        height: Math.ceil(exportHeight.current * 3),
+        height: Math.ceil(exportHeight.current * COMPARISON_EXPORT_WIDTH * 3 / canvasWidth),
         format: "jpg",
         quality: 0.95
       });
@@ -239,6 +290,7 @@ export default function BodyFrameCompareScreen() {
       exportInProgress.current = false;
       setExportImages(null);
       setExporting(false);
+      closePreview();
     }
   };
 
@@ -263,7 +315,7 @@ export default function BodyFrameCompareScreen() {
         </View>
 
         {projectName ? (
-          <Text style={[styles.projectName, { color: palette.muted }]}>{projectName}</Text>
+          <Text numberOfLines={1} accessibilityLabel={projectName} style={[styles.projectName, { color: palette.muted }]}>{projectName}</Text>
         ) : null}
 
         {!loading && candidates.length >= 2 ? (
@@ -309,16 +361,6 @@ export default function BodyFrameCompareScreen() {
                 {formatDate(comparison.after)}
               </Text>
             </View>
-            {comparisonMetrics.map((metric) => (
-              <View key={metric.label} style={styles.labels}>
-                <Text style={[styles.date, { color: palette.text }]}>
-                  {metric.label} · {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}
-                </Text>
-                <Text style={[styles.date, styles.dateRight, { color: palette.text }]}>
-                  변화 {formatChange(metric.before, metric.after, metric.deltaUnit)}
-                </Text>
-              </View>
-            ))}
             <View style={styles.modeTabs} accessibilityLabel="사진 비교 방식">
               {comparisonModes.map(option => (
                 <Pressable
@@ -453,6 +495,16 @@ export default function BodyFrameCompareScreen() {
                   ? "두 사진을 나란히 확인하세요."
                   : "이전 사진의 불투명도를 바꾸어 비교하세요."}
             </Text>
+            {comparisonMetrics.map((metric) => (
+              <View key={metric.label} style={styles.labels}>
+                <Text style={[styles.date, { color: palette.text }]}>
+                  {metric.label} · {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}
+                </Text>
+                <Text style={[styles.date, styles.dateRight, { color: palette.text }]}>
+                  변화 {formatChange(metric.before, metric.after, metric.deltaUnit)}
+                </Text>
+              </View>
+            ))}
             <View style={styles.modeTabs}>
               {(["save", "share"] as const).map((action) => (
                 <Pressable
@@ -460,7 +512,8 @@ export default function BodyFrameCompareScreen() {
                   accessibilityRole="button"
                   disabled={exporting}
                   style={[styles.modeTab, { borderColor: palette.line, backgroundColor: palette.surface }]}
-                  onPress={() => void exportComparison(action)}
+                  accessibilityHint="날짜와 수치 포함 여부를 선택할 수 있는 미리보기를 엽니다."
+                  onPress={() => openPreview(action)}
                 >
                   <Text style={{ color: palette.text }}>{action === "save" ? "비교 이미지 저장" : "비교 이미지 공유"}</Text>
                 </Pressable>
@@ -474,37 +527,73 @@ export default function BodyFrameCompareScreen() {
           </>
         )}
       </ScrollView>
+      {previewAction && comparison ? (
+        <Modal visible animationType="fade" onRequestClose={closePreview}>
+          <View style={[styles.previewRoot, { backgroundColor: palette.background,
+            paddingTop: Math.max(insets.top, 12), paddingBottom: Math.max(insets.bottom, 12) }]}>
+            <ScrollView contentContainerStyle={styles.previewContent}>
+              <Text accessibilityRole="header" style={[styles.heading, { color: palette.text }]}>
+                {previewAction === "save" ? "저장할 이미지" : "공유할 이미지"}
+              </Text>
+              <Text style={[styles.hint, { color: palette.muted }]}>
+                이전 사진은 왼쪽, 현재 사진은 오른쪽에 나란히 표시됩니다.
+              </Text>
+              <View style={[styles.exportCanvas, { width: canvasWidth, alignSelf: "center" }]}>
+                {renderCanvas([comparison.before.uri, comparison.after.uri], false)}
+              </View>
+              {!previewError && readyImages !== 3 ? (
+                <Text accessibilityLiveRegion="polite" style={{ color: palette.muted }}>사진을 불러오는 중입니다.</Text>
+              ) : null}
+              {previewError ? (
+                <Text accessibilityRole="alert" style={{ color: palette.text }}>
+                  미리보기를 불러오지 못했습니다. 닫고 다시 시도해 주세요.
+                </Text>
+              ) : null}
+              <Text style={[styles.label, { color: palette.text, flex: 0 }]}>이미지에 포함할 정보</Text>
+              {[{ field: "date" as const, label: "촬영 날짜" }, ...comparisonMetrics].map(({ field, label }) => (
+                <Pressable
+                  key={field}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: fields[field], disabled: exporting }}
+                  disabled={exporting}
+                  onPress={() => setFields(previous => ({ ...previous, [field]: !previous[field] }))}
+                  style={styles.exportOption}
+                >
+                  <Feather name={fields[field] ? "check-square" : "square"} size={22} color={palette.text} />
+                  <Text style={{ color: palette.text }}>{label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+            <View style={styles.modeTabs}>
+              <Pressable accessibilityRole="button" onPress={closePreview} disabled={exporting}
+                style={[styles.modeTab, styles.previewAction, { borderColor: palette.line }]}>
+                <Text style={{ color: palette.text }}>취소</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={exporting || previewError || readyImages !== 3}
+                style={[styles.modeTab, styles.previewAction, { backgroundColor: controlColor,
+                  borderColor: controlColor, opacity: exporting || previewError || readyImages !== 3 ? 0.5 : 1 }]}
+                onPress={() => void exportComparison(previewAction)}>
+                <Text accessibilityLiveRegion="polite" style={{ color: controlTextColor }}>
+                  {exporting ? "준비 중" : previewAction === "save" ? "앨범에 저장" : "공유하기"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
+      ) : null}
       {exportImages && comparison ? (
         <View pointerEvents="none" importantForAccessibility="no-hide-descendants" style={styles.exportHost}>
           <OptionalRecordingView
             available={recorderAvailable}
             sessionId={recorder.sessionId}
-            style={styles.exportCanvas}
+            style={[styles.exportCanvas, { width: canvasWidth }]}
             onLayout={({ nativeEvent: { layout } }) => {
               if (layout.height <= 0) return;
               exportHeight.current = layout.height;
               readiness.current.displayed("layout");
             }}
           >
-            <View style={styles.exportPhotos}>
-              {[comparison.before, comparison.after].map((photo, index) => (
-                <View key={photo.id} style={styles.exportPhoto}>
-                  <Text style={styles.exportCaption}>{index === 0 ? "이전" : "현재"} · {formatDate(photo)}</Text>
-                  <Image
-                    source={{ uri: exportImages[index] }}
-                    style={styles.exportImage}
-                    contentFit="contain"
-                    onDisplay={() => readiness.current.displayed(String(index))}
-                    onError={() => readiness.current.failed(String(index))}
-                  />
-                </View>
-              ))}
-            </View>
-            {comparisonMetrics.map((metric) => (
-              <Text key={metric.label} style={styles.exportCaption}>
-                {metric.label}  {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}  ·  {formatChange(metric.before, metric.after, metric.deltaUnit)}
-              </Text>
-            ))}
+            {renderCanvas(exportImages, true)}
           </OptionalRecordingView>
         </View>
       ) : null}
@@ -652,6 +741,10 @@ export default function BodyFrameCompareScreen() {
 }
 
 const styles = StyleSheet.create({
+  previewRoot: { flex: 1, paddingHorizontal: 16, gap: 12 },
+  previewContent: { width: "100%", maxWidth: 520, alignSelf: "center", gap: 8, paddingVertical: 12 },
+  exportOption: { flexDirection: "row", alignItems: "center", gap: 10, minHeight: 48 },
+  previewAction: { minHeight: 48 },
   exportHost: { position: "absolute", top: 0, left: -10000, width: COMPARISON_EXPORT_WIDTH },
   exportCanvas: { width: COMPARISON_EXPORT_WIDTH, backgroundColor: "#111111", padding: 8, gap: 4 },
   exportPhotos: { flexDirection: "row", gap: 8 },
@@ -683,7 +776,7 @@ const styles = StyleSheet.create({
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.buttonRadius
   },
-  heading: { fontSize: bodyFrameTypography.sectionTitle, fontWeight: "600", textAlign: "center" },
+  heading: { fontSize: bodyFrameTypography.sectionTitle, fontWeight: "600", textAlign: "center", paddingHorizontal: 48 },
   projectName: { fontSize: bodyFrameTypography.caption, textAlign: "center" },
   labels: {
     width: "100%",
