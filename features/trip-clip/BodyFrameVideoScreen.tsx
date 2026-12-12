@@ -27,6 +27,7 @@ import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from 
 import {
   BODY_FRAME_VIDEO_FPS,
   DEFAULT_BODY_FRAME_VIDEO_OPTIONS,
+  getBodyFrameOutputQuality,
   getBodyFrameVideoOutputSize,
   getBodyFrameVideoOverlaySummary,
   getBodyFrameVideoOverlayText,
@@ -144,7 +145,7 @@ export default function BodyFrameVideoScreen() {
     : undefined;
   const videoOptions = useMemo(() => ({
     ...draftOptions,
-    quality: planEntitlements.canUseAdvancedOutput ? draftOptions.quality : 720 as const,
+    quality: getBodyFrameOutputQuality(planEntitlements.canUseAdvancedOutput, draftOptions.quality),
     ...(selectedTrack ? {} : { musicTrackId: undefined })
   }), [draftOptions, planEntitlements.canUseAdvancedOutput, selectedTrack]);
   const [optionKind, setOptionKind] = useState<VideoOptionKind | null>(null);

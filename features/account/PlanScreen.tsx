@@ -23,7 +23,7 @@ const describePlan = (tier: "pro" | "plus" | "expert") => {
     "클라우드 백업 대상 " + entitlement.maxCloudBackupProjects + "개 · 계정 전체 공유 " +
       entitlement.backupStorageBytes / GIB + "GB",
     "선택한 프로젝트의 사진·영상·몸무게·체지방률 및 촬영 설정 백업과 복원",
-    "광고 및 워터마크 제거 · 고급 영상 옵션"
+    "720p·1080p 영상 출력 · 광고 및 워터마크 제거"
   ];
 };
 
@@ -79,8 +79,11 @@ export default function PlanScreen() {
         <View style={[styles.panel, { borderColor: palette.line, backgroundColor: palette.surface }]}>
           <Text style={[styles.planTitle, { color: palette.text }]}>무료로 시작하기</Text>
           <Text style={[styles.description, { color: palette.muted }]}>
-            로그인 시 프로젝트 1개, 프로젝트당 사진 100장까지 기록하고 변화 영상도 만들 수 있습니다.
-            광고와 워터마크가 포함됩니다.
+            프로젝트 1개 · 사진 100장 · 워터마크가 있는 720p 영상
+          </Text>
+          <Text style={[styles.description, { color: palette.muted }]}>
+            비로그인 시 주 {PLAN_ENTITLEMENTS.guest.weeklyVideoExportLimit}회 출력할 수 있습니다.
+            무료 계정으로 로그인하면 출력 횟수 제한이 없어지고 광고가 표시됩니다.
           </Text>
         </View>
       </SectionBlock>
@@ -103,7 +106,7 @@ export default function PlanScreen() {
                 </Text>
               </View>
               <Text style={[styles.caption, { color: palette.muted }]}>
-                코드에 등록된 참고 가격 · 실제 청구 금액은 Google Play 확인
+                참고 가격입니다. 실제 청구 금액은 Google Play 확인 화면에 표시됩니다.
               </Text>
               {describePlan(tier).map((benefit) => (
                 <Text key={benefit} style={[styles.description, { color: palette.muted }]}>
