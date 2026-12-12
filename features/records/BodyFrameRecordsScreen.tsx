@@ -1,3 +1,4 @@
+import { recordFilters, visibleProjectCards, type RecordFilter, type RecordSort } from "@/lib/body-frame-record-list";
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import { Feather } from "@expo/vector-icons";
@@ -105,6 +106,10 @@ export default function BodyFrameRecordsScreen() {
   const [projects, setProjects] = useState<BodyProject[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<BodyProject[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [filter, setFilter] = useState<RecordFilter>("all");
+  const [sort, setSort] = useState<RecordSort>("recent");
+  const [loadError, setLoadError] = useState(false);
+  const stacked = contentWidth < 400 || fontScale >= 1.3;
   const [loading, setLoading] = useState(true);
   const projectActivationInFlight = useRef(false);
   const [restoringProjectId, setRestoringProjectId] = useState<string | null>(null);
@@ -119,6 +124,9 @@ export default function BodyFrameRecordsScreen() {
       setProjects(storedProjects.filter((project) => !project.archived));
       setArchivedProjects(storedProjects.filter((project) => project.archived));
       setPhotos(storedPhotos);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -139,6 +147,8 @@ export default function BodyFrameRecordsScreen() {
       })),
     [photos, projects]
   );
+
+  const visibleCards = useMemo(() => visibleProjectCards(cards, filter, sort), [cards, filter, sort]);
 
   const openProject = useCallback(async (project: BodyProject) => {
     if (!project.archived) await setLastActiveProjectId(project.id);
@@ -247,6 +257,18 @@ export default function BodyFrameRecordsScreen() {
     [planEntitlements.maxProjectCount, reload]
   );
 
+  if (loadError && !loading) {
+    return (
+      <View style={[styles.centered, { backgroundColor: palette.background }]}>
+        <Text accessibilityRole="alert" style={[styles.emptyDetail, { color: palette.text }]}>
+          프로젝트 기록을 불러오지 못했습니다.
+        </Text>
+        <Pressable accessibilityRole="button" style={styles.filterButton} onPress={() => void reload()}>
+          <Text style={{ color: palette.text }}>다시 시도</Text>
+        </Pressable>
+      </View>
+    );
+  }
   if (loading) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
@@ -274,8 +296,8 @@ export default function BodyFrameRecordsScreen() {
           <Text style={[styles.pageTitle, { color: palette.text }]}>기록</Text>
         </View>
 
-        <View style={styles.projectsHeading}>
-          <View style={styles.projectsHeadingIntro}>
+        <View style={[styles.projectsHeading, stacked && styles.headingStack]}>
+          <View style={[styles.projectsHeadingIntro, stacked && styles.headingIntroStack]}>
             <View style={styles.projectsHeadingCopy}>
               <Text style={[styles.projectsTitle, { color: palette.text }]}>내 프로젝트</Text>
               <Text style={[styles.projectsCount, { color: palette.muted }]}>{cards.length}개</Text>
@@ -311,6 +333,34 @@ export default function BodyFrameRecordsScreen() {
           </View>
         </View>
 
+        {cards.length > 1 ? (
+          <View style={styles.filters}>
+            {recordFilters.map(({ id, label }) => (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: filter === id }}
+                style={[styles.filterButton, { backgroundColor: filter === id ? palette.text : palette.surface }]}
+                onPress={() => setFilter(id)}
+              >
+                <Text style={[styles.filterText, { color: filter === id ? palette.inverse : palette.text }]}>
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint="최근 수정순과 이름순을 전환합니다."
+              onPress={() => setSort(sort === "recent" ? "name" : "recent")}
+              style={[styles.filterButton, styles.sortButton]}
+            >
+              <Feather name="repeat" size={15} color={palette.text} />
+              <Text style={[styles.filterText, { color: palette.text }]}>
+                {sort === "recent" ? "최근 수정순" : "이름순"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         {cards.length === 0 ? (
           <View
             style={[
@@ -334,9 +384,18 @@ export default function BodyFrameRecordsScreen() {
               새 프로젝트를 만든 후 같은 구도로 사진을 기록해 보세요.
             </Text>
           </View>
+        ) : visibleCards.length === 0 ? (
+          <View style={[styles.emptyCard, { borderColor: palette.line }]}>
+            <Text accessibilityLiveRegion="polite" style={[styles.emptyDetail, { color: palette.text }]}>
+              이 조건에 맞는 프로젝트가 없습니다.
+            </Text>
+            <Pressable accessibilityRole="button" style={styles.filterButton} onPress={() => setFilter("all")}>
+              <Text style={{ color: palette.text }}>전체 보기</Text>
+            </Pressable>
+          </View>
         ) : (
           <View style={styles.projectGrid}>
-            {cards.map(({ project, summary, cover }) => {
+            {visibleCards.map(({ project, summary, cover }) => {
               const progress = Math.min(
                 1,
                 summary.photoCount / Math.max(1, summary.targetPhotoCount)
@@ -566,6 +625,15 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12
   },
+  headingStack: { flexDirection: "column", alignItems: "stretch", flexWrap: "nowrap" },
+  headingIntroStack: { flex: 0, width: "100%" },
+  filters: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginBottom: 10 },
+  filterButton: {
+    minWidth: 48, minHeight: 48, flexDirection: "row", alignItems: "center",
+    justifyContent: "center", paddingHorizontal: 8, gap: 5
+  },
+  sortButton: { marginLeft: "auto" },
+  filterText: { fontSize: bodyFrameTypography.caption, fontWeight: "500" },
   projectsHeadingIntro: {
     flex: 1,
     minWidth: 0,

@@ -31,7 +31,7 @@ const useSelectedFontStyle = (style: StyleProp<TextStyle>): TextStyle | undefine
   return {
     ...fontScaleStyle,
     fontFamily,
-    ...(settings.fontStyle === "noto_sans_kr"
+    ...(settings.fontStyle === "noto_sans_kr" && resolvedStyle?.fontWeight
       ? {}
       : { fontWeight: "400" as const })
   };

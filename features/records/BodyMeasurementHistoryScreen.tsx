@@ -595,6 +595,17 @@ function OverviewStat({
   borderColor: string;
   backgroundColor: string;
 }) {
+  if (!wide && !prominent) {
+    return (
+      <View accessible accessibilityLabel={[label, value, dateLabel].filter(Boolean).join(", ")}
+        style={styles.secondaryStat}>
+        <Text style={[styles.overviewLabel, { color: mutedColor }]}>
+          {label} <Text style={{ color: textColor, fontWeight: "600" }}>{value}</Text>
+          {dateLabel ? " · " + dateLabel : ""}
+        </Text>
+      </View>
+    );
+  }
   return (
     <View
       style={[
@@ -721,6 +732,7 @@ const styles = StyleSheet.create({
     gap: 6,
     marginBottom: 8
   },
+  secondaryStat: { flexGrow: 1, flexShrink: 1, minWidth: 0, paddingVertical: 4 },
   overviewStat: {
     width: "48%",
     minWidth: 0,

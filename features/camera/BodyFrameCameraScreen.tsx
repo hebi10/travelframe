@@ -373,7 +373,7 @@ export default function BodyFrameCameraScreen() {
     : activeProject && activeSummary?.photoCount === 0
       ? "첫 사진을 찍어 기준을 만들어주세요."
       : activeProject
-        ? `오늘 ${nextProjectSequence}번째 기록`
+        ? `프로젝트 ${nextProjectSequence}번째 사진`
         : "프로젝트를 먼저 만들어주세요.";
 
   return (
