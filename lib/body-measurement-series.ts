@@ -79,11 +79,18 @@ export const normalizeBodyMeasurementSparklinePoints = ({
   const drawableWidth = Math.max(0, width - horizontalPadding * 2);
   const drawableHeight = Math.max(0, height - verticalPadding * 2);
 
+  const times = series.map((point) => Date.parse(point.recordedAt));
+  const durationMs = times[times.length - 1] - times[0];
+  const useDates = durationMs > 0 && times.every((time, index) =>
+    Number.isFinite(time) && (index === 0 || time >= times[index - 1])
+  );
+
   return series.map((point, index) => {
-    const x =
-      series.length <= 1
-        ? width / 2
-        : horizontalPadding + (drawableWidth * index) / (series.length - 1);
+    // Identical timestamps and legacy records without dates still need a readable plot.
+    const fraction = useDates
+      ? (times[index] - times[0]) / durationMs
+      : index / Math.max(1, series.length - 1);
+    const x = series.length === 1 ? width / 2 : horizontalPadding + drawableWidth * fraction;
     const normalizedY = range === 0 ? 0.5 : (point.value - min) / range;
     const y = verticalPadding + drawableHeight * (1 - normalizedY);
 

@@ -90,7 +90,9 @@ for (const snippet of [
   "saveAppSettings(",
   'setActiveSetting("fontStyle")',
   'setActiveSetting("fontSize")',
-  'router.push("/advanced-settings")'
+  'pathname: "/advanced-settings"',
+  'initialSection: "camera"',
+  'initialSection: "backup"'
 ]) {
   assert.ok(settings.includes(snippet), "settings state/compatibility contract: " + snippet);
 }
