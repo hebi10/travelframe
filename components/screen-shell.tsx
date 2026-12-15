@@ -1,5 +1,5 @@
 import { Feather } from "@expo/vector-icons";
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -18,6 +18,7 @@ type ScreenShellProps = {
   safeTop?: boolean;
   onBack?: () => void;
   backLabel?: string;
+  scrollRef?: Ref<ScrollView>;
   children: ReactNode;
 };
 
@@ -28,6 +29,7 @@ export function ScreenShell({
   safeTop = false,
   onBack,
   backLabel = "뒤로가기",
+  scrollRef,
   children
 }: ScreenShellProps) {
   const insets = useSafeAreaInsets();
@@ -39,6 +41,7 @@ export function ScreenShell({
 
   return (
     <ScrollView
+      ref={scrollRef}
       contentInsetAdjustmentBehavior="automatic"
       style={[styles.screen, { backgroundColor: palette.background }]}
       contentContainerStyle={[

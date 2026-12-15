@@ -1180,7 +1180,7 @@ export const backupCurrentWorkspace = async ({
     ...optimizedPhotos.map((item) => item.optimized),
     ...optimizedImageBundles.flatMap((item) => item.images)
   ];
-  const imageBackupBytes = await assertImageBackupCapacity({
+  await assertImageBackupCapacity({
     userId: user.uid,
     newImages: allOptimizedImages,
     excludePhotoIds: optimizedPhotos.map(({ photo }) => photo.id),
@@ -1476,13 +1476,13 @@ export const backupCurrentWorkspace = async ({
 
   emitBackupProgress(onProgress, 96, "백업을 마무리하고 있습니다.");
   const overview = await refreshBackupOverview(user.uid, backedUpAt);
+  // Media lives in the filtered project collections. Do not copy local-only
+  // entries into the overview or overwrite legacy arrays already stored there.
   await setDoc(
     doc(firestore, "users", user.uid, "backups", "current"),
     {
       userId: user.uid,
       settings,
-      imageBundles,
-      videos,
       deleteAfter: null,
       updatedAt: serverTimestamp()
     },
@@ -2463,6 +2463,7 @@ export const deleteCloudBackupData = async ({ user }: { user: User | null }) => 
   if (!user) {
     throw new Error("로그인 후 백업 데이터를 삭제할 수 있습니다.");
   }
-
+  await assertLocalLibraryOwner(user.uid);
+  if (firebaseAuth?.currentUser?.uid !== user.uid) throw new Error("백업 계정이 변경되었습니다.");
   return deleteCloudBackupDataCallable();
 };
