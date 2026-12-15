@@ -620,6 +620,9 @@ export const saveCapturedPhotoToDevice = async (
 
 export const saveCapturedPhoto = async ({
   uri,
+  recoveryPhotoId,
+  projectId,
+  sequence,
   width,
   height,
   createdAt,
@@ -636,7 +639,13 @@ export const saveCapturedPhoto = async ({
     limit: localImageLimit,
     label: "이미지"
   });
-  const id = createPhotoId();
+  const id = recoveryPhotoId ?? createPhotoId();
+  if (recoveryPhotoId !== undefined && (
+    !/^recover-[0-9]+-[a-z0-9]+$/.test(id) || photos.some((photo) => photo.id === id) ||
+    (await getDeletedPhotoIds()).has(id)
+  )) {
+    throw new Error("이미 저장했거나 삭제한 촬영본입니다. 기록을 확인해 주세요.");
+  }
   const shouldApplyRatio = ratioLabel !== "Original";
   const extension = "jpg";
   const directory = await ensurePhotoDirectory();
@@ -667,6 +676,7 @@ export const saveCapturedPhoto = async ({
 
     const photo: PhotoItem = {
       id,
+      ...(recoveryPhotoId && deferProjectOptimization ? { projectId, sequence } : {}),
       uri: destinationUri,
       previewUri,
       createdAt: createdAt ?? new Date().toISOString(),

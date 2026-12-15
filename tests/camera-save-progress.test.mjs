@@ -22,9 +22,12 @@ function harness({ localFailure = false, deviceOnly = false, albumFailure = fals
   let pending = 0;
   let stage = null;
   let recent = null;
+  const retained = [];
+  let commitCount = 0;
   const tail = { current: Promise.resolve() };
   const deps = {
     __DEV__: false,
+    ownerRef: { current: "owner" },
     useCallback: (fn) => fn,
     setPendingPhotoSaveCount: (fn) => { pending = fn(pending); },
     setPhotoSaveStage: (value) => { stage = value; },
@@ -32,8 +35,12 @@ function harness({ localFailure = false, deviceOnly = false, albumFailure = fals
     requestPhotoSavePermission: async () => {},
     saveCapturedPhoto: async () => {
       if (localFailure) throw new Error("local failure");
+      commitCount++;
       return { id: "photo", uri: "file://stored.jpg" };
     },
+    retainFailedCapture: async (record) => { retained.push(record); },
+    finishCaptureRecovery: async (id) => events.push("recovered:" + id),
+    unlockCaptureRecovery: (id) => events.push("unlock:" + id),
     saveCapturedPhotoToDevice: async () => {
       await album.promise;
       if (albumFailure) throw new Error("album failure");
@@ -53,8 +60,14 @@ function harness({ localFailure = false, deviceOnly = false, albumFailure = fals
     captureSaveQueueTailRef: tail
   };
   const queue = new Function(...Object.keys(deps), `${code}; return queueCapturedPhotoSave;`)(...Object.values(deps));
-  const enqueue = () => queue({ captureInput: { uri: "file://raw.jpg" }, captureReservation: { reservationId: "r" } });
-  return { album, backup, events, tail, enqueue, state: () => ({ pending, stage, recent }) };
+  const enqueue = (recoveryPhotoId) => queue({
+    captureInput: { uri: "file://raw.jpg", createdAt: "2026-12-01T04:00:00.000Z", recoveryPhotoId },
+    captureReservation: { reservationId: "r", projectId: "test-project", sequence: 2 },
+    saveScope: "app_device", backupUser: { uid: "owner", private: "do not persist" }, projectName: "기록"
+  });
+  return { album, backup, events, tail, enqueue, retained,
+    enableSave: () => { localFailure = false; },
+    commits: () => commitCount, state: () => ({ pending, stage, recent }) };
 }
 
 const normal = harness();
@@ -78,6 +91,24 @@ await flush();
 assert.equal(failed.state().pending, 0);
 assert.equal(failed.state().stage, null);
 assert.ok(failed.events.includes("local failure"));
+assert.ok(!failed.events.includes("cleanup"), "the screen must retain the raw capture after app processing fails");
+assert.equal(failed.retained.length, 1);
+assert.equal(failed.retained[0].projectId, "test-project");
+assert.equal(failed.retained[0].ownerId, "owner");
+assert.equal(failed.retained[0].saveScope, "app_device");
+assert.equal(failed.retained[0].captureInput.createdAt, "2026-12-01T04:00:00.000Z");
+assert.ok(!JSON.stringify(failed.retained[0]).includes("do not persist"));
+failed.enqueue("retry-1");
+await failed.tail.current;
+assert.equal(failed.retained.length, 1, "another failed retry must reuse the pending capture");
+assert.ok(failed.events.includes("unlock:retry-1"));
+failed.enableSave();
+failed.album.resolve();
+failed.backup.resolve();
+failed.enqueue("retry-1");
+await failed.tail.current;
+assert.equal(failed.commits(), 1);
+assert.ok(failed.events.includes("recovered:retry-1"));
 
 const onlyDevice = harness({ deviceOnly: true, albumFailure: true });
 onlyDevice.enqueue();
@@ -89,6 +120,8 @@ await onlyDevice.tail.current;
 await flush();
 assert.equal(onlyDevice.state().pending, 0);
 assert.ok(onlyDevice.events.includes("album failure"));
+assert.equal(onlyDevice.retained.length, 0, "album failure after app commit must never prompt a duplicate photo");
+assert.ok(onlyDevice.events.includes("cleanup"));
 
 const partial = harness({ albumFailure: true });
 partial.enqueue();
