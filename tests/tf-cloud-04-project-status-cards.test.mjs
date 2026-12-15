@@ -25,6 +25,7 @@ const files = new Map([
 let active = { uid: "owner" };
 let ownerCalls = 0;
 let reads = 0;
+let decodedPhotos = 0;
 const user = { uid: "owner" };
 const exports = {};
 const source = fs.readFileSync("lib/project-cloud-backup-status.ts", "utf8");
@@ -41,7 +42,10 @@ vm.runInNewContext(compile, {
           reads++;
           return { docs: (files.get(type) ?? []).map((item) => ({
             id: item.id,
-            data: () => item.data
+            data: () => {
+              if (type === "photoBackups") decodedPhotos++;
+              return item.data;
+            }
           })) };
         }
       },
@@ -108,6 +112,22 @@ assert.equal(more.find(s => s.projectId === "b").lastFileBackedUpAt, null);
 assert.equal(more.find(s => s.projectId === "b").lastBackedUpAt, "2026-11-18T06:00:00Z");
 assert.equal(more.find(s => s.projectId === "a").lastBackedUpAt, "2026-11-18T05:00:00Z");
 assert.ok(reads >= 5);
+const projects = ["a", "b", "remote-only", "new-1", "new-2"];
+files.get("bodyProjects").push({id:"new-1",data:{}}, {id:"new-2",data:{}});
+files.set("photoBackups", projects.flatMap((projectId, index) => Array.from({ length: 365 }, (_, i) => ({
+  id: projectId + "-" + i, data: { projectId, imageBackupSize: index + 1, backedUpAt: "2026-11-18T03:00:00Z" }
+}))));
+const beforeScale = reads;
+decodedPhotos = 0;
+const scaled = await exports.getProjectCloudBackupStatuses({user});
+assert.equal(scaled.length, 5);
+assert.equal(reads - beforeScale, 5, "no extra collection reads per project");
+assert.equal(decodedPhotos, 1825, "decode each photo once for all project cards");
+for (const [index,id] of projects.entries()) {
+  const card = scaled.find(item => item.projectId === id);
+  assert.equal(card.cloudPhotos, 365);
+  assert.equal(card.cloudBytes, 365 * (index + 1) + (id === "a" ? 5000000 : 0));
+}
 const before = reads;
 active = { uid: "another" };
 const disabled = await exports.getProjectCloudBackupStatuses({ user });

@@ -1,5 +1,5 @@
 import type { User } from "firebase/auth";
-import { collection, getDocs } from "firebase/firestore";
+import { collection, getDocs, type DocumentData, type QueryDocumentSnapshot } from "firebase/firestore";
 
 import { getBodyProjects } from "@/lib/body-project-library";
 import { getCloudBackupProjectSlots } from "@/lib/cloud-backup-project-slots";
@@ -40,6 +40,20 @@ const latestDate = (values: Array<string | null>) => values.reduce<string | null
   null
 );
 
+const groupBackupDocuments = (documents: QueryDocumentSnapshot[]) => {
+  const byProject = new Map<string, DocumentData[]>();
+  for (const document of documents) {
+    const data = document.data();
+    if (typeof data.projectId !== "string") continue;
+    const group = byProject.get(data.projectId);
+    if (group) group.push(data);
+    else byProject.set(data.projectId, [data]);
+  }
+  return byProject;
+};
+
+const backupTime = (data: DocumentData) => dateValue(data.lastBackedUpAt) ?? dateValue(data.backedUpAt);
+
 export const getProjectCloudBackupStatuses = async ({
   user
 }: { user: User | null }): Promise<ProjectCloudBackupStatus[]> => {
@@ -63,38 +77,41 @@ export const getProjectCloudBackupStatuses = async ({
 
   const names = new Map(projects.map((project) => [project.id, project.name]));
   const localById = new Map(projects.map((project) => [project.id, project]));
-  for (const item of remoteProjects.docs) {
-    if (!names.has(item.id)) {
-      const name = item.data().name;
-      names.set(item.id, typeof name === "string" && name ? name : "복원 가능한 프로젝트");
+  const projectsById = new Map(remoteProjects.docs.map(item => [item.id, item.data()]));
+  for (const [id, data] of projectsById) {
+    if (!names.has(id)) {
+      names.set(id, typeof data.name === "string" && data.name ? data.name : "복원 가능한 프로젝트");
     }
+  }
+  const photosByProject = groupBackupDocuments(remotePhotos.docs);
+  const videosByProject = groupBackupDocuments(remoteVideos.docs);
+  const measurementsByProject = groupBackupDocuments(remoteMeasurements.docs);
+  const settingsDates = new Map(remoteSettings.docs.map(item => [item.id, backupTime(item.data())]));
+  const localCounts = new Map<string, number>();
+  for (const { projectId } of photos) {
+    if (projectId) localCounts.set(projectId, (localCounts.get(projectId) ?? 0) + 1);
   }
   const slotMap = new Map(slots.map((slot) => [slot.projectId, slot]));
 
   return [...names.entries()].map(([projectId, name]) => {
     const slot = slotMap.get(projectId);
     const local = localById.get(projectId);
-    const paused = local?.saveMode === "local_only" || (!local &&
-      remoteProjects.docs.find((item) => item.id === projectId)?.data().saveMode === "local_only");
-    const projectPhotos = remotePhotos.docs.filter((item) => item.data().projectId === projectId);
-    const projectVideos = remoteVideos.docs.filter((item) => item.data().projectId === projectId);
-    const projectMeasurements = remoteMeasurements.docs.filter((item) => item.data().projectId === projectId);
-    const lastFileBackedUpAt = latestDate([...projectPhotos, ...projectVideos]
-      .map(item => dateValue(item.data().lastBackedUpAt ?? item.data().backedUpAt)));
-    const measurementDates = projectMeasurements
-      .map(item => dateValue(item.data().lastBackedUpAt ?? item.data().backedUpAt));
-    const settingsDate = dateValue(
-      remoteSettings.docs.find((item) => item.id === projectId)?.data().backedUpAt
-    );
+    const paused = local ? local.saveMode === "local_only" : projectsById.get(projectId)?.saveMode === "local_only";
+    const projectPhotos = photosByProject.get(projectId) ?? [];
+    const projectVideos = videosByProject.get(projectId) ?? [];
+    const projectMeasurements = measurementsByProject.get(projectId) ?? [];
+    const lastFileBackedUpAt = latestDate([...projectPhotos, ...projectVideos].map(backupTime));
+    const measurementDates = projectMeasurements.map(backupTime);
+    const settingsDate = settingsDates.get(projectId) ?? null;
     const cloudBytes =
-      projectPhotos.reduce((sum, item) => sum + finiteSize(item.data().imageBackupSize ?? item.data().fileSize), 0) +
-      projectVideos.reduce((sum, item) => sum + finiteSize(item.data().fileSize), 0);
+      projectPhotos.reduce((sum, item) => sum + finiteSize(item.imageBackupSize ?? item.fileSize), 0) +
+      projectVideos.reduce((sum, item) => sum + finiteSize(item.fileSize), 0);
 
     return {
       projectId, name,
       slotNumber: slot?.slotNumber ?? null,
       slotStatus: paused && slot?.status === "active" ? "paused" : slot?.status ?? "unselected",
-      localPhotos: photos.filter((photo) => photo.projectId === projectId).length,
+      localPhotos: localCounts.get(projectId) ?? 0,
       cloudPhotos: projectPhotos.length,
       cloudVideos: projectVideos.length,
       cloudMeasurements: projectMeasurements.length,
