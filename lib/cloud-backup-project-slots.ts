@@ -92,6 +92,8 @@ export const selectCloudBackupProject = async ({
   if (!user.uid) {
     throw new Error("로그인 후 백업 프로젝트를 선택할 수 있습니다.");
   }
+  await assertLocalLibraryOwner(user.uid);
+  if (firebaseAuth?.currentUser?.uid !== user.uid) throw new Error("백업 계정이 변경되었습니다.");
 
   const response = await callSlotFunction<{ projectId: string }, SlotResponse>(
     "selectCloudBackupProject",
@@ -115,6 +117,8 @@ export const replaceCloudBackupProject = async ({
   if (!user.uid) {
     throw new Error("로그인 후 백업 프로젝트를 변경할 수 있습니다.");
   }
+  await assertLocalLibraryOwner(user.uid);
+  if (firebaseAuth?.currentUser?.uid !== user.uid) throw new Error("백업 계정이 변경되었습니다.");
 
   const response = await callSlotFunction<
     { slotId: string; projectId: string; confirmDeletePreviousProjectId: string },
