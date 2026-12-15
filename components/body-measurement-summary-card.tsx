@@ -234,7 +234,7 @@ export function BodyMeasurementSummaryCard({
           <View style={styles.rangeRow}>
             <View style={styles.rangeEndpoint}>
               <Text style={[styles.rangeText, { color: palette.muted }]}>
-                {compact && summary.first
+                {summary.first
                   ? `시작 ${formatRangeDate(summary.first.recordedAt)}`
                   : "시작"}
               </Text>
@@ -246,7 +246,7 @@ export function BodyMeasurementSummaryCard({
             </View>
             <View style={[styles.rangeEndpoint, styles.rangeEndpointEnd]}>
               <Text style={[styles.rangeText, { color: palette.muted }]}>
-                {compact && summary.latest
+                {summary.latest
                   ? `최근 ${formatRangeDate(summary.latest.recordedAt)}`
                   : "최근"}
               </Text>

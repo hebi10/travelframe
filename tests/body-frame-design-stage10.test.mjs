@@ -64,7 +64,9 @@ assert.ok(recordsTab.includes("styles.primaryAction") && recordsTab.includes("st
 assert.ok(metricTab.includes("<BodyMeasurementSummaryCard") && metricTab.includes("onOpenHistory"));
 assert.ok(metricTab.includes('pathname: "/project/[id]/measurements"'));
 assert.ok(metricTab.includes("수치 기록을 사용하지 않는 프로젝트입니다."));
-assert.ok(metricTab.includes("setSettingsOpen(true)"));
+assert.ok(metricTab.includes("onPress={openProjectSettings}"));
+assert.equal(detail.match(/onPress=\{openProjectSettings\}/g)?.length, 2,
+  "both project settings entry points start from the stored project");
 assert.ok(statsTab.includes("styles.statGrid") && statsTab.includes("formatDate(project.createdAt)"));
 assert.ok(statsTab.includes('accessibilityLabel="프로젝트 촬영 알림 설정"'));
 assert.ok(statsTab.includes("summary.photoCount") && statsTab.includes("progressPercent"));
