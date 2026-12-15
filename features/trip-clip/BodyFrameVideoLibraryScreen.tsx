@@ -21,12 +21,8 @@ import { useAppAppearance } from "@/lib/app-appearance";
 import { saveVideoToLibrary, shareVideo } from "@/lib/trip-clip-export";
 import { getUserFacingErrorMessage } from "@/lib/user-facing-error";
 import { deleteMadeVideo, getMadeVideos, requireLocalMadeVideo } from "@/lib/video-library";
+import { formatBodyFrameVideoDuration as formatDuration } from "@/lib/body-frame-video";
 import type { MadeVideoItem } from "@/types/video";
-
-const formatDuration = (seconds: number) =>
-  seconds < 60
-    ? `${Number.isInteger(seconds) ? seconds.toFixed(0) : seconds.toFixed(1)}초`
-    : `${Math.floor(seconds / 60)}분 ${Math.round(seconds % 60)}초`;
 
 const formatDate = (value: string) =>
   new Intl.DateTimeFormat("ko-KR", {
@@ -138,10 +134,6 @@ export default function BodyFrameVideoLibraryScreen() {
           <View style={styles.topBarSpacer} />
         </View>
 
-        <Text style={[styles.pageDetail, { color: palette.muted }]}>
-          지금까지 만든 변화 영상을 확인하거나 삭제할 수 있습니다.
-        </Text>
-
         <View style={styles.summaryRow}>
           <Text style={[styles.summaryLabel, { color: palette.muted }]}>
             저장한 영상
@@ -242,10 +234,10 @@ export default function BodyFrameVideoLibraryScreen() {
                       accessibilityRole="button"
                       disabled={Boolean(exportingId || deletingId)}
                       onPress={() => void exportVideo(video.id, action)}
-                      style={[styles.mediaButton, { borderColor: palette.line }]}
+                      style={[styles.cardButton, { borderColor: palette.line }]}
                       accessibilityLabel={`${video.title} ${action === "save" ? "앨범 저장" : "공유"}`}
                     >
-                      <Text style={{ color: palette.text }}>{action === "save" ? "앨범 저장" : "공유"}</Text>
+                      <Text style={[styles.cardButtonText, { color: palette.text }]}>{action === "save" ? "앨범 저장" : "공유"}</Text>
                     </Pressable>
                   ))}
                   <Pressable
@@ -305,13 +297,6 @@ export default function BodyFrameVideoLibraryScreen() {
 }
 
 const styles = StyleSheet.create({
-  mediaButton: {
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 1,
-    minHeight: 44,
-    paddingHorizontal: 10
-  },
   screen: {
     flex: 1
   },
@@ -329,25 +314,21 @@ const styles = StyleSheet.create({
     justifyContent: "space-between"
   },
   backButton: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize,
+    width: bodyFrameDesign.primaryButtonHeight,
+    height: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.buttonRadius
   },
   pageTitle: {
+    flex: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.sectionTitle,
     fontWeight: "600"
   },
   topBarSpacer: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize
-  },
-  pageDetail: {
-    marginBottom: 2,
-    fontSize: bodyFrameTypography.body,
-    lineHeight: 20
+    width: bodyFrameDesign.primaryButtonHeight
   },
   summaryRow: {
     minHeight: bodyFrameDesign.minTouchSize,
@@ -425,12 +406,16 @@ const styles = StyleSheet.create({
   },
   cardActions: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 8,
     paddingHorizontal: 10,
     paddingBottom: 10
   },
   cardButton: {
-    flex: 1,
+    flexGrow: 1,
+    flexBasis: "46%",
+    paddingHorizontal: 4,
+    paddingVertical: 6,
     minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
@@ -438,6 +423,7 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   cardButtonText: {
+    textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "600"
   },

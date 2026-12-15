@@ -12,6 +12,7 @@ import { useCallback,
   useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Pressable,
   ScrollView,
@@ -27,7 +28,10 @@ import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from 
 import {
   BODY_FRAME_VIDEO_FPS,
   DEFAULT_BODY_FRAME_VIDEO_OPTIONS,
+  countMissingVideoPhotos,
+  formatBodyFrameVideoDuration as formatDuration,
   getBodyFrameOutputQuality,
+  getInitialVideoOption,
   getBodyFrameVideoOutputSize,
   getBodyFrameVideoOverlaySummary,
   getBodyFrameVideoOverlayText,
@@ -113,8 +117,21 @@ const toNativeFilePath = (uri: string) => {
 const toFileUri = (pathOrUri: string) =>
   pathOrUri.startsWith("file://") ? pathOrUri : `file://${pathOrUri}`;
 
-const formatDuration = (seconds: number) =>
-  Number.isInteger(seconds) ? `${seconds.toFixed(0)}초` : `${seconds.toFixed(1)}초`;
+const confirmVideoSave = (missing: number) =>
+  new Promise<"copy" | "replace" | null>(resolve => {
+    Alert.alert(
+      missing ? "원본 사진 일부가 없습니다" : "편집한 영상을 어떻게 저장할까요?",
+      missing
+        ? `원본 사진 ${missing}장이 없어 선택한 사진만 새 영상으로 저장합니다. 기존 영상은 유지됩니다.`
+        : "사본을 저장하면 기존 영상이 유지됩니다. 교체하면 앱에 저장된 이전 영상으로 되돌릴 수 없습니다.",
+      [
+        { text: "취소", style: "cancel", onPress: () => resolve(null) },
+        ...(missing ? [] : [{ text: "기존 영상 교체", style: "destructive" as const, onPress: () => resolve("replace") }]),
+        { text: "사본 저장", onPress: () => resolve("copy") }
+      ],
+      { cancelable: true, onDismiss: () => resolve(null) }
+    );
+  });
 
 export default function BodyFrameVideoScreen() {
   const insets = useSafeAreaInsets();
@@ -124,7 +141,8 @@ export default function BodyFrameVideoScreen() {
     getBodyFrameControlColors(palette);
   const recorder = useOptionalViewRecorder();
   const recordingViewAvailable = isRecordingViewAvailable();
-  const { videoId } = useLocalSearchParams<{ videoId?: string }>();
+  const { videoId, initialOption } = useLocalSearchParams<{ videoId?: string; initialOption?: string }>();
+  const pendingOption = useRef(getInitialVideoOption(initialOption));
   const { user, isLoggedIn, subscription } = useAuth();
   const { requestPostSaveAd, cancelPostSaveAd } = usePostSaveAd();
   const planEntitlements = useMemo(
@@ -139,6 +157,10 @@ export default function BodyFrameVideoScreen() {
   const [selectedIds, setSelectedIds] = useState<string[] | null>(null);
   const [draftOptions, setVideoOptions] = useState(DEFAULT_BODY_FRAME_VIDEO_OPTIONS);
   const [editingVideo, setEditingVideo] = useState<MadeVideoItem | null>(null);
+  const missingPhotoCount = useMemo(
+    () => editingVideo ? countMissingVideoPhotos(editingVideo.photoIds, availablePhotos) : 0,
+    [editingVideo, availablePhotos]
+  );
   const [musicTracks, setMusicTracks] = useState<UserMusicTrack[]>([]);
   const selectedTrack = planEntitlements.musicTrackLimit > 0
     ? musicTracks.find((track) => track.id === draftOptions.musicTrackId)
@@ -171,6 +193,7 @@ export default function BodyFrameVideoScreen() {
   const [isLoading, setIsLoading] = useState(true);
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState(0);
+  const canCancelExport = isExporting && exportProgress < 88;
   const [message, setMessage] = useState<string | null>(null);
   const [recordingFrameIndex, setRecordingFrameIndex] = useState(0);
   const [guestUsage, setGuestUsage] = useState<WeeklyVideoExportUsage | null>(null);
@@ -330,7 +353,8 @@ export default function BodyFrameVideoScreen() {
         setPreviewIndex(0);
         setAlbumRetryUri(null);
         setMessage(null);
-        setOptionKind(null);
+        setOptionKind(!videoId && selectedProject ? pendingOption.current : null);
+        if (selectedProject) pendingOption.current = null;
         loadedVideoContext.current = context;
       }
       setAvailablePhotos(
@@ -495,6 +519,11 @@ export default function BodyFrameVideoScreen() {
       return;
     }
 
+    if (editingVideo && !isLoggedIn) {
+      setMessage("다시 편집하려면 로그인하세요.");
+      return;
+    }
+
     if (!isLoggedIn && guestUsage && guestUsage.remaining <= 0) {
       setMessage(
         `비로그인 상태에서는 주 1회만 영상을 만들 수 있습니다. 다음 주에 다시 만들거나 로그인해 주세요.`
@@ -511,6 +540,10 @@ export default function BodyFrameVideoScreen() {
       return;
     }
 
+    const missing = editingVideo ? countMissingVideoPhotos(editingVideo.photoIds, availablePhotos) : 0;
+    const saveMode = editingVideo ? await confirmVideoSave(missing) : "new";
+    if (!saveMode || exportController.current || (missing && saveMode === "replace")) return;
+    const replacing = editingVideo && saveMode === "replace" ? editingVideo : null;
     let saved = false;
     let appSaved = false;
     let recordingResult: Awaited<ReturnType<typeof recordProjectVideo>> | null = null;
@@ -523,7 +556,7 @@ export default function BodyFrameVideoScreen() {
       cancelPostSaveAd();
 
       const storedVideos = await getMadeVideos();
-      if (!editingVideo) {
+      if (!replacing) {
         assertLocalLibraryCapacity({
           currentCount: storedVideos.length,
           limit: planEntitlements.localVideoLimit,
@@ -533,13 +566,17 @@ export default function BodyFrameVideoScreen() {
       assertBodyFrameExportActive(controller.signal);
       recordingResult = await recordProjectVideo(controller.signal);
       const videoUri = recordingResult.uri;
-      setExportProgress(88);
       assertBodyFrameExportActive(controller.signal);
+      // Durable writes cannot be undone. End the cancellable stage before either save.
+      exportController.current = null;
+      setExportProgress(88);
       const videoToSave = {
         uri: videoUri,
         coverUri: recordingResult.coverUri,
         projectId: activeProject.id,
-        title: editingVideo?.title ?? `${activeProject.name} 변화 영상`,
+        title: editingVideo
+          ? replacing ? editingVideo.title : `${editingVideo.title} 사본`
+          : `${activeProject.name} 변화 영상`,
         ratio: videoOptions.ratio,
         template: BODY_FRAME_VIDEO_TEMPLATE,
         transition: BODY_FRAME_VIDEO_TRANSITION,
@@ -559,12 +596,13 @@ export default function BodyFrameVideoScreen() {
         localFileStatus: "available" as const,
         backupStatus: "pending" as const
       };
-      const savedVideo = editingVideo
-        ? await updateMadeVideo(editingVideo.id, videoToSave)
+      const savedVideo = replacing
+        ? await updateMadeVideo(replacing.id, videoToSave)
         : await saveMadeVideo(videoToSave, { localVideoLimit: planEntitlements.localVideoLimit });
       if (!savedVideo) throw new Error("편집 중에 영상이 삭제되었습니다.");
 
       appSaved = true;
+      if (replacing) setEditingVideo(savedVideo);
       await FileSystem.deleteAsync(videoUri, { idempotent: true }).catch(() => undefined);
       setAlbumRetryUri(savedVideo.uri);
       setExportProgress(94);
@@ -576,7 +614,6 @@ export default function BodyFrameVideoScreen() {
         setGuestUsage(nextUsage);
       }
 
-      assertBodyFrameExportActive(controller.signal);
       await saveVideoToLibrary(savedVideo.uri);
       setAlbumRetryUri(null);
       setExportProgress(100);
@@ -587,7 +624,7 @@ export default function BodyFrameVideoScreen() {
     } catch (error) {
       controller.abort();
       const detail = getUserFacingErrorMessage(error, "변화 영상을 만들지 못했습니다.");
-      setMessage(appSaved ? `영상은 앱에 저장했습니다. ${detail} 아래에서 앨범 저장을 다시 시도하거나 영상 관리에서 저장해 주세요.` : detail);
+      setMessage(appSaved ? `영상은 앱에 저장했습니다. ${detail} 앨범 저장을 다시 시도하세요.` : detail);
     } finally {
       await recordingResult?.cleanup();
       if (exportController.current === controller) exportController.current = null;
@@ -603,6 +640,7 @@ export default function BodyFrameVideoScreen() {
     }
   }, [
     activeProject,
+    availablePhotos,
     cancelPostSaveAd,
     durations,
     editingVideo,
@@ -624,6 +662,23 @@ export default function BodyFrameVideoScreen() {
     videoLimitState.limit
   ]);
 
+  const retryAlbumSave = async () => {
+    if (!albumRetryUri || isExporting) return;
+    setIsExporting(true);
+    setExportProgress(94);
+    setMessage(null);
+    try {
+      await saveVideoToLibrary(albumRetryUri);
+      setAlbumRetryUri(null);
+      setExportProgress(100);
+      setMessage("앱에 저장한 영상을 Body Frame 앨범에 저장했습니다.");
+    } catch (error) {
+      setMessage(getUserFacingErrorMessage(error, "앨범 저장을 다시 시도해 주세요."));
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   if (isLoading || activeProject === undefined) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
@@ -635,15 +690,25 @@ export default function BodyFrameVideoScreen() {
     );
   }
 
-  if (!activeProject) {
+  if (!activeProject || (editingVideo && !isLoggedIn)) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
         <Text style={[styles.title, { color: palette.text }]}>
-          변화 영상을 만들 프로젝트가 없습니다.
+          {editingVideo && !isLoggedIn ? "다시 편집하려면 로그인하세요." :
+            videoId ? "편집할 프로젝트를 찾을 수 없습니다." : "변화 영상을 만들 프로젝트가 없습니다."}
         </Text>
-        <Text style={[styles.detail, { color: palette.muted }]}>
-          촬영 화면에서 프로젝트를 만든 뒤 다시 확인해 주세요.
-        </Text>
+        {editingVideo && !isLoggedIn ? (
+          <Pressable accessibilityRole="button" onPress={() => router.push("/account")} style={styles.previewControl}>
+            <Text style={{ color: palette.text }}>로그인하기</Text>
+          </Pressable>
+        ) : (
+          <Text style={[styles.detail, { color: palette.muted }]}>
+            {videoId ? "프로젝트가 보관되었거나 삭제되었는지 확인하세요." : "촬영 화면에서 프로젝트를 만든 뒤 다시 확인해 주세요."}
+          </Text>
+        )}
+        <Pressable accessibilityRole="button" onPress={() => router.back()} style={styles.previewControl}>
+          <Text style={{ color: palette.text }}>돌아가기</Text>
+        </Pressable>
         {message ? (
           <Text style={[styles.errorText, { color: palette.muted }]}>{message}</Text>
         ) : null}
@@ -685,9 +750,11 @@ export default function BodyFrameVideoScreen() {
         <Text style={[styles.projectName, { color: palette.muted }]}>
           {activeProject.name}
         </Text>
-        {!isLoggedIn ? (
-          <Text style={[styles.guestLimitText, { color: palette.muted }]}>
-            비로그인 영상 출력 · 이번 주 {guestUsage?.count ?? 0}/1회
+        {missingPhotoCount > 0 ? (
+          <Text accessibilityLiveRegion="polite" style={[styles.guestLimitText, { color: palette.text }]}>
+            원본 사진 {missingPhotoCount}장을 찾지 못했습니다. {availablePhotos.length
+              ? "선택한 사진으로 사본만 저장할 수 있습니다."
+              : "프로젝트에 사진을 추가한 뒤 사본을 만들 수 있습니다."} 기존 영상은 유지됩니다.
           </Text>
         ) : null}
 
@@ -701,7 +768,9 @@ export default function BodyFrameVideoScreen() {
         <View
           accessible
           accessibilityRole="image"
-          accessibilityLabel={`영상 미리보기 ${previewIndex + 1}번째 사진, ${projectPhotos.length}장, 영상 길이 ${formatDuration(totalDuration)}, 화면 비율 ${videoOptions.ratio}`}
+          accessibilityLabel={previewPhoto
+            ? `영상 미리보기 ${previewIndex + 1}번째 사진, ${projectPhotos.length}장, 영상 길이 ${formatDuration(totalDuration)}, 화면 비율 ${videoOptions.ratio}`
+            : "영상에 사용할 사진을 선택해 주세요."}
           style={[
             styles.previewFrame,
             {
@@ -749,19 +818,19 @@ export default function BodyFrameVideoScreen() {
 
         {projectPhotos.length > 1 ? (
           <View style={styles.previewControls}>
-            <Pressable disabled={isExporting} accessibilityRole="button" onPress={() => {
+            <Pressable style={styles.previewControl} disabled={isExporting} accessibilityRole="button" onPress={() => {
               setPreviewPlaying(false);
               setPreviewIndex((index) => Math.max(0, index - 1));
             }}>
               <Text style={{ color: palette.text }}>이전 사진</Text>
             </Pressable>
-            <Pressable disabled={isExporting} accessibilityRole="button" onPress={() => {
+            <Pressable style={styles.previewControl} disabled={isExporting} accessibilityRole="button" onPress={() => {
               previewStartIndex.current = previewIndex;
               setPreviewPlaying(!previewPlaying);
             }}>
               <Text style={{ color: palette.text }}>{previewPlaying ? "일시 정지" : "미리보기 재생"}</Text>
             </Pressable>
-            <Pressable disabled={isExporting} accessibilityRole="button" onPress={() => {
+            <Pressable style={styles.previewControl} disabled={isExporting} accessibilityRole="button" onPress={() => {
               setPreviewPlaying(false);
               setPreviewIndex((index) => Math.min(projectPhotos.length - 1, index + 1));
             }}>
@@ -838,17 +907,6 @@ export default function BodyFrameVideoScreen() {
           </View>
         ) : null}
 
-        {!isExporting && albumRetryUri ? (
-          <SummaryRow label="앨범 저장" value="다시 시도" onPress={() => {
-            const uri = albumRetryUri;
-            setIsExporting(true);
-            void saveVideoToLibrary(uri).then(() => {
-              setAlbumRetryUri(null);
-              setMessage("앱에 저장한 영상을 Body Frame 앨범에 저장했습니다.");
-            }).catch(error => setMessage(getUserFacingErrorMessage(error, "앨범 저장을 다시 시도해 주세요.")))
-              .finally(() => setIsExporting(false));
-          }} />
-        ) : null}
       </ScrollView>
 
       <View
@@ -868,6 +926,21 @@ export default function BodyFrameVideoScreen() {
           >
             <Text style={[styles.message, { color: palette.text }]}>{message}</Text>
           </View>
+        ) : null}
+        {!isExporting && albumRetryUri ? (
+          <SummaryRow label="앨범 저장" value="다시 시도" onPress={() => void retryAlbumSave()} />
+        ) : null}
+        {!isLoggedIn && !isExporting ? (
+          <Text accessibilityLiveRegion="polite" style={[styles.guestLimitText, { color: palette.muted }]}>
+            {guestUsage
+              ? `비로그인 영상 출력 · 이번 주 ${guestUsage.remaining}회 남음`
+              : "이번 주 남은 출력 횟수를 확인할 수 없습니다."}
+          </Text>
+        ) : null}
+        {!isLoggedIn && !isExporting && !albumRetryUri && guestUsage && guestUsage.remaining <= 0 ? (
+          <Pressable accessibilityRole="button" onPress={() => router.push("/account")} style={styles.previewControl}>
+            <Text style={{ color: palette.text }}>로그인하고 횟수 제한 없이 만들기</Text>
+          </Pressable>
         ) : null}
         <Pressable
           accessibilityRole="button"
@@ -899,18 +972,19 @@ export default function BodyFrameVideoScreen() {
             <View style={styles.buttonLoadingRow}>
               <ActivityIndicator size="small" color={actionTextColor} />
               <Text style={[styles.primaryButtonText, { color: actionTextColor }]}>
-                영상 만드는 중 {exportProgress}%
+                {canCancelExport ? `영상 만드는 중 ${exportProgress}%`
+                  : exportProgress < 94 ? "앱에 저장 중" : "앨범에 저장 중"}
               </Text>
             </View>
           ) : (
             <Text style={[styles.primaryButtonText, { color: actionTextColor }]}>
-              {editingVideo ? "편집 저장" : "영상 만들기"}
+              {editingVideo ? missingPhotoCount ? "사본 저장" : "편집 저장" : "영상 만들기"}
             </Text>
           )}
         </Pressable>
 
 
-        {isExporting ? (
+        {canCancelExport ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="영상 만들기 취소"
@@ -1042,8 +1116,8 @@ const styles = StyleSheet.create({
     gap: 10
   },
   backButton: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize,
+    width: bodyFrameDesign.primaryButtonHeight,
+    height: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
@@ -1056,8 +1130,8 @@ const styles = StyleSheet.create({
     textAlign: "center"
   },
   manageButton: {
-    minWidth: bodyFrameDesign.minTouchSize,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minWidth: bodyFrameDesign.primaryButtonHeight,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4
@@ -1089,7 +1163,14 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption,
     fontVariant: ["tabular-nums"]
   },
-  previewControls: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-evenly", gap: 12, paddingVertical: 12 },
+  previewControls: { flexDirection: "row", flexWrap: "wrap", justifyContent: "space-evenly", gap: 8, paddingVertical: 4 },
+  previewControl: {
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    minWidth: bodyFrameDesign.primaryButtonHeight,
+    paddingHorizontal: 4,
+    justifyContent: "center",
+    alignItems: "center"
+  },
   settingsHeading: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1109,6 +1190,7 @@ const styles = StyleSheet.create({
   },
   guestLimitText: {
     marginBottom: 6,
+    textAlign: "center",
     fontSize: bodyFrameTypography.caption,
     lineHeight: 17
   },
@@ -1203,7 +1285,7 @@ const styles = StyleSheet.create({
     lineHeight: 19
   },
   limitPlanButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     marginTop: 10,
     alignItems: "center",
     justifyContent: "center",
@@ -1233,7 +1315,7 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.cardRadius
   },
   cancelFooterButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center"
   },
@@ -1249,6 +1331,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16
   },
   primaryButtonText: {
+    flexShrink: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "700"
   },
@@ -1264,7 +1348,6 @@ const styles = StyleSheet.create({
     opacity: 0.82
   },
   message: {
-    marginTop: 14,
     fontSize: 13,
     lineHeight: 19,
     textAlign: "center"

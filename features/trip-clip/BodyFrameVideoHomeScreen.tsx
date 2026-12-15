@@ -34,14 +34,10 @@ import {
   type WeeklyVideoExportUsage
 } from "@/lib/video-export-quota";
 import { getMadeVideos } from "@/lib/video-library";
+import { formatBodyFrameVideoDuration as formatDuration } from "@/lib/body-frame-video";
 import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
 import type { MadeVideoItem } from "@/types/video";
-
-const formatDuration = (seconds: number) =>
-  seconds < 60
-    ? `${Number.isInteger(seconds) ? seconds.toFixed(0) : seconds.toFixed(1)}초`
-    : `${Math.floor(seconds / 60)}분 ${Math.round(seconds % 60)}초`;
 
 const formatDate = (value: string) =>
   new Intl.DateTimeFormat("ko-KR", {
@@ -259,12 +255,7 @@ export default function BodyFrameVideoHomeScreen() {
           }
         ]}
       >
-        <View style={styles.header}>
-          <Text style={[styles.pageTitle, { color: palette.text }]}>영상</Text>
-          <Text style={[styles.pageDetail, { color: palette.muted }]}>
-            프로젝트 기록을 영상으로 만들고 보관합니다.
-          </Text>
-        </View>
+        <Text accessibilityRole="header" style={[styles.pageTitle, { color: palette.text }]}>영상</Text>
 
         <View
           style={[
@@ -473,16 +464,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
     gap: 12
   },
-  header: {
-    gap: 6
-  },
   pageTitle: {
     fontSize: bodyFrameTypography.pageTitle,
     fontWeight: "600"
-  },
-  pageDetail: {
-    fontSize: bodyFrameTypography.body,
-    lineHeight: 20
   },
   heroCard: {
     gap: 8,
@@ -575,6 +559,7 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   savedHeadingCopy: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "baseline",
     flexWrap: "wrap",
@@ -584,7 +569,9 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption
   },
   textButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    minWidth: bodyFrameDesign.primaryButtonHeight,
+    alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4
   },
