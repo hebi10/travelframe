@@ -63,6 +63,8 @@ export type PhotoItem = BackupMetadata & {
 
 export type SaveCapturedPhotoInput = {
   uri: string;
+  /** Allocated once for a failed capture. Retries must never insert a second photo. */
+  recoveryPhotoId?: string;
   createdAt?: string;
   width?: number;
   height?: number;

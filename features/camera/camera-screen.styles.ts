@@ -1697,7 +1697,8 @@ export const styles = StyleSheet.create({
     fontWeight: "700"
   },
   cameraUnavailableScreen: {
-    flex: 1,
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 21,
     alignItems: "center",
     justifyContent: "center",
     gap: 16,
@@ -1738,13 +1739,6 @@ export const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: 1,
     borderRadius: bodyFrameDesign.cardRadius
-  },
-  permissionEyebrow: {
-    fontSize: bodyFrameTypography.caption,
-    includeFontPadding: false,
-    lineHeight: 18,
-    fontWeight: "700",
-    letterSpacing: 1
   },
   permissionTitle: {
     color: colors.text,

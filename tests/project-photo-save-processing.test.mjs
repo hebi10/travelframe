@@ -129,6 +129,18 @@ const legacy = setup();
 await legacy.library.saveCapturedPhoto(input, null);
 assert.deepEqual(legacy.encodes, [1, 0.92, 0.88, 0.78], "non-project legacy saves must keep their existing optimization and preview");
 
+const retry = setup();
+const recoveredInput = { ...input, recoveryPhotoId: "recover-1234-abc" };
+const recovered = await retry.library.saveCapturedPhoto(recoveredInput, reservation);
+assert.equal(recovered.id, recoveredInput.recoveryPhotoId, "a recovered photo must have a stable identity across app restarts");
+await assert.rejects(() => retry.library.saveCapturedPhoto(recoveredInput, reservation));
+assert.equal((await retry.library.getPhotos()).length, 1, "stale retry must not duplicate or roll back the committed photo");
+assert.ok(retry.files.has(recovered.uri));
+await retry.library.recordPhotoLocalDeletion(recovered.id);
+await retry.library.replacePhotosFromBackup([]);
+await assert.rejects(() => retry.library.saveCapturedPhoto(recoveredInput, reservation));
+assert.equal((await retry.library.getPhotos()).length, 0, "a stale retry must not resurrect a deleted photo");
+
 for (const failQuality of [0.85, 0.74]) {
   const failure = setup(failQuality);
   await assert.rejects(() => failure.library.saveCapturedPhoto(input, reservation));

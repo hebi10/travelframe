@@ -3,6 +3,11 @@ import { PlayUpdateDialog } from "@/components/play-update-dialog";
 import { isCameraUpdateReady } from "@/lib/play-updates/session";
 import { createAppOnlySaveFallback } from "@/features/camera/camera-save-fallback";
 import {
+  finishCaptureRecovery, getFailedCaptures, getRetryTargets,
+  lockCaptureRecovery, restoreFailedCaptures, retainFailedCapture,
+  subscribeFailedCaptures, unlockCaptureRecovery
+} from "@/features/camera/capture-recovery";
+import {
   Feather } from "@expo/vector-icons";
 import { PrivateNativeImage as NativeImage } from "@/components/private-media-image";
 import { CAMERA_CAPTURE_TIMEOUT_MESSAGE,
@@ -121,7 +126,6 @@ import {
   getCameraFocusMeteringModes,
   getCameraNeutralOverlayColor,
   getCameraSaturationOverlayColor,
-  getCameraSupportsUltraWideZoom,
   getCameraZoomFactorFromPercent,
   getCameraZoomPercentFromFactor,
   getCameraZoomPresetFactor,
@@ -228,6 +232,11 @@ export default function CameraScreen({
   const [isReferenceModeChanging, setIsReferenceModeChanging] = useState(false);
   const referenceModeChangeInProgressRef = useRef(false);
   const { user, subscription, isAuthLoading } = useAuth();
+  const captureOwnerId = user?.uid ?? null;
+  const ownerRef = useRef(captureOwnerId);
+  ownerRef.current = captureOwnerId;
+  const failedCaptures = useSyncExternalStore(subscribeFailedCaptures, getFailedCaptures, getFailedCaptures);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
   const updatePath = usePathname();
   const { palette } = useAppAppearance();
   const planEntitlements = useMemo(
@@ -240,6 +249,8 @@ export default function CameraScreen({
     getBodyFrameCameraSessionSnapshot,
     getBodyFrameCameraSessionSnapshot
   );
+  const ownerCaptures = isAuthLoading ? [] : failedCaptures.filter(item => item.ownerId === captureOwnerId);
+  const failedCapture = ownerCaptures.find(item => item.projectId === bodyFrameCameraSession.projectId) ?? ownerCaptures[0];
   const bodyFrameCaptureBlocked =
     Boolean(bodyFrameCameraSession.captureBlockedReason) ||
     isBodyFrameCameraCaptureBlocked();
@@ -309,11 +320,17 @@ export default function CameraScreen({
   const [isCameraScreenFocused, setIsCameraScreenFocused] = useState(false);
   const [appState, setAppState] = useState<AppStateStatus>(AppState.currentState);
   const [cameraRecoveryPending, setCameraRecoveryPending] = useState(false);
+  const [cameraStartupSlow, setCameraStartupSlow] = useState(false);
+  const connectionAttempts = useRef(0);
   const [cameraSessionRestartKey, setCameraSessionRestartKey] = useState(0);
   const [isCapturing, setIsCapturing] = useState(false);
   const [pendingPhotoSaveCount, setPendingPhotoSaveCount] = useState(0);
   const [photoSaveStage, setPhotoSaveStage] = useState<"app" | "device" | "cloud" | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  useEffect(() => {
+    if (!isCameraScreenFocused) return;
+    void restoreFailedCaptures().catch(() => setErrorMessage("저장하지 못한 촬영본을 불러오지 못했습니다. 저장 공간을 확인해 주세요."));
+  }, [isCameraScreenFocused]);
   const [poseGuidance, setPoseGuidance] = useState<BodyPoseGuidance | null>(null);
   const [referenceUri, setReferenceUri] = useState<string | null>(null);
   const [referencePhotoVisible, setReferencePhotoVisible] = useState(
@@ -395,7 +412,6 @@ export default function CameraScreen({
     ? [styles.controls, { paddingBottom: bottomSafePadding }]
     : styles.controls;
   const isLineGuideActive = guideVisible;
-  const referenceProjectKey = bodyFrameCameraSession.projectId ?? "legacy";
   const referenceOverlayVisible = referencePhotoVisible;
   const activeReferenceUri = referenceUri ?? bodyFrameCameraSession.automaticReferenceUri;
   const hasReferenceSource = Boolean(activeReferenceUri);
@@ -411,7 +427,7 @@ export default function CameraScreen({
     modalOpen: isCameraModalOpen,
     guideBlocking: appGuideBlocking,
     capturing: isCapturing,
-    saving: isPhotoSavePending,
+    saving: isPhotoSavePending || Boolean(failedCapture),
     countdown,
     adjusting: overlaySetupActive || activeCameraControlPanel !== null,
   });
@@ -512,6 +528,13 @@ export default function CameraScreen({
     appState === "active" &&
     !cameraRecoveryPending;
   const cameraNativeControlsReady = isCameraSessionActive && isCameraReady;
+  const previewReady = cameraNativeControlsReady && cameraZoomReadySessionKeyRef.current === cameraSessionKey;
+  useEffect(() => {
+    setCameraStartupSlow(false);
+    if (!hasCameraPermission || !isCameraScreenFocused || appState !== "active" || previewReady) return;
+    const timeout = setTimeout(() => setCameraStartupSlow(true), 5_000);
+    return () => clearTimeout(timeout);
+  }, [appState, cameraSessionKey, hasCameraPermission, isCameraScreenFocused, previewReady]);
   const cameraLightAvailable = cameraFacing === "back" && Boolean(cameraDevice);
   const visibleTorchEnabled = cameraLightAvailable && torchEnabled;
   const cameraColorOverlayStyle = useMemo(
@@ -1584,12 +1607,15 @@ export default function CameraScreen({
     }
 
     const nextScope = createCameraSaveScope(nextTargets);
+    if (target !== "cloud" || !nextTargets.cloud) {
+      updateCameraSaveScope(nextScope);
+      return;
+    }
     setCameraSaveScope(nextScope);
     queueAppSettingsUpdate({
       cameraSaveScope: nextScope,
-      ...(target === "cloud" && nextTargets.cloud
-        ? { storageMode: "local_backup" as const, cloudBackupEnabled: true }
-        : {})
+      storageMode: "local_backup",
+      cloudBackupEnabled: true
     });
     void triggerFeedback();
   };
@@ -1601,11 +1627,6 @@ export default function CameraScreen({
   };
 
   const toggleCameraFacingBySwipe = useCallback(() => {
-    changeCameraFacing(cameraFacing === "back" ? "front" : "back");
-    void triggerFeedback();
-  }, [cameraFacing, changeCameraFacing, triggerFeedback]);
-
-  const toggleCameraFacing = useCallback(() => {
     changeCameraFacing(cameraFacing === "back" ? "front" : "back");
     void triggerFeedback();
   }, [cameraFacing, changeCameraFacing, triggerFeedback]);
@@ -1626,6 +1647,11 @@ export default function CameraScreen({
     }
 
     setCameraRecoveryPending(true);
+    if (++connectionAttempts.current > 2) {
+      setCameraStartupSlow(true);
+      setErrorMessage(null);
+      return;
+    }
     cameraRecoveryTimeout.current = setTimeout(() => {
       cameraRecoveryTimeout.current = null;
       setCameraSessionRestartKey((value) => value + 1);
@@ -1635,6 +1661,7 @@ export default function CameraScreen({
 
   const pickReferencePhoto = useCallback(async () => {
     try {
+      const projectId = getBodyFrameCameraSessionSnapshot().projectId;
       setErrorMessage(null);
       await triggerFeedback();
       const mediaAccessState = await requestMediaLibraryAccess({ fallbackMessage: "사진 가이드를 사용하려면 앨범 접근 권한이 필요합니다.", onMessage: setErrorMessage });
@@ -1649,6 +1676,10 @@ export default function CameraScreen({
       });
 
       if (!result.canceled && result.assets[0]?.uri) {
+        if (getBodyFrameCameraSessionSnapshot().projectId !== projectId) {
+          setErrorMessage("프로젝트가 변경되었습니다. 기준 사진을 다시 선택해 주세요.");
+          return;
+        }
         setReferencePhotoVisible(true);
         queueAppSettingsUpdate({ referencePhotoVisible: true });
         setReferenceUri(result.assets[0].uri);
@@ -1660,7 +1691,7 @@ export default function CameraScreen({
     } catch (error) {
       setErrorMessage(getUserFacingErrorMessage(error, "사진을 불러오지 못했습니다."));
     }
-  }, [referenceProjectKey, triggerFeedback]);
+  }, [queueAppSettingsUpdate, triggerFeedback]);
 
   const resetOverlay = () => {
     setOverlayOpacity(defaultOverlayOpacity.current);
@@ -2203,7 +2234,7 @@ export default function CameraScreen({
       if (projectId) {
         Alert.alert(
           "기기 앨범에 저장하지 못했습니다",
-          "다음 촬영부터 앨범에도 저장하려면 설정에서 사진 및 동영상 권한을 허용해 주세요.",
+          "사진은 앱 보관함에 저장했습니다. 기기 앨범에도 복사하려면 권한을 허용한 뒤 사진 상세에서 ‘핸드폰 앨범에 저장’을 눌러 주세요.",
           [
             { text: "이번만 건너뛰기", style: "cancel" },
             { text: "설정 열기", onPress: () => void Linking.openSettings() }
@@ -2237,6 +2268,7 @@ export default function CameraScreen({
       saveScope,
       backupUser,
       backupSubscription,
+      projectName,
       captureContext,
       captureReservation
     }: {
@@ -2244,7 +2276,8 @@ export default function CameraScreen({
       saveScope: CameraSaveScope;
       backupUser: typeof user;
       backupSubscription: typeof subscription;
-      captureContext: BodyCaptureContext;
+      projectName?: string;
+      captureContext?: BodyCaptureContext;
       captureReservation: ReservedBodyFrameCapture | null;
     }) => {
       setPendingPhotoSaveCount((count) => count + 1);
@@ -2256,6 +2289,9 @@ export default function CameraScreen({
         const targets = getCameraSaveScopeTargets(saveScope);
 
         try {
+          if (captureInput.recoveryPhotoId && ownerRef.current !== (backupUser?.uid ?? null)) {
+            throw new Error("촬영한 계정에서 다시 저장해 주세요.");
+          }
           if (targets.app || targets.cloud) {
             savedPhoto = await saveCapturedPhoto(captureInput, captureReservation);
             if (__DEV__) console.info("[camera:save] app-complete", Date.now() - saveStartedAt);
@@ -2278,15 +2314,12 @@ export default function CameraScreen({
             }
           }
           if (savedPhoto) {
-            if (savedPhoto.projectId) {
-              const captureState = await getBodyCaptureContextState(
-                savedPhoto.projectId
-              );
-              if (captureState.enabled) {
-                await saveBodyCaptureContext(
-                  savedPhoto.projectId,
-                  captureContext
-                );
+            if (savedPhoto.projectId && captureContext) {
+              try {
+                const captureState = await getBodyCaptureContextState(savedPhoto.projectId);
+                if (captureState.enabled) await saveBodyCaptureContext(savedPhoto.projectId, captureContext);
+              } catch {
+                setErrorMessage("사진은 앱에 저장했지만 다음 촬영에 사용할 카메라 설정을 저장하지 못했습니다.");
               }
             }
             if (targets.cloud) {
@@ -2341,10 +2374,18 @@ export default function CameraScreen({
           if (captureReservation) {
             finishBodyFrameCameraCapture({ ...captureReservation, success: false });
           }
-          try {
-            await deleteLocalFile(captureInput.uri);
-          } catch {
-            // 저장 결과와 무관한 임시 파일 정리 실패는 촬영 실패로 표시하지 않습니다.
+          const retryId = captureInput.recoveryPhotoId;
+          if (savedPhoto) {
+            if (retryId) await finishCaptureRecovery(retryId, true);
+            else await deleteLocalFile(captureInput.uri).catch(() => undefined);
+          } else if (retryId) {
+            unlockCaptureRecovery(retryId);
+          } else {
+            await retainFailedCapture({
+              captureInput, saveScope, projectName,
+              projectId: captureReservation?.projectId ?? null,
+              ownerId: backupUser?.uid ?? null
+            });
           }
           setPendingPhotoSaveCount((count) => Math.max(0, count - 1));
           setPhotoSaveStage(null);
@@ -2361,6 +2402,7 @@ export default function CameraScreen({
           setErrorMessage(message);
         }
       });
+      return captureSaveQueueTailRef.current;
     },
     [isDeviceAlbumPermissionError, onPhotoSaved, showDeviceAlbumPermissionPrompt]
   );
@@ -2387,7 +2429,7 @@ export default function CameraScreen({
         ? await getBodyProjectById(captureProjectId)
         : null;
       if (captureProjectId &&
-          (!captureProject || getBodyFrameCameraSessionSnapshot().projectId !== captureProjectId)) {
+          (!captureProject || captureProject.archived || getBodyFrameCameraSessionSnapshot().projectId !== captureProjectId)) {
         throw new Error("촬영 프로젝트가 변경되었습니다. 다시 촬영해 주세요.");
       }
       const captureSaveScope = createCameraSaveScope(getProjectSaveTargets({
@@ -2410,6 +2452,9 @@ export default function CameraScreen({
         logCaptureStage("pose-snapshot-idle");
       }
 
+      if (getBodyFrameCameraSessionSnapshot().projectId !== captureProjectId) {
+        throw new Error("촬영 프로젝트가 변경되었습니다. 다시 촬영해 주세요.");
+      }
       captureReservation = reserveBodyFrameCameraCapture();
       const photo = await waitForCameraCapture(photoOutput.capturePhotoToFile({
         flashMode: cameraDevice.hasFlash ? flashMode : "off",
@@ -2423,6 +2468,7 @@ export default function CameraScreen({
       photoUri = `file://${photo.filePath}`;
       const captureInput = {
         uri: photoUri,
+        createdAt: new Date(captureStartedAt).toISOString(),
         ratioLabel: cameraRatio,
         colorAdjustment: getCameraColorAdjustmentInput(),
         localImageLimit: planEntitlements.localImageLimit
@@ -2432,6 +2478,7 @@ export default function CameraScreen({
       queueCapturedPhotoSave({
         captureInput,
         saveScope: captureSaveScope,
+        projectName: captureProject?.name,
         backupUser: user,
         backupSubscription: subscription,
         captureContext: getCurrentBodyCaptureContext(),
@@ -2512,13 +2559,56 @@ export default function CameraScreen({
   };
 
   const returnFromPermissionScreen = useCallback(() => {
-    if (router.canGoBack()) {
-      router.back();
-      return;
-    }
-
     router.replace("/studio");
   }, []);
+
+  const retryFailedCapture = async () => {
+    if (!failedCapture || recoveryBusy || !lockCaptureRecovery(failedCapture.id, captureOwnerId)) return;
+    setRecoveryBusy(true);
+    setErrorMessage(null);
+    try {
+      const { projectId, id, captureInput } = failedCapture;
+      const project = projectId ? await getBodyProjectById(projectId) : null;
+      if (projectId && (!project || project.archived)) {
+        throw new Error("원래 프로젝트를 찾을 수 없습니다. 보관한 프로젝트라면 복원해 주세요.");
+      }
+      if (ownerRef.current !== captureOwnerId) return;
+      const targets = getRetryTargets(
+        projectId, getBodyFrameCameraSessionSnapshot().projectId,
+        getCameraSaveScopeTargets(failedCapture.saveScope),
+        getProjectSaveTargets({
+          projectMode: project?.saveMode, cloudResumeMode: project?.cloudResumeMode,
+          legacyScope: cameraSaveScope, cloudAllowed: canSelectCloudSaveTarget
+        })
+      );
+      const reservation = projectId ? reserveBodyFrameCameraCapture({ projectId }) : null;
+      await queueCapturedPhotoSave({
+        captureInput: { ...captureInput, recoveryPhotoId: id, localImageLimit: planEntitlements.localImageLimit },
+        captureReservation: reservation, projectName: project?.name, saveScope: createCameraSaveScope(targets),
+        backupUser: user, backupSubscription: subscription
+      });
+    } catch (error) {
+      setErrorMessage(getUserFacingErrorMessage(error, "저장 공간과 원래 프로젝트를 확인해 주세요."));
+    } finally {
+      unlockCaptureRecovery(failedCapture.id);
+      setRecoveryBusy(false);
+    }
+  };
+
+  const confirmDiscardCapture = () => {
+    if (!failedCapture || recoveryBusy) return;
+    Alert.alert("촬영본을 폐기할까요?", "아직 저장되지 않은 이 사진은 복구할 수 없습니다.", [
+      { text: "취소", style: "cancel" },
+      { text: "폐기", style: "destructive", onPress: () => {
+        if (ownerRef.current !== captureOwnerId || !lockCaptureRecovery(failedCapture.id, captureOwnerId)) return;
+        setRecoveryBusy(true);
+        void finishCaptureRecovery(failedCapture.id)
+          .then(() => setErrorMessage(null))
+          .catch(() => setErrorMessage("촬영본을 폐기하지 못했습니다. 다시 시도해 주세요."))
+          .finally(() => setRecoveryBusy(false));
+      } }
+    ]);
+  };
 
   const openPermissionSettings = useCallback(() => {
     void Linking.openSettings();
@@ -2526,6 +2616,8 @@ export default function CameraScreen({
 
   const retryCameraConnection = useCallback(() => {
     stopCameraZoomSession();
+    connectionAttempts.current = 0;
+    setCameraStartupSlow(false);
     if (cameraRecoveryTimeout.current) {
       clearTimeout(cameraRecoveryTimeout.current);
       cameraRecoveryTimeout.current = null;
@@ -2540,6 +2632,45 @@ export default function CameraScreen({
     errorMessage === "카메라 연결이 불안정해 다시 시작합니다." ||
     errorMessage === CAMERA_CAPTURE_TIMEOUT_MESSAGE;
   const albumPermissionError = errorMessage ? isDeviceAlbumPermissionError(errorMessage) : false;
+  const destinations = getProjectSaveTargets({
+    projectMode: projectSaveMode, cloudResumeMode: projectCloudResumeMode,
+    legacyScope: cameraSaveScope, cloudAllowed: canSelectCloudSaveTarget
+  });
+  const destinationText = [
+    "앱 보관함", destinations.device && "기기 앨범", destinations.cloud && "클라우드 백업"
+  ].filter(Boolean).join(" · ");
+  const matchingProject = failedCapture?.projectId === bodyFrameCameraSession.projectId;
+  const recoveryNotice = failedCapture ? (
+    <View style={styles.cameraErrorNotice} accessibilityLiveRegion="polite">
+      <Text style={styles.cameraErrorHeadingText} numberOfLines={2}>
+        {ownerCaptures.length}장 저장 대기 · {failedCapture.projectName ?? "앱 보관함"}
+        {failedCapture.captureInput.createdAt
+          ? " · " + new Date(failedCapture.captureInput.createdAt).toLocaleString("ko-KR",
+              { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+          : ""}
+      </Text>
+      <Text style={styles.errorText} numberOfLines={4}>
+        {matchingProject
+          ? errorMessage && !cameraConnectionError && !albumPermissionError
+            ? errorMessage
+            : "저장 공간을 확인한 뒤 다시 저장해 주세요."
+          : "촬영했던 프로젝트를 선택한 뒤 다시 저장해 주세요."}
+      </Text>
+      {!failedCapture.durable ? <Text style={styles.errorText}>앱을 종료하면 이 촬영본을 잃을 수 있습니다.</Text> : null}
+      <View style={styles.cameraErrorActions}>
+        <Pressable accessibilityRole="button" style={styles.cameraErrorDismiss}
+          disabled={recoveryBusy} onPress={confirmDiscardCapture}>
+          <Text style={styles.cameraErrorActionText}>폐기</Text>
+        </Pressable>
+        {matchingProject ? (
+          <Pressable accessibilityRole="button" style={styles.cameraErrorAction}
+            disabled={recoveryBusy} onPress={retryFailedCapture}>
+            <Text style={styles.cameraErrorActionText}>{recoveryBusy ? "처리 중" : "다시 저장"}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+    </View>
+  ) : null;
 
   if (!hasCameraPermission) {
     return (
@@ -2559,24 +2690,24 @@ export default function CameraScreen({
             <View style={[styles.permissionIconFrame, { borderColor: palette.line, backgroundColor: palette.surface }]}>
               <Feather name="camera" size={24} color={palette.text} />
             </View>
-            <Text selectable={false} style={[styles.permissionEyebrow, { color: palette.muted }]}>
-              촬영 준비
-            </Text>
             <Text selectable style={[styles.permissionTitle, { color: palette.text }]}>
               카메라 접근 권한이 필요합니다.
             </Text>
             <Text selectable style={[styles.permissionText, { color: palette.muted }]}>
-              실시간 촬영 화면과 구도 가이드를 사용하려면 카메라 권한이 필요합니다.
+              지난 사진과 같은 구도로 촬영할 때 카메라를 사용합니다. 허용하지 않아도 기록 탭에서 사진을 볼 수 있습니다.
             </Text>
             <View style={[styles.permissionDetail, { borderColor: palette.line, backgroundColor: palette.surface }]}>
-              <Text style={[styles.permissionDetailTitle, { color: palette.text }]}>권한 사용 목적</Text>
+              <Text style={[styles.permissionDetailTitle, { color: palette.text }]}>현재 저장 위치</Text>
               <Text style={[styles.permissionDetailText, { color: palette.muted }]}>
-                촬영 화면을 표시하고 사진을 찍을 때만 카메라를 사용합니다.
+                {destinationText}
               </Text>
               <Text style={[styles.permissionDetailText, { color: palette.muted }]}>
-                권한을 허용하지 않아도 기록 탭에서 저장된 사진을 확인할 수 있습니다.
+                {destinations.device
+                  ? "앨범 권한은 촬영 후 별도로 요청합니다. 거절해도 사진은 앱에 저장됩니다."
+                  : "기기 앨범에는 자동으로 복사하지 않습니다."}
               </Text>
             </View>
+            {recoveryNotice}
             {!canRequestCameraPermission ? (
               <Text style={[styles.permissionHelp, { color: palette.muted }]}>
                 권한 요청이 차단되어 있습니다. 앱 설정에서 카메라 권한을 허용한 다음 돌아와 주세요.
@@ -2644,6 +2775,7 @@ export default function CameraScreen({
               return;
             }
             cameraZoomReadySessionKeyRef.current = cameraSessionKey;
+            connectionAttempts.current = 0;
             setCameraStartedRevision((value) => value + 1);
             isCameraReadyRef.current = true;
             setIsCameraReady(true);
@@ -2662,14 +2794,7 @@ export default function CameraScreen({
           }}
           onError={handleCameraSessionError}
         />
-      ) : (
-        <View style={styles.cameraUnavailableScreen}>
-          <ActivityIndicator color={bodyFrameDarkColors.text} />
-          <Text selectable style={styles.cameraUnavailableText}>
-            카메라를 준비하는 중입니다. 화면이 보이지 않으면 카메라 연결 상태를 확인해 주세요.
-          </Text>
-        </View>
-      )}
+      ) : null}
 
       <View pointerEvents="none" style={cameraColorOverlayStyle} />
       <View pointerEvents="none" style={cameraTintOverlayStyle} />
@@ -2702,14 +2827,14 @@ export default function CameraScreen({
       </Animated.View>
       <PhotoReferenceOverlay
         ref={referenceOverlayRef}
-        visible={referenceOverlayVisible}
+        visible={previewReady && referenceOverlayVisible}
         uri={referenceUri}
         opacity={overlayOpacity}
         locked={overlayLocked}
         resetKey={overlayResetKey}
       />
 
-      {bodyFrameCameraSession.poseAlignmentEnabled && poseGuidance ? (
+      {previewReady && bodyFrameCameraSession.poseAlignmentEnabled && poseGuidance ? (
         <View
           pointerEvents="none"
           style={[
@@ -2819,6 +2944,26 @@ export default function CameraScreen({
         </Animated.View>
       ) : null}
 
+      {!previewReady ? (
+        <View style={styles.cameraUnavailableScreen} accessibilityLiveRegion="polite">
+          {!cameraStartupSlow ? <ActivityIndicator color={bodyFrameDarkColors.text} /> : null}
+          <Text style={styles.cameraUnavailableText}>
+            {cameraStartupSlow
+              ? "카메라에 연결하지 못했습니다. 카메라를 사용하는 다른 앱을 닫아 주세요."
+              : cameraRecoveryPending ? "카메라를 다시 연결하고 있습니다." : "카메라를 준비하고 있습니다."}
+          </Text>
+          {cameraStartupSlow ? (
+            <View style={styles.cameraErrorActions}>
+              <Pressable accessibilityRole="button" style={styles.cameraErrorDismiss} onPress={returnFromPermissionScreen}>
+                <Text style={styles.cameraErrorActionText}>기록으로 이동</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={styles.cameraErrorAction} onPress={retryCameraConnection}>
+                <Text style={styles.cameraErrorActionText}>다시 연결</Text>
+              </Pressable>
+            </View>
+          ) : null}
+        </View>
+      ) : null}
         </View>
       </View>
 
@@ -3350,9 +3495,7 @@ export default function CameraScreen({
                 <View style={styles.cameraSettingBlock}>
                   <Text selectable={false} style={styles.cameraSettingsGroupTitle}>저장 위치</Text>
                   <Text selectable={false} style={styles.cameraSettingsSectionDetail}>
-                    {bodyFrameCameraSession.projectId
-                      ? "앱 보관함은 필수이며 추가 저장 위치는 프로젝트마다 지정합니다."
-                      : "기존 공통 저장 설정입니다. 앱 보관함은 항상 사용됩니다."}
+                    현재 저장 위치 · {destinationText}
                   </Text>
                   <View style={styles.cameraSettingsSaveList}>
                     {bodyFrameCameraSession.projectId ? (
@@ -3687,7 +3830,9 @@ export default function CameraScreen({
 
       {!isCameraModalOpen && !isGuidePositionAdjusting && !isGridLineControlAdjusting ? (
         <View style={controlsStyle}>
+          {(!errorMessage || cameraConnectionError || albumPermissionError) && recoveryNotice}
           {errorMessage ? (
+            failedCapture && !cameraConnectionError && !albumPermissionError ? recoveryNotice :
             <View style={styles.cameraErrorNotice} accessibilityLiveRegion="polite">
               <View style={styles.cameraErrorHeading}>
                 <Feather name="alert-circle" size={18} color={bodyFrameDarkColors.text} />
