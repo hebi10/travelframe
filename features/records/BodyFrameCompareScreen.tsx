@@ -18,7 +18,13 @@ import { AppText as Text } from "@/components/app-text";
 import { BodyFrameStatusNotice } from "@/components/body-frame-status-notice";
 import { Image } from "@/components/private-media-image";
 import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
-import { getBodyFrameComparisonCandidates, getBodyFrameComparisonPhotos, selectBodyFrameComparisonPhotos } from "@/lib/body-frame-photo-compare";
+import {
+  getBodyFrameComparisonCandidates,
+  getBodyFrameComparisonPhotos,
+  hasReversedComparisonDates,
+  selectBodyFrameComparisonPhotos,
+  type ComparisonOrder
+} from "@/lib/body-frame-photo-compare";
 import { emptyComparisonFields, includedComparisonMetrics } from "@/lib/body-frame-comparison-export";
 import { shouldStartComparisonPan } from "./comparison-pan-gesture";
 import { createBodyFrameImageReadiness } from "@/lib/body-frame-video-export";
@@ -101,27 +107,43 @@ export default function BodyFrameCompareScreen() {
   const [draftAfterId, setDraftAfterId] = useState<string | null>(null);
   const [chosenBeforeId, setChosenBeforeId] = useState<string | null>(null);
   const [chosenAfterId, setChosenAfterId] = useState<string | null>(null);
+  const [order, setOrder] = useState<ComparisonOrder>("sequence");
   const candidates = useMemo(
-    () => getBodyFrameComparisonCandidates(photos, projectId),
-    [photos, projectId]
+    () => getBodyFrameComparisonCandidates(photos, projectId, order),
+    [photos, projectId, order]
   );
-  const defaultComparison = useMemo(
-    () => getBodyFrameComparisonPhotos(photos, projectId),
-    [photos, projectId]
+  const canSortByDate = useMemo(
+    () => candidates.filter(photo => Number.isFinite(Date.parse(photo.createdAt))).length >= 2,
+    [candidates]
   );
   const comparison = useMemo(
     () => chosenBeforeId && chosenAfterId
-      ? selectBodyFrameComparisonPhotos(photos, projectId, chosenBeforeId, chosenAfterId)
-      : defaultComparison,
-    [photos, projectId, chosenBeforeId, chosenAfterId, defaultComparison]
+      ? selectBodyFrameComparisonPhotos(candidates, projectId, chosenBeforeId, chosenAfterId, order)
+      : getBodyFrameComparisonPhotos(candidates, projectId, order),
+    [candidates, projectId, chosenBeforeId, chosenAfterId, order]
   );
+  const datesReversed = hasReversedComparisonDates(comparison);
+  const toggleOrder = () => {
+    const nextOrder = order === "date" ? "sequence" : "date";
+    // Retain an explicitly selected pair. Only its before/after direction changes.
+    if (comparison && chosenBeforeId && chosenAfterId) {
+      const pair = getBodyFrameComparisonPhotos([comparison.before, comparison.after], projectId, nextOrder);
+      setChosenBeforeId(pair?.before.id ?? null);
+      setChosenAfterId(pair?.after.id ?? null);
+    }
+    setExportMessage(null);
+    setOrder(nextOrder);
+  };
   const beforeMeasurement = getBodyFrameVideoMeasurement(comparison?.before, measurements);
   const afterMeasurement = getBodyFrameVideoMeasurement(comparison?.after, measurements);
   const comparisonMetrics = [
     { field: "weight" as const, label: "몸무게", before: beforeMeasurement?.weightKg, after: afterMeasurement?.weightKg, unit: "kg", deltaUnit: "kg" },
     { field: "bodyFat" as const, label: "체지방률", before: beforeMeasurement?.bodyFatPercent, after: afterMeasurement?.bodyFatPercent, unit: "%", deltaUnit: "%p" }
   ].filter((metric) => metric.before !== undefined || metric.after !== undefined);
-  const validDraft = Boolean(selectBodyFrameComparisonPhotos(photos, projectId, draftBeforeId ?? "", draftAfterId ?? ""));
+  const validDraft = useMemo(
+    () => Boolean(selectBodyFrameComparisonPhotos(candidates, projectId, draftBeforeId ?? "", draftAfterId ?? "", order)),
+    [candidates, projectId, draftBeforeId, draftAfterId, order]
+  );
 
   const openPicker = useCallback(() => {
     setDraftBeforeId(comparison?.before.id ?? null);
@@ -130,12 +152,12 @@ export default function BodyFrameCompareScreen() {
     setPickerOpen(true);
   }, [comparison]);
   const applySelection = useCallback(() => {
-    if (!draftBeforeId || !draftAfterId ||
-        !selectBodyFrameComparisonPhotos(photos, projectId, draftBeforeId, draftAfterId)) return;
+    if (!validDraft) return;
     setChosenBeforeId(draftBeforeId);
     setChosenAfterId(draftAfterId);
+    setExportMessage(null);
     setPickerOpen(false);
-  }, [photos, projectId, draftBeforeId, draftAfterId]);
+  }, [validDraft, draftBeforeId, draftAfterId]);
   const changeDivider = useCallback((value: number) => {
     dividerRef.current = clamp(value);
     setDivider(dividerRef.current);
@@ -169,6 +191,7 @@ export default function BodyFrameCompareScreen() {
       setFields(emptyComparisonFields());
       setChosenBeforeId(null);
       setChosenAfterId(null);
+      setOrder("sequence");
       setPickerOpen(false);
 
       setExportMessage(null);
@@ -311,23 +334,39 @@ export default function BodyFrameCompareScreen() {
           >
             <Feather name="chevron-left" size={20} color={palette.text} />
           </Pressable>
-          <Text style={[styles.heading, { color: palette.text }]}>전후 사진 비교</Text>
+          <View pointerEvents="none" style={styles.headerCopy}>
+            <Text accessibilityRole="header" style={[styles.heading, { color: palette.text }]}>전후 사진 비교</Text>
+            {projectName ? (
+              <Text numberOfLines={1} accessibilityLabel={projectName} style={[styles.projectName, { color: palette.muted }]}>{projectName}</Text>
+            ) : null}
+          </View>
         </View>
 
-        {projectName ? (
-          <Text numberOfLines={1} accessibilityLabel={projectName} style={[styles.projectName, { color: palette.muted }]}>{projectName}</Text>
-        ) : null}
-
-        {!loading && candidates.length >= 2 ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="비교할 사진 두 장 선택"
-            onPress={openPicker}
-            style={[styles.pickPhotosButton, { borderColor: palette.line, backgroundColor: palette.surface }]}
-          >
-            <Feather name="image" size={bodyFrameDesign.iconSize} color={palette.text} />
-            <Text style={{ color: palette.text }}>비교 사진 선택</Text>
-          </Pressable>
+        {!loading && !error && candidates.length >= 2 ? (
+          <View style={styles.selectionActions}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="비교할 사진 두 장 선택"
+              onPress={openPicker}
+              style={[styles.pickPhotosButton, { borderColor: palette.line, backgroundColor: palette.surface }]}
+            >
+              <Feather name="image" size={bodyFrameDesign.iconSize} color={palette.text} />
+              <Text style={[styles.controlText, { color: palette.text }]}>비교 사진 선택</Text>
+            </Pressable>
+            {canSortByDate ? (
+              <Pressable
+                accessibilityRole="checkbox"
+                accessibilityLabel="촬영일순으로 비교"
+                accessibilityState={{ checked: order === "date" }}
+                accessibilityHint="해제하면 프로젝트의 사진 순서로 비교합니다."
+                onPress={toggleOrder}
+                style={[styles.pickPhotosButton, { borderColor: palette.line, backgroundColor: palette.surface }]}
+              >
+                <Feather name={order === "date" ? "check-square" : "square"} size={bodyFrameDesign.iconSize} color={palette.text} />
+                <Text style={[styles.controlText, { color: palette.text }]}>촬영일순</Text>
+              </Pressable>
+            ) : null}
+          </View>
         ) : null}
 
         {loading ? (
@@ -361,6 +400,11 @@ export default function BodyFrameCompareScreen() {
                 {formatDate(comparison.after)}
               </Text>
             </View>
+            {datesReversed ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: palette.text }]}>
+                현재 사진의 촬영일이 더 이릅니다. 시간에 따른 변화를 보려면 촬영일순을 선택하세요.
+              </Text>
+            ) : null}
             <View style={styles.modeTabs} accessibilityLabel="사진 비교 방식">
               {comparisonModes.map(option => (
                 <Pressable
@@ -369,7 +413,9 @@ export default function BodyFrameCompareScreen() {
                   accessibilityLabel={option.label}
                   accessibilityHint={
                     option.id === "slider"
-                      ? "구분선을 좌우로 이동해 첫 사진과 최근 사진을 비교합니다."
+                      ? chosenBeforeId || datesReversed
+                        ? "구분선을 좌우로 이동해 선택한 두 사진을 비교합니다."
+                        : "구분선을 좌우로 이동해 첫 사진과 최근 사진을 비교합니다."
                       : option.id === "side-by-side"
                         ? "두 사진을 나란히 표시합니다."
                         : "이전 사진의 불투명도를 조절해 겹쳐 봅니다."
@@ -382,7 +428,7 @@ export default function BodyFrameCompareScreen() {
                       backgroundColor: comparisonMode === option.id ? controlColor : palette.surface }
                   ]}
                 >
-                  <Text style={{ color: comparisonMode === option.id ? controlTextColor : palette.text }}>
+                  <Text style={[styles.controlText, { color: comparisonMode === option.id ? controlTextColor : palette.text }]}>
                     {option.label}
                   </Text>
                 </Pressable>
@@ -428,11 +474,13 @@ export default function BodyFrameCompareScreen() {
               <View
                 pointerEvents="none"
                 style={[styles.divider, { left: width * divider - 1 }]}
+              />
+              <View
+                pointerEvents="none"
+                style={[styles.dividerHandle, { left: Math.max(0, Math.min(width - 50, width * divider - 24)) }]}
               >
-                <View style={styles.dividerHandle}>
-                  <Feather name="chevron-left" size={16} color="#111111" />
-                  <Feather name="chevron-right" size={16} color="#111111" />
-                </View>
+                <Feather name="chevron-left" allowFontScaling={false} size={16} color="#111111" />
+                <Feather name="chevron-right" allowFontScaling={false} size={16} color="#111111" />
               </View>
             </View>
             ) : comparisonMode === "side-by-side" ? (
@@ -445,9 +493,6 @@ export default function BodyFrameCompareScreen() {
                       contentFit="contain"
                       accessibilityLabel={item.label + " 사진"}
                     />
-                    <Text style={[styles.sideCaption, { color: palette.text }]}>
-                      {item.label} · #{item.photo.sequence}
-                    </Text>
                   </View>
                 ))}
               </View>
@@ -536,7 +581,9 @@ export default function BodyFrameCompareScreen() {
                 {previewAction === "save" ? "저장할 이미지" : "공유할 이미지"}
               </Text>
               <Text style={[styles.hint, { color: palette.muted }]}>
-                이전 사진은 왼쪽, 현재 사진은 오른쪽에 나란히 표시됩니다.
+                {datesReversed
+                  ? "왼쪽 사진의 촬영일이 더 늦습니다. 순서를 바꾸려면 취소 후 촬영일순을 선택하세요."
+                  : "이전 사진은 왼쪽, 현재 사진은 오른쪽에 나란히 표시됩니다."}
               </Text>
               <View style={[styles.exportCanvas, { width: canvasWidth, alignSelf: "center" }]}>
                 {renderCanvas([comparison.before.uri, comparison.after.uri], false)}
@@ -677,7 +724,7 @@ export default function BodyFrameCompareScreen() {
               ))}
             </View>
             <Text style={{ color: palette.muted, fontSize: bodyFrameTypography.caption }}>
-              이전 사진보다 촬영 순번이 뒤인 사진을 현재 사진으로 선택해 주세요.
+              {order === "date" ? "촬영일순으로 정렬했습니다. 날짜가 없는 사진은 제외됩니다." : "프로젝트의 사진 순서로 정렬했습니다."}
             </Text>
             <FlatList
               style={styles.pickerListViewport}
@@ -714,7 +761,7 @@ export default function BodyFrameCompareScreen() {
             />
             {!validDraft ? (
               <Text accessibilityLiveRegion="polite" style={{ color: palette.text }}>
-                현재 사진의 순번을 이전 사진보다 뒤로 선택해 주세요.
+                {order === "date" ? "현재 사진은 이전 사진보다 나중에 찍은 사진을 선택하세요." : "현재 사진의 순번을 이전 사진보다 뒤로 선택해 주세요."}
               </Text>
             ) : null}
             <View style={styles.pickerActions}>
@@ -727,6 +774,7 @@ export default function BodyFrameCompareScreen() {
                 disabled={!validDraft}
                 onPress={applySelection}
                 style={[styles.pickerAction, {
+                  opacity: validDraft ? 1 : 0.45,
                   backgroundColor: controlColor,
                   borderColor: controlColor
                 }]}>
@@ -760,7 +808,7 @@ const styles = StyleSheet.create({
     gap: 8
   },
   header: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center"
@@ -769,14 +817,15 @@ const styles = StyleSheet.create({
     position: "absolute",
     left: 0,
     top: 0,
-    width: bodyFrameDesign.minTouchSize,
-    minHeight: bodyFrameDesign.minTouchSize,
+    width: bodyFrameDesign.primaryButtonHeight,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.buttonRadius
   },
-  heading: { fontSize: bodyFrameTypography.sectionTitle, fontWeight: "600", textAlign: "center", paddingHorizontal: 48 },
+  headerCopy: { flex: 1, paddingHorizontal: bodyFrameDesign.primaryButtonHeight, gap: 2 },
+  heading: { fontSize: bodyFrameTypography.sectionTitle, fontWeight: "600", textAlign: "center" },
   projectName: { fontSize: bodyFrameTypography.caption, textAlign: "center" },
   labels: {
     width: "100%",
@@ -806,7 +855,6 @@ const styles = StyleSheet.create({
   divider: { position: "absolute", top: 0, width: 2, height: "100%", backgroundColor: "#FFFFFF" },
   dividerHandle: {
     position: "absolute",
-    left: -24,
     top: "50%",
     width: 48,
     height: 48,
@@ -855,7 +903,7 @@ const styles = StyleSheet.create({
   },
   positionButton: {
     flex: 1,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
@@ -863,23 +911,24 @@ const styles = StyleSheet.create({
   },
   positionText: { fontSize: bodyFrameTypography.body, fontWeight: "600" },
   emptyText: { marginTop: 24, textAlign: "center", fontSize: bodyFrameTypography.body },
-  pickPhotosButton: { minHeight: 48, maxWidth: 520, width: "100%", alignSelf: "center",
+  selectionActions: { flexDirection: "row", width: "100%", maxWidth: 520, alignSelf: "center", gap: 8 },
+  controlText: { flexShrink: 1, textAlign: "center" },
+  pickPhotosButton: { flex: 1, minHeight: 48, paddingHorizontal: 6, paddingVertical: 4,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
     borderWidth: 1, borderRadius: 8 },
   modeTabs: { flexDirection: "row", gap: 8, width: "100%", maxWidth: 520, alignSelf: "center" },
-  modeTab: { flex: 1, minHeight: 44, borderWidth: 1, borderRadius: 8,
-    alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+  modeTab: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 8,
+    alignItems: "center", justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
   sideBySide: { flexDirection: "row", gap: 8, borderWidth: 1, borderRadius: 8,
     maxWidth: 520, width: "100%", alignSelf: "center", padding: 8, minHeight: 280 },
   sidePhoto: { flex: 1, minWidth: 0, borderRadius: 8, padding: 4, gap: 8 },
   sideImage: { width: "100%", aspectRatio: 3 / 4 },
-  sideCaption: { fontSize: 12, textAlign: "center" },
   pickerBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.62)" },
   pickerSheet: { maxHeight: "86%", minHeight: 380, borderWidth: 1,
     borderRadius: 12, paddingTop: 18, paddingHorizontal: 16, gap: 12 },
   pickerTitleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  pickerTitle: { fontSize: 18, fontWeight: "600" },
-  pickerClose: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
+  pickerTitle: { flexShrink: 1, fontSize: 18, fontWeight: "600" },
+  pickerClose: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
   pickerList: { paddingBottom: 12, gap: 8 },
   pickerListViewport: { flexGrow: 0, flexShrink: 1 },
   pickerRow: { gap: 8 },
