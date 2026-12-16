@@ -13,9 +13,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
+import time
 
 BASE = Path(__file__).resolve().with_name("capture-android-qa.py")
 SPEC = importlib.util.spec_from_file_location("travel_frame_android_qa", BASE)
@@ -225,6 +227,89 @@ def verified_capture(device, directory, name, route, expected, action=None):
         record["pixelEvidenceValid"] = True
     return record
 
+
+def android_device_evidence(device, expected_sdk=None):
+    """Record the actual emulator SDK; never substitute the requested SDK."""
+    sdk = device.shell("getprop", "ro.build.version.sdk").strip()
+    if not sdk.isdecimal() or int(sdk) < 26:
+        raise RuntimeError(f"Invalid or unsupported Android emulator SDK: {sdk!r}")
+    if expected_sdk and sdk != str(expected_sdk):
+        raise RuntimeError(f"Android emulator SDK mismatch: expected {expected_sdk}, got {sdk}")
+    evidence = {
+        "sdk": int(sdk),
+        "release": device.shell("getprop", "ro.build.version.release").strip(),
+        "buildFingerprint": device.shell("getprop", "ro.build.fingerprint").strip(),
+    }
+    if not evidence["release"] or not evidence["buildFingerprint"]:
+        raise RuntimeError("Android release and build fingerprint are required")
+    return evidence
+
+
+def emulator_preflight(device, output, apk, expected_sdk, expected_source, expected_apk_sha256):
+    """Verify a disposable emulator and its network before the app can start."""
+    output.mkdir(parents=True, exist_ok=True)
+    evidence = {"status": "FAIL", "activeDefaultNetwork": "unverified"}
+
+    class RecordingNetworkDevice:
+        def __init__(self):
+            self.readbacks = {}
+
+        def shell(self, *command, **kwargs):
+            value = device.shell(*command, **kwargs)
+            self.readbacks[command] = value
+            filename = {
+                ("dumpsys", "wifi"): "wifi-before-app.txt",
+                ("dumpsys", "connectivity"): "connectivity-before-app.txt",
+            }.get(command)
+            if filename is not None:
+                (output / filename).write_text(value, encoding="utf-8")
+            return value
+
+    try:
+        if not re.fullmatch(r"[0-9]+", str(expected_sdk or "")):
+            raise RuntimeError("Expected Android SDK is required")
+        if not re.fullmatch(r"[a-f0-9]{40}", expected_source or ""):
+            raise RuntimeError("Expected source SHA is required")
+        if not re.fullmatch(r"[a-f0-9]{64}", expected_apk_sha256 or ""):
+            raise RuntimeError("Expected APK SHA-256 is required")
+        if os.environ.get("GITHUB_SHA") != expected_source:
+            raise RuntimeError("Workflow source SHA does not match expected main")
+        apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+        if apk_sha != expected_apk_sha256:
+            raise RuntimeError("APK SHA-256 does not match selected native QA build")
+        if device.shell("getprop", "ro.kernel.qemu").strip() != "1":
+            raise RuntimeError("Preflight refuses a physical Android device")
+        evidence.update(androidDevice=android_device_evidence(device, expected_sdk),
+                        sourceCommit=expected_source, apkSha256=apk_sha)
+        device.shell("svc", "wifi", "disable")
+        device.shell("svc", "data", "disable")
+        network_device = RecordingNetworkDevice()
+        for attempt in range(20):
+            network = qa.inspect_project_capture_network(network_device)
+            wifi_dump = network_device.readbacks.get(("dumpsys", "wifi"), "")
+            wifi_state = re.search(r"(?im)^[ \t]*Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$", wifi_dump)
+            network["wifiServiceExactDisabled"] = bool(wifi_state and wifi_state.group(1).lower() == "disabled")
+            network["verified"] = network.get("verified") is True and network["wifiServiceExactDisabled"]
+            evidence["networkInspection"] = network
+            if network.get("verified") is True:
+                evidence.update(wifiEnabled=False, wifiServiceDisabled=True,
+                                mobileDataEnabled=False, activeDefaultNetwork="none",
+                                noCurrentNetworks=True, verifiedBeforeAppLaunch=True,
+                                status="PASS")
+                break
+            if attempt < 19:
+                time.sleep(1)
+        else:
+            raise RuntimeError(f"Offline emulator not verified: {network}")
+    except Exception as error:
+        evidence["error"] = str(error)
+        raise
+    finally:
+        (output / "emulator-preflight.json").write_text(
+            json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    return evidence
+
 def write_report(output, manifest):
     records = manifest["captures"]
     rows = []
@@ -262,10 +347,23 @@ article{background:#18181a;border:1px solid #38383a;padding:12px;min-width:0}img
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", choices=list(ALL_PROFILES), required=True)
+    parser.add_argument("--profile", choices=list(ALL_PROFILES))
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preflight", action="store_true")
     args = parser.parse_args()
+    if args.preflight:
+        try:
+            emulator_preflight(qa.Device(), args.output, args.apk,
+                               os.environ.get("EXPECTED_ANDROID_SDK"),
+                               os.environ.get("EXPECTED_MAIN_SHA"),
+                               os.environ.get("EXPECTED_APK_SHA256"))
+        except Exception as error:
+            print(f"Emulator preflight failed: {error}", file=sys.stderr)
+            sys.exit(1)
+        return
+    if not args.profile:
+        parser.error("--profile is required for screenshot capture")
     args.output.mkdir(parents=True, exist_ok=True)
     output = args.output / args.profile
     output.mkdir(parents=True, exist_ok=True)
@@ -289,6 +387,7 @@ def main():
     try:
         if device.shell("getprop", "ro.kernel.qemu").strip() != "1":
             raise RuntimeError("Stage 13 capture is emulator-only: never seed a physical device")
+        manifest["androidDevice"] = android_device_evidence(device, os.environ.get("EXPECTED_ANDROID_SDK"))
         device.run("install", "-r", "-g", args.apk.resolve())
         manifest["hierarchyBackend"] = qa.prepare_native_hierarchy(device, args.output)
         device.shell("svc", "wifi", "disable")

@@ -1,0 +1,612 @@
+name: Body Frame exact-main Android OS QA
+run-name: Body Frame OS QA · ${{ inputs.expected_main_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_main_sha:
+        description: Frozen final main commit already tested by the native QA workflow
+        required: true
+        type: string
+      native_run_id:
+        description: Successful exact-main Body Frame native device QA run ID
+        required: true
+        type: string
+      apk_sha256:
+        description: SHA-256 of that run's actual QA APK
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: body-frame-os-qa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      source_sha: ${{ steps.selected.outputs.source_sha }}
+      apk_sha256: ${{ steps.selected.outputs.apk_sha256 }}
+      native_run_id: ${{ steps.selected.outputs.native_run_id }}
+      native_run_attempt: ${{ steps.selected.outputs.native_run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify frozen main, native run, required jobs and actual build checkout
+        id: selected
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_MAIN_SHA: ${{ inputs.expected_main_sha }}
+          NATIVE_RUN_ID: ${{ inputs.native_run_id }}
+          EXPECTED_APK_SHA256: ${{ inputs.apk_sha256 }}
+        with:
+          script: |
+            const fs = require('fs');
+            const source = process.env.EXPECTED_MAIN_SHA;
+            const apkSha = process.env.EXPECTED_APK_SHA256;
+            const runIdText = process.env.NATIVE_RUN_ID;
+            if (context.ref !== 'refs/heads/main' || !/^[a-f0-9]{40}$/.test(source || '') || context.sha !== source) throw new Error('Select the exact frozen main SHA');
+            if (!/^[a-f0-9]{64}$/.test(apkSha || '')) throw new Error('Exact lowercase APK SHA-256 is required');
+            if (!/^[1-9][0-9]*$/.test(runIdText || '') || !Number.isSafeInteger(Number(runIdText))) throw new Error('Valid native QA run ID is required');
+            const main = await github.rest.git.getRef({...context.repo, ref:'heads/main'});
+            if (main.data.object.sha !== source) throw new Error('main changed before OS QA');
+            const runId = Number(runIdText);
+            const run = (await github.rest.actions.getWorkflowRun({...context.repo, run_id:runId})).data;
+            if (run.repository.full_name !== context.repo.owner + '/' + context.repo.repo || run.path !== '.github/workflows/body-frame-device-qa.yml' || run.event !== 'workflow_dispatch' || run.head_branch !== 'main' || run.head_sha !== source || run.status !== 'completed' || run.conclusion !== 'success') throw new Error('Prior run is not successful exact-main native QA in this repository');
+            const response = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id:runId, per_page:100})).data;
+            if (response.total_count > 100 || response.jobs.length !== response.total_count) throw new Error('Native job list is incomplete');
+            const required = [
+              'build-apk', 'capture-devices',
+              'stage13-design-captures (phone-360dp)', 'stage13-design-captures (phone-412dp)',
+              'stage13-design-captures (tablet-600dp)', 'stage13-design-captures (tablet-750dp)',
+              'ui-r05-visual-verify', 'stage6-design-matrix',
+              'UI-R05 native MP4 export, cancellation and populated library',
+              'UI-R05 independent MP4 hash, H.264/frame and native UI audit'
+            ];
+            for (const name of required) {
+              const found = response.jobs.filter(job => job.name === name);
+              if (found.length !== 1 || found[0].status !== 'completed' || found[0].conclusion !== 'success') throw new Error('Native required job missing or unsuccessful: ' + name);
+            }
+            const build = response.jobs.find(job => job.name === 'build-apk');
+            const raw = (await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo, job_id:build.id})).data;
+            const logs = typeof raw === 'string' ? raw : Buffer.from(raw).toString('utf8');
+            const checkout = logs.match(/git log -1 --format=%H[^\n]*\n[^\n]*?\b([a-f0-9]{40})\b/);
+            if (!checkout || checkout[1] !== source) throw new Error('Actual build checkout does not prove the exact main SHA');
+            const artifacts = (await github.rest.actions.listWorkflowRunArtifacts({...context.repo, run_id:runId, per_page:100})).data;
+            if (artifacts.total_count > 100 || artifacts.artifacts.length !== artifacts.total_count) throw new Error('Native artifact list is incomplete');
+            const requiredArtifacts = [
+              'body-frame-native-qa-apk',
+              'body-frame-native-device-qa-' + runId,
+              ...['phone-360dp','phone-412dp','tablet-600dp','tablet-750dp'].map(profile => 'body-frame-stage13-' + profile + '-' + runId),
+              'body-frame-stage6-visual-qa-' + runId,
+              'body-frame-ui-r05-visual-' + runId,
+              'travelframe-ui-r05-native-' + runId,
+              'travelframe-ui-r05-native-report-' + runId
+            ];
+            const selectedArtifacts = [];
+            for (const name of requiredArtifacts) {
+              const found = artifacts.artifacts.filter(item => item.name === name);
+              if (found.length !== 1 || found[0].expired !== false || !Number.isSafeInteger(found[0].size_in_bytes) || found[0].size_in_bytes <= 0) throw new Error('Native required artifact missing, expired, empty or duplicated: ' + name);
+              selectedArtifacts.push({name, id:found[0].id, size:found[0].size_in_bytes});
+            }
+            const apk = selectedArtifacts.find(item => item.name === 'body-frame-native-qa-apk');
+            fs.mkdirSync('artifacts/provenance', {recursive:true});
+            fs.writeFileSync('artifacts/provenance/selected-run.json', JSON.stringify({
+              repository:run.repository.full_name, runId, runUrl:run.html_url,
+              runAttempt:run.run_attempt, headSha:run.head_sha, checkoutSha:checkout[1],
+              buildJobId:build.id, buildConclusion:build.conclusion, apkSha256:apkSha,
+              apkArtifactId:apk.id, requiredJobs:required, requiredArtifacts:selectedArtifacts
+            }, null, 2));
+            core.setOutput('source_sha', source);
+            core.setOutput('apk_sha256', apkSha);
+            core.setOutput('native_run_id', String(runId));
+            core.setOutput('native_run_attempt', String(run.run_attempt));
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-ui-r05-visual-${{ steps.selected.outputs.native_run_id }}
+          path: artifacts/source-visual
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-device-qa-${{ steps.selected.outputs.native_run_id }}
+          path: artifacts/source-native
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-stage6-visual-qa-${{ steps.selected.outputs.native_run_id }}
+          path: artifacts/source-stage6
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: travelframe-ui-r05-native-report-${{ steps.selected.outputs.native_run_id }}
+          path: artifacts/source-video-report
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: travelframe-ui-r05-native-${{ steps.selected.outputs.native_run_id }}
+          path: artifacts/source-video
+          run-id: ${{ steps.selected.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify original APK and exact checked-out source
+        env:
+          EXPECTED_MAIN_SHA: ${{ steps.selected.outputs.source_sha }}
+          EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+          python3 scripts/verify-android-qa-apk.py --run-metadata artifacts/provenance/selected-run.json --apk artifacts/apk/app-qaRelease.apk --expected-sha256 "$EXPECTED_APK_SHA256" --output artifacts/provenance/apk-trust.json
+          python3 scripts/test_verify_body_frame_os_qa.py
+          python3 scripts/verify_body_frame_os_qa.py capture --native artifacts/source-native --stage6 artifacts/source-stage6 --apk-sha "$EXPECTED_APK_SHA256" --output artifacts/provenance/api35-coverage-audit.json
+          python3 scripts/verify_body_frame_os_qa.py source --visual-report artifacts/source-visual/c7-report.json --video-report artifacts/source-video-report/ui-r05-native-audit.json --video-original artifacts/source-video --source-sha "$EXPECTED_MAIN_SHA" --apk-sha "$EXPECTED_APK_SHA256" --output artifacts/provenance/api35-source-audit.json
+      - name: Preserve selected-run provenance
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-provenance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/provenance/
+          if-no-files-found: error
+          retention-days: 90
+
+  capture:
+    name: os-capture-${{ matrix.api }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
+    env:
+      EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+      EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify source and APK
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Ensure inspection tools and KVM access
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify capture helpers
+        run: |
+          python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
+      - name: Capture existing complete device scenarios
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: >-
+            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/native-preflight
+            && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/native
+      - name: Capture existing stage6 visual matrix on a fresh emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          avd-name: os-stage6
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          script: >-
+            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/stage6-preflight
+            && python3 scripts/capture-android-qa.py --scenario visual --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/stage6
+      - name: Verify complete native and stage6 evidence
+        run: |
+          set -euo pipefail
+          for scope in native stage6; do
+            jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .mobileDataEnabled == false and .noCurrentNetworks == true and .networkInspection.verified == true' "artifacts/capture/$scope-preflight/emulator-preflight.json" >/dev/null
+          done
+          python3 scripts/check-stage6-visual-artifacts.py --output artifacts/capture/stage6
+          jq -e --arg sha "$EXPECTED_APK_SHA256" '.apkSha256 == $sha and .failed == 0 and .fatalKind == null' artifacts/capture/native/capture-manifest.json >/dev/null
+          jq -e --arg sha "$EXPECTED_APK_SHA256" '.apkSha256 == $sha and .failed == 0 and .fatalKind == null' artifacts/capture/stage6/capture-manifest.json >/dev/null
+          python3 scripts/verify_body_frame_os_qa.py capture --native artifacts/capture/native --stage6 artifacts/capture/stage6 --apk-sha "$EXPECTED_APK_SHA256" --output artifacts/capture/coverage-audit.json
+      - name: Preserve capture and stage6 diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-capture-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/capture/
+          if-no-files-found: error
+          retention-days: 14
+
+  stage13:
+    name: os-stage13-${{ matrix.api }}-${{ matrix.profile }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
+        profile: [phone-360dp, phone-412dp, tablet-600dp, tablet-750dp]
+    env:
+      EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+      EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+      C7_HEAD_SHA: ${{ needs.prepare.outputs.source_sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify source and APK
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Ensure inspection tools and KVM access
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify screenshot helpers
+        run: |
+          python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
+          python3 scripts/test_verify_frame_journal_c7.py
+      - name: Capture all stage13 screens for this OS and profile
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: >-
+            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
+            && python3 scripts/capture-stage13-android.py --profile ${{ matrix.profile }} --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13
+      - name: Preserve every screenshot, native XML and failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-stage13-${{ matrix.api }}-${{ matrix.profile }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/stage13/
+          if-no-files-found: error
+          retention-days: 90
+
+  visual:
+    name: os-visual-${{ matrix.api }}
+    needs: [prepare, stage13]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
+    env:
+      EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+      EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: os-qa-stage13-${{ matrix.api }}-phone-360dp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/stage13-raw/phone-360dp
+      - uses: actions/download-artifact@v4
+        with:
+          name: os-qa-stage13-${{ matrix.api }}-phone-412dp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/stage13-raw/phone-412dp
+      - uses: actions/download-artifact@v4
+        with:
+          name: os-qa-stage13-${{ matrix.api }}-tablet-600dp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/stage13-raw/tablet-600dp
+      - uses: actions/download-artifact@v4
+        with:
+          name: os-qa-stage13-${{ matrix.api }}-tablet-750dp-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/stage13-raw/tablet-750dp
+      - name: Independently verify SDK, offline preflight and complete original screenshots
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          mkdir -p artifacts/c7-captures
+          for profile in phone-360dp phone-412dp tablet-600dp tablet-750dp; do
+            jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .mobileDataEnabled == false and .noCurrentNetworks == true and .networkInspection.verified == true' "artifacts/stage13-raw/$profile/preflight/emulator-preflight.json" >/dev/null
+            cp -a "artifacts/stage13-raw/$profile/$profile" "artifacts/c7-captures/$profile"
+          done
+          python3 scripts/test_verify_frame_journal_c7.py
+          python3 scripts/verify-frame-journal-c7.py --root artifacts/c7-captures --output artifacts/visual-report --expected-sdk "$EXPECTED_ANDROID_SDK" --expected-source "$EXPECTED_MAIN_SHA" --expected-apk-sha256 "$EXPECTED_APK_SHA256"
+      - name: Preserve independent visual report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-visual-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/visual-report/
+          if-no-files-found: error
+          retention-days: 90
+
+  video:
+    name: os-video-${{ matrix.api }}
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
+    env:
+      EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+      EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - name: Verify exact source and APK
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Ensure inspection tools and KVM access
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify native video helpers
+        run: |
+          python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
+      - name: Run complete native MP4 export, failures and cancellation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          script: >-
+            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
+            && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/native
+      - name: Preserve original MP4, PNG, XML, result and failure evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-video-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/video/
+          if-no-files-found: error
+          retention-days: 90
+
+  video_verify:
+    name: os-video-verify-${{ matrix.api }}
+    needs: [prepare, video]
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
+    env:
+      EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+      EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: os-qa-video-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/video-original
+      - name: Independently audit original MP4, source, actual SDK and screenshots
+        run: |
+          set -euo pipefail
+          test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+          jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .mobileDataEnabled == false and .noCurrentNetworks == true and .networkInspection.verified == true' artifacts/video-original/preflight/emulator-preflight.json >/dev/null
+          jq -e --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.sourceHead == $source and .apkSha256 == $sha and .status == "pass"' artifacts/video-original/native/ui-r05-native-qa.json >/dev/null
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          python3 scripts/verify_ui_r05_video_qa.py --root artifacts/video-original/native --apk artifacts/apk/app-qaRelease.apk --output artifacts/video-report
+      - name: Preserve independent MP4 audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-video-audit-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/video-report/
+          if-no-files-found: error
+          retention-days: 90
+
+  aggregate:
+    name: aggregate
+    needs: [prepare, capture, stage13, visual, video, video_verify]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        if: needs.prepare.result == 'success'
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.result == 'success'
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+          run-id: ${{ needs.prepare.outputs.native_run_id }}
+          github-token: ${{ github.token }}
+      - name: Fail closed on any missing job, artifact, changed main or changed APK
+        if: always()
+        uses: actions/github-script@v7
+        env:
+          EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
+          EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
+          NATIVE_RUN_ID: ${{ needs.prepare.outputs.native_run_id }}
+          NATIVE_RUN_ATTEMPT: ${{ needs.prepare.outputs.native_run_attempt }}
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        with:
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const {execFileSync} = require('child_process');
+            const apis = ['26','27','28','29','30','31','32','33','34','36','37.0'];
+            const profiles = ['phone-360dp','phone-412dp','tablet-600dp','tablet-750dp'];
+            const source = process.env.EXPECTED_MAIN_SHA;
+            const apkSha = process.env.EXPECTED_APK_SHA256;
+            const report = {
+              result:'FAIL', sourceSha:source, apkSha256:apkSha, nativeRunId:process.env.NATIVE_RUN_ID,
+              osQaRunId:context.runId, osQaAttempt:Number(process.env.GITHUB_RUN_ATTEMPT),
+              existingApi35:'The selected exact-main native QA run is the API 35 evidence.',
+              apis, profiles, problems:[],
+              limitations:[
+                'Emulators use synthetic guest fixtures; physical ARM64 devices and real camera optics were not tested.',
+                'Real Play billing, login, cloud backup, Health Connect and TalkBack narration were not tested.',
+                'Gallery completion message alone does not independently prove a MediaStore entry, especially on API 26–28.'
+              ]
+            };
+            try {
+              const needs = JSON.parse(process.env.JOB_RESULTS || '{}');
+              for (const key of ['prepare','capture','stage13','visual','video','video_verify']) {
+                if (!needs[key] || needs[key].result !== 'success') report.problems.push('Job group not successful: ' + key);
+              }
+              if (!/^[a-f0-9]{40}$/.test(source || '') || context.sha !== source || context.ref !== 'refs/heads/main') report.problems.push('Exact main source is missing or changed');
+              const main = (await github.rest.git.getRef({...context.repo, ref:'heads/main'})).data.object.sha;
+              if (main !== source) report.problems.push('main changed during OS QA');
+              const native = (await github.rest.actions.getWorkflowRun({...context.repo, run_id:Number(process.env.NATIVE_RUN_ID)})).data;
+              if (native.head_sha !== source || native.head_branch !== 'main' || native.status !== 'completed' || native.conclusion !== 'success' || String(native.run_attempt) !== process.env.NATIVE_RUN_ATTEMPT) report.problems.push('Prior native QA run changed or is no longer successful');
+              const checkout = execFileSync('git', ['rev-parse','HEAD'], {encoding:'utf8'}).trim();
+              if (checkout !== source) report.problems.push('Aggregator checkout does not match exact main');
+              const actualApk = crypto.createHash('sha256').update(fs.readFileSync('artifacts/apk/app-qaRelease.apk')).digest('hex');
+              if (actualApk !== apkSha) report.problems.push('Aggregator APK hash differs from the native build');
+              const response = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id:context.runId, per_page:100, filter:'latest'})).data;
+              if (response.total_count !== 90 || response.jobs.length !== 90) report.problems.push('Expected exactly 90 jobs in the current workflow attempt');
+              const ownJob = response.jobs.filter(job => job.name === 'aggregate');
+              if (ownJob.length !== 1 || ownJob[0].status !== 'in_progress') report.problems.push('Current aggregate job was not uniquely identified');
+              const expectedJobs = ['prepare'];
+              for (const api of apis) {
+                expectedJobs.push('os-capture-' + api, 'os-visual-' + api, 'os-video-' + api, 'os-video-verify-' + api);
+                for (const profile of profiles) expectedJobs.push('os-stage13-' + api + '-' + profile);
+              }
+              for (const name of expectedJobs) {
+                const found = response.jobs.filter(job => job.name === name);
+                if (found.length !== 1 || found[0].status !== 'completed' || found[0].conclusion !== 'success') report.problems.push('Required OS QA job missing, skipped or failed: ' + name);
+              }
+              const artifactData = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {...context.repo, run_id:context.runId, per_page:100});
+              const suffix = '-' + context.runId + '-' + process.env.GITHUB_RUN_ATTEMPT;
+              const expectedArtifacts = ['os-qa-provenance' + suffix];
+              for (const api of apis) {
+                expectedArtifacts.push('os-qa-capture-' + api + suffix, 'os-qa-visual-' + api + suffix,
+                  'os-qa-video-' + api + suffix, 'os-qa-video-audit-' + api + suffix);
+                for (const profile of profiles) expectedArtifacts.push('os-qa-stage13-' + api + '-' + profile + suffix);
+              }
+              for (const name of expectedArtifacts) {
+                const found = artifactData.filter(item => item.name === name);
+                if (found.length !== 1 || found[0].expired !== false || !Number.isSafeInteger(found[0].size_in_bytes) || found[0].size_in_bytes <= 0) report.problems.push('Required uploaded artifact missing, expired, empty or duplicated: ' + name);
+              }
+              report.requiredJobs = expectedJobs.length;
+              report.requiredUploadedArtifacts = expectedArtifacts.length;
+              if (report.problems.length === 0) report.result = 'PASS';
+            } catch (error) {
+              report.problems.push('Unable to independently confirm OS QA: ' + String(error.message || error));
+            }
+            fs.mkdirSync('artifacts/os-qa-report', {recursive:true});
+            fs.writeFileSync('artifacts/os-qa-report/os-qa-summary.json', JSON.stringify(report, null, 2));
+            if (report.result !== 'PASS') core.setFailed(report.problems.join('\n'));
+      - name: Preserve OS matrix aggregate result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/os-qa-report/
+          if-no-files-found: error
+          retention-days: 90

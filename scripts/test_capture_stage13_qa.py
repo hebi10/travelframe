@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only checks for the Stage 13 screenshot matrix and gallery."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -15,6 +16,63 @@ SPEC.loader.exec_module(stage13)
 
 
 class Stage13CaptureTest(unittest.TestCase):
+    def test_android_device_evidence_uses_actual_sdk_and_rejects_mismatch(self):
+        device = Mock()
+        device.shell.side_effect = ["26\n", "8.0.0\n", "google/sdk/device:8.0\n"]
+        evidence = stage13.android_device_evidence(device, "26")
+        self.assertEqual(evidence, {"sdk": 26, "release": "8.0.0", "buildFingerprint": "google/sdk/device:8.0"})
+        self.assertEqual(device.shell.call_args_list[0], call("getprop", "ro.build.version.sdk"))
+        device.shell.side_effect = ["35\n"]
+        with self.assertRaisesRegex(RuntimeError, "SDK mismatch"):
+            stage13.android_device_evidence(device, "26")
+        device.shell.side_effect = ["unknown\n"]
+        with self.assertRaisesRegex(RuntimeError, "Invalid or unsupported"):
+            stage13.android_device_evidence(device)
+
+    def test_preflight_requires_same_apk_sdk_and_no_active_default_network(self):
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            device = Mock()
+            replies = {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "26",
+                       ("getprop", "ro.build.version.release"): "8.0.0", ("getprop", "ro.build.fingerprint"): "fixture",
+                       ("settings", "get", "global", "wifi_on"): "0",
+                       ("settings", "get", "global", "mobile_data"): "0",
+                       ("dumpsys", "wifi"): "Wi-Fi is disabled\n",
+                       ("dumpsys", "connectivity"): "Active default network: none\nCurrent Networks:\nNetwork Requests:\n"}
+            device.shell.side_effect = lambda *args, **kwargs: replies.get(args, "")
+            with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}):
+                result = stage13.emulator_preflight(device, root / "pass", apk, "26", source, apk_sha)
+                self.assertEqual(result["status"], "PASS")
+                self.assertTrue(result["verifiedBeforeAppLaunch"])
+                self.assertEqual(result["activeDefaultNetwork"], "none")
+                self.assertTrue(result["wifiServiceDisabled"])
+                self.assertTrue(result["noCurrentNetworks"])
+                self.assertIn(call("svc", "wifi", "disable"), device.shell.call_args_list)
+                self.assertIn(call("svc", "data", "disable"), device.shell.call_args_list)
+                self.assertTrue((root / "pass" / "wifi-before-app.txt").is_file())
+                self.assertTrue((root / "pass" / "connectivity-before-app.txt").is_file())
+                failures = [
+                    (("dumpsys", "connectivity"), "Active default network: 100\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ ETHERNET }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nunknown network format\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is enabled\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is enabled\nWi-Fi is disabled\n"),
+                    (("dumpsys", "wifi"), "unknown Wi-Fi service state\n"),
+                ]
+                for index, (command, value) in enumerate(failures):
+                    previous = replies[command]
+                    replies[command] = value
+                    folder = root / f"fail-{index}"
+                    with self.subTest(value=value), patch.object(stage13.time, "sleep"), self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
+                        stage13.emulator_preflight(device, folder, apk, "26", source, apk_sha)
+                    self.assertEqual(json.loads((folder / "emulator-preflight.json").read_text())["status"], "FAIL")
+                    replies[command] = previous
+
     def test_all_four_android_screen_widths_have_expected_profiles(self):
         self.assertEqual(set(stage13.ALL_PROFILES), {
             "phone-360dp", "phone-412dp", "tablet-600dp", "tablet-750dp"

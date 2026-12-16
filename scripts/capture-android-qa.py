@@ -29,6 +29,9 @@ import xml.etree.ElementTree as ET
 PACKAGE = 'com.haebi.photoguide'
 PROJECT = 'qa-demo-project'
 PHOTO = 'qa-demo-photo-1'
+PROJECT_B = 'qa-demo-project-b'
+PROJECT_A_NAME = 'QA 데모 · 몸의 변화'
+PROJECT_B_NAME = 'QA 촬영 대상 B'
 GUEST_VIDEO_SIZE = (720, 960)
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = [('mobile', '720x1600', 320), ('tablet', '1200x1920', 240)]
@@ -128,8 +131,11 @@ def inspect_native_frames(path, directory):
     return evidence
 
 
-def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark', intro_seen=True):
+def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark', intro_seen=True,
+                   multi_project=False):
     """Mirror the versioned schemas in lib/*-library.ts; all values are synthetic."""
+    if multi_project and not populated:
+        raise ValueError('Multi-project capture requires the populated synthetic fixture')
     photos = []
     measurements = []
     dates = ['2026-10-01T09:00:00.000Z', '2026-10-15T09:00:00.000Z', '2026-11-01T09:00:00.000Z']
@@ -146,7 +152,7 @@ def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark
                                  weightKg=72-index*0.5, bodyFatPercent=21-index*0.3,
                                  skeletalMuscleKg=30, waistCm=84-index,
                                  note='QA synthetic sample', source='manual'))
-    project = dict(id=PROJECT, name='QA 데모 · 몸의 변화', createdAt=dates[0], updatedAt=dates[-1],
+    project = dict(id=PROJECT, name=PROJECT_A_NAME, createdAt=dates[0], updatedAt=dates[-1],
                    targetPhotoCount=100, referenceMode='first', coverPhotoId=photos[-1]['id'], archived=False)
     values = {
         'body-frame.projects.v1': [project] if populated else [],
@@ -161,6 +167,17 @@ def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark
         'travel-frame.settings.v1': dict(storageMode='local_only', cloudBackupEnabled=False,
             themeMode=theme_mode, cameraFacing='back', referencePhotoVisible=True, fontSize=font_size),
     }
+    if multi_project:
+        # Two existing guest projects model a preserved library after a plan change.
+        # They are seeded for selection QA; this does not test project creation limits.
+        values['body-frame.projects.v1'].append(dict(
+            id=PROJECT_B, name=PROJECT_B_NAME, createdAt=dates[0], updatedAt=dates[1],
+            targetPhotoCount=100, referenceMode='first', archived=False))
+        values['body-frame.measurement-settings.v1'][PROJECT_B] = dict(
+            enabled=False, fields=dict(weight=True, bodyFat=True, skeletalMuscle=True, waist=True),
+            primaryMetric='weight', promptAfterCapture=False)
+        # The normal default also writes to the Android gallery; keep this fixture app-only.
+        values['travel-frame.settings.v1']['cameraSaveScope'] = 'app'
     encoded = {key: json.dumps(value, ensure_ascii=False) for key, value in values.items()}
     encoded['body-frame.stage-2-migration.v1'] = 'completed'
     if populated:
@@ -336,6 +353,32 @@ class AdbTransportError(RuntimeError):
 
 def adb_disconnected(output):
     return bool(re.search(r"\bdevice offline\b|\bdevice (?:'[^']+' )?not found\b|no devices/emulators found", output, re.I))
+
+
+def verify_project_capture_emulator(device, require_clean_install=False):
+    """Allow the multi-project fixture only in the reviewed hosted recapture job."""
+    expected = {
+        'GITHUB_ACTIONS': 'true',
+        'RUNNER_ENVIRONMENT': 'github-hosted',
+        'GITHUB_REPOSITORY': 'hebi10/travelframe',
+        'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_WORKFLOW': 'Body Frame recapture verified existing APK',
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('Project capture requires the hosted disposable recapture workflow')
+    if os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') == '1':
+        raise RuntimeError('Project capture requires generated monochrome fixtures')
+    if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        raise RuntimeError('Project capture requires an Android emulator')
+    if require_clean_install:
+        packages = device.shell('pm', 'list', 'packages', '-u', PACKAGE, timeout=10).splitlines()
+        if any(not line.strip().startswith('package:') for line in packages if line.strip()):
+            raise RuntimeError('Cannot establish whether the emulator package is clean')
+        if f'package:{PACKAGE}' in {line.strip() for line in packages}:
+            raise RuntimeError('Project capture refuses an existing app installation or data')
+        device.project_capture_clean_install = True
+    elif not getattr(device, 'project_capture_clean_install', False):
+        raise RuntimeError('Project capture requires the previously verified clean installation')
 
 
 class Device:
@@ -641,7 +684,12 @@ class Device:
                 if attempt:raise
         raise RuntimeError('Control did not open its expected modal')
 
-    def seed(self, populated, font_size='medium', theme_mode='dark', intro_seen=True):
+    def seed(self, populated, font_size='medium', theme_mode='dark', intro_seen=True,
+             multi_project=False):
+        if multi_project:
+            if not populated:
+                raise ValueError('Multi-project capture requires the populated synthetic fixture')
+            verify_project_capture_emulator(self)
         self.shell('am', 'force-stop', PACKAGE)
         app_dir = self.shell('run-as', PACKAGE, 'pwd').strip()
         if not re.fullmatch(r'/data/(?:user/\d+|data)/com\.haebi\.photoguide', app_dir):
@@ -654,7 +702,8 @@ class Device:
                     self.shell('run-as', PACKAGE, 'sh', '-c', f'cat > {relative}', data=fixture_jpeg(index,folder=='photo-previews'))
         with tempfile.TemporaryDirectory() as temporary:
             db = Path(temporary) / 'RKStorage'
-            write_storage(db, fixture_values(app_dir, populated, font_size, theme_mode, intro_seen=intro_seen))
+            write_storage(db, fixture_values(app_dir, populated, font_size, theme_mode,
+                                             intro_seen=intro_seen, multi_project=multi_project))
             self.shell('run-as', PACKAGE, 'rm', '-f', 'databases/RKStorage-wal', 'databases/RKStorage-shm', 'databases/RKStorage-journal')
             self.shell('run-as', PACKAGE, 'sh', '-c', 'cat > databases/RKStorage', data=db.read_bytes())
         return app_dir
@@ -742,6 +791,477 @@ def capture(device, directory, name, route, expected, action=None, open_route=Tr
     detail=': '+record['error'] if record['status']=='failed' else ''
     print(f"{directory.name}/{name}: {record['status']}{detail}", flush=True)
     return record
+
+
+def validate_project_capture_trust(trust, apk_sha256):
+    """Require the existing recapture verifier's exact APK and matching app tree."""
+    fingerprint = trust.get('selectedClientTreeFingerprint')
+    selected = trust.get('selectedRun')
+    if (trust.get('clientMatch') is not True or
+            str(trust.get('apkSha256', '')).lower() != apk_sha256.lower() or
+            str(trust.get('expectedApkSha256', '')).lower() != apk_sha256.lower() or
+            not isinstance(fingerprint, str) or not re.fullmatch(r'[a-f0-9]{64}', fingerprint) or
+            fingerprint != trust.get('currentClientTreeFingerprint') or
+            not isinstance(selected, dict) or selected.get('repository') != 'hebi10/travelframe'):
+        raise RuntimeError('Project capture requires the verified exact APK and matching client tree')
+
+
+def inspect_project_capture_network(device):
+    """Read back settings, Wi-Fi service state and Android's current networks."""
+    wifi = device.shell('settings', 'get', 'global', 'wifi_on', timeout=10).strip()
+    mobile = device.shell('settings', 'get', 'global', 'mobile_data', timeout=10).strip()
+    wifi_dump = device.shell('dumpsys', 'wifi', timeout=20)
+    connectivity = device.shell('dumpsys', 'connectivity', timeout=20)
+    active = re.search(r'(?im)^[ \t]*Active default network:[ \t]*(\S.*?)[ \t]*$', connectivity)
+    section = re.search(
+        r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)(?=^[^ \t\r\n].*:[ \t]*(?:\r?\n|$)|\Z)',
+        connectivity)
+    current_lines = [line.strip().lower() for line in section.group(1).splitlines() if line.strip()] if section else None
+    evidence = dict(
+        wifiSettingOff=wifi == '0',
+        wifiServiceDisabled=bool(re.search(r'(?i)\bwi[- ]?fi\s+(?:is\s+)?disabled\b', wifi_dump)),
+        mobileDataSettingOff=mobile == '0',
+        noActiveDefaultNetwork=bool(active and active.group(1).strip().lower() in ('none', 'null', '-1', '0')),
+        currentNetworksParsed=section is not None,
+        noCurrentNetworks=current_lines in ([], ['none'], ['none.']))
+    evidence['verified'] = all(evidence.values())
+    return evidence
+
+
+def wait_for_project_capture_network_off(device, seconds=30):
+    deadline = time.monotonic() + seconds
+    evidence = dict(verified=False)
+    while time.monotonic() < deadline:
+        evidence = inspect_project_capture_network(device)
+        if evidence['verified']:
+            return evidence
+        time.sleep(1)
+    return evidence
+
+
+def capture_photo_map(storage):
+    photos = json.loads(storage['travel-frame.photos.v1'])
+    if not isinstance(photos, list):
+        raise RuntimeError('Synthetic photo storage is not a list')
+    result = {}
+    for photo in photos:
+        if not isinstance(photo, dict) or not isinstance(photo.get('id'), str) or photo['id'] in result:
+            raise RuntimeError('Synthetic photo storage contains missing or duplicate photo IDs')
+        result[photo['id']] = photo
+    return result
+
+
+def capture_project_map(storage):
+    projects = json.loads(storage['body-frame.projects.v1'])
+    if not isinstance(projects, list):
+        raise RuntimeError('Synthetic project storage is not a list')
+    result = {}
+    for project in projects:
+        if not isinstance(project, dict) or not isinstance(project.get('id'), str) or project['id'] in result:
+            raise RuntimeError('Synthetic project storage contains missing or duplicate project IDs')
+        result[project['id']] = project
+    return result
+
+
+def verify_capture_project_delta(before, after, target_project, photo_id):
+    if set(before) != set(after) or target_project not in before:
+        raise RuntimeError('Synthetic project set changed during capture')
+    for project_id, previous in before.items():
+        current = after[project_id]
+        if project_id != target_project:
+            if current != previous:
+                raise RuntimeError('Unselected project changed during capture')
+            continue
+        if current.get('coverPhotoId') != photo_id:
+            raise RuntimeError('Selected project cover does not match its saved photo')
+        previous_rest = {key: value for key, value in previous.items() if key not in ('coverPhotoId', 'updatedAt')}
+        current_rest = {key: value for key, value in current.items() if key not in ('coverPhotoId', 'updatedAt')}
+        if current_rest != previous_rest or not isinstance(current.get('updatedAt'), str):
+            raise RuntimeError('Selected project metadata changed unexpectedly')
+
+
+def project_photo_path(photo, app_dir, project_id, preview=False):
+    photo_id = photo.get('id', '')
+    if (project_id not in (PROJECT, PROJECT_B) or not isinstance(photo_id, str) or
+            not re.fullmatch(r'[A-Za-z0-9_-]+', photo_id)):
+        raise RuntimeError('Unexpected project or photo ID in synthetic capture')
+    folder = 'photo-previews' if preview else 'photos'
+    uri_key = 'previewUri' if preview else 'uri'
+    relative = f'files/{folder}/{project_id}/photo-{photo_id}.jpg'
+    if photo.get('projectId') != project_id or photo.get(uri_key) != f'file://{app_dir}/{relative}':
+        raise RuntimeError('Captured photo is not in its selected project private directory')
+    return relative
+
+
+def inspect_project_jpeg(data):
+    """Decode the complete synthetic JPEG independently and verify its dimensions."""
+    if len(data) < 128 or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+        raise RuntimeError('Saved project photo is not a complete JPEG')
+    probe = subprocess.run(
+        ['ffprobe', '-v', 'error', '-f', 'image2pipe', '-select_streams', 'v:0',
+         '-show_entries', 'stream=codec_name,width,height', '-of', 'json', 'pipe:0'],
+        input=data, capture_output=True, timeout=30)
+    if probe.returncode:
+        raise RuntimeError('Saved project JPEG failed ffprobe')
+    try:
+        streams = json.loads(probe.stdout)['streams']
+        if len(streams) != 1 or streams[0].get('codec_name') != 'mjpeg':
+            raise ValueError('not a single JPEG stream')
+        width, height = int(streams[0]['width']), int(streams[0]['height'])
+        if width <= 0 or height <= 0 or width * height > 50_000_000:
+            raise ValueError('invalid image dimensions')
+    except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as error:
+        raise RuntimeError('Saved project JPEG has invalid dimensions or stream') from error
+    decoded = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-xerror', '-err_detect', 'explode', '-f', 'image2pipe',
+         '-i', 'pipe:0', '-map', '0:v:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'],
+        input=data, capture_output=True, timeout=30)
+    if decoded.returncode or len(decoded.stdout) != width * height:
+        raise RuntimeError('Saved project JPEG failed complete ffmpeg decode')
+    return dict(codec='mjpeg', width=width, height=height, decodedFrames=1, fullyDecoded=True)
+
+
+def project_photo_digest(device, photo, app_dir, project_id, artifact_path=None, preview=False):
+    relative = project_photo_path(photo, app_dir, project_id, preview=preview)
+    data = device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True, timeout=30)
+    if artifact_path is not None:
+        artifact_path.write_bytes(data)
+    evidence = dict(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data),
+                    decode=inspect_project_jpeg(data))
+    if artifact_path is not None:
+        evidence['artifact'] = artifact_path.name
+    return evidence
+
+
+def verify_capture_delta(before, after, target_project, sequence, app_dir):
+    if set(before) - set(after):
+        raise RuntimeError('A previous synthetic photo disappeared during capture')
+    for photo_id, photo in before.items():
+        if photo != after[photo_id]:
+            raise RuntimeError('A previous synthetic photo was changed during capture')
+    added = set(after) - set(before)
+    if len(added) != 1:
+        raise RuntimeError(f'Expected exactly one new photo, found {len(added)}')
+    photo = after[next(iter(added))]
+    if photo.get('projectId') != target_project or photo.get('sequence') != sequence:
+        raise RuntimeError('New photo belongs to the wrong project or has the wrong sequence')
+    if photo.get('localFileStatus') != 'available':
+        raise RuntimeError('New photo has not completed private-file storage')
+    project_photo_path(photo, app_dir, target_project)
+    return photo
+
+
+def wait_for_enabled_shutter(device, seconds=60):
+    deadline = time.monotonic() + seconds
+    last_error = 'No camera hierarchy observed'
+    while time.monotonic() < deadline:
+        xml = device.dump()
+        try:
+            return target_bounds(xml, '사진 촬영', viewport=device.viewport())
+        except AdbTransportError:
+            raise
+        except RuntimeError as error:
+            last_error = str(error)
+        time.sleep(1)
+    raise RuntimeError(f'Camera shutter did not become enabled: {last_error}')
+
+
+def wait_for_capture_delta(device, before, before_projects, target_project, sequence, app_dir, seconds=90):
+    deadline = time.monotonic() + seconds
+    last_error = 'Photo storage was not observed'
+    while time.monotonic() < deadline:
+        storage = device.storage()
+        after = capture_photo_map(storage)
+        try:
+            photo = verify_capture_delta(before, after, target_project, sequence, app_dir)
+            verify_capture_project_delta(before_projects, capture_project_map(storage), target_project, photo['id'])
+            return after, photo, storage
+        except RuntimeError as error:
+            last_error = str(error)
+        time.sleep(1)
+    raise RuntimeError(f'Project capture was not persisted correctly: {last_error}')
+
+
+def verify_second_capture_snapshot(device, first_photos, first_projects, first_files, directory, project_id, app_dir):
+    """Re-read records and files independently; this does not establish queue completion."""
+    time.sleep(1)
+    second_storage = device.storage()
+    second_photos = capture_photo_map(second_storage)
+    second_projects = capture_project_map(second_storage)
+    if second_photos != first_photos:
+        raise RuntimeError('Photo records changed between storage verification snapshots')
+    if second_projects != first_projects:
+        raise RuntimeError('Project records changed between storage verification snapshots')
+    if second_storage.get('body-frame.last-active-project-id.v1') != project_id:
+        raise RuntimeError('Selected project changed between storage verification snapshots')
+    if set(second_photos) != set(first_files):
+        raise RuntimeError('Photo file evidence is incomplete for the second snapshot')
+    result = dict(observedAt=datetime.now(timezone.utc).isoformat(), photos=second_photos,
+                  projects=second_projects, files={})
+    for photo_id, photo in second_photos.items():
+        owner = photo.get('projectId')
+        photo_evidence = project_photo_digest(device, photo, app_dir, owner,
+            directory / f'{photo_id}-second-{project_id}.jpg')
+        preview_evidence = project_photo_digest(device, photo, app_dir, owner,
+            directory / f'{photo_id}-preview-second-{project_id}.jpg', preview=True)
+        if (photo_evidence['sha256'] != first_files[photo_id]['photo']['sha256'] or
+                preview_evidence['sha256'] != first_files[photo_id]['preview']['sha256']):
+            raise RuntimeError('Photo or preview changed between storage verification snapshots')
+        result['files'][photo_id] = dict(photo=photo_evidence, preview=preview_evidence)
+    return result
+
+
+def validate_project_capture_evidence(evidence, directory, app_dir):
+    """Fail closed before advertising the scoped two-project storage verification."""
+    decoded_by_hash = {}
+    def require(condition, detail):
+        if not condition:
+            raise RuntimeError('Incomplete project capture evidence: ' + detail)
+
+    def media(item):
+        require(isinstance(item, dict), 'missing media evidence')
+        digest, name, size, decode = item.get('sha256'), item.get('artifact'), item.get('bytes'), item.get('decode')
+        require(isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest), 'missing media hash')
+        require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]+', name) and name not in ('.', '..'), 'invalid media artifact')
+        require(type(size) is int and size >= 128, 'invalid media size')
+        require(isinstance(decode, dict) and decode.get('codec') == 'mjpeg' and
+                decode.get('fullyDecoded') is True and type(decode.get('decodedFrames')) is int and
+                decode['decodedFrames'] == 1 and type(decode.get('width')) is int and decode['width'] > 0 and
+                type(decode.get('height')) is int and decode['height'] > 0, 'missing JPEG decoding evidence')
+        try:
+            data = (directory / name).read_bytes()
+        except OSError as error:
+            raise RuntimeError('Incomplete project capture evidence: media artifact unavailable') from error
+        require(len(data) == size and hashlib.sha256(data).hexdigest() == digest and
+                data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'), 'media artifact does not match its hash')
+        if digest not in decoded_by_hash:
+            decoded_by_hash[digest] = inspect_project_jpeg(data)
+        require(decoded_by_hash[digest] == decode, 'JPEG decoding evidence does not match the artifact')
+        return digest
+
+    def timestamp(value):
+        require(isinstance(value, str), 'missing snapshot timestamp')
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except ValueError as error:
+            raise RuntimeError('Incomplete project capture evidence: invalid snapshot timestamp') from error
+        require(parsed.tzinfo is not None, 'snapshot timestamp has no timezone')
+        return parsed
+
+    require(isinstance(evidence, dict), 'missing result')
+    require(evidence.get('status') == 'partial' and evidence.get('syntheticData') is True and
+            evidence.get('appOnly') is True and evidence.get('appStorageVerified') is True and
+            evidence.get('originalPhotosUnchanged') is True and evidence.get('queueCompletionVerified') is False and
+            evidence.get('deviceAlbumVerified') is False and evidence.get('physicalDeviceVerified') is False,
+            'invalid scope or verification state')
+    originals = evidence.get('originalPhotosBefore')
+    original_ids = {f'qa-demo-photo-{index}' for index in (1, 2, 3)}
+    require(isinstance(originals, dict) and set(originals) == original_ids, 'missing original photos')
+    original_hashes = {}
+    original_records = {}
+    for index in (1, 2, 3):
+        photo_id = f'qa-demo-photo-{index}'
+        item = originals[photo_id]
+        require(isinstance(item, dict) and isinstance(item.get('record'), dict), 'missing original record')
+        record = item['record']
+        require(record.get('id') == photo_id and record.get('projectId') == PROJECT and
+                type(record.get('sequence')) is int and record['sequence'] == index and
+                record.get('localFileStatus') == 'available', 'invalid original record')
+        project_photo_path(record, app_dir, PROJECT)
+        project_photo_path(record, app_dir, PROJECT, preview=True)
+        original_records[photo_id] = record
+        original_hashes[photo_id] = (media(item.get('photo')), media(item.get('preview')))
+
+    previous_projects = evidence.get('projectsBefore')
+    require(isinstance(previous_projects, dict) and set(previous_projects) == {PROJECT, PROJECT_B} and
+            all(isinstance(value, dict) for value in previous_projects.values()) and
+            previous_projects[PROJECT].get('id') == PROJECT and previous_projects[PROJECT].get('name') == PROJECT_A_NAME and
+            previous_projects[PROJECT_B].get('id') == PROJECT_B and previous_projects[PROJECT_B].get('name') == PROJECT_B_NAME,
+            'invalid initial project records')
+    steps = evidence.get('steps')
+    require(isinstance(steps, list) and len(steps) == 2, 'expected two project steps')
+    previous_new = None
+    for step, (target, name, sequence) in zip(steps, ((PROJECT_B, PROJECT_B_NAME, 1), (PROJECT, PROJECT_A_NAME, 4))):
+        require(isinstance(step, dict) and step.get('projectId') == target and type(step.get('sequence')) is int and
+                step['sequence'] == sequence and step.get('savedAndVerified') is True and
+                step.get('queueCompletionVerified') is False, 'wrong or incomplete project step')
+        for key, label in (('cardAction', f'{name} 프로젝트 촬영'), ('shutterAction', '사진 촬영')):
+            action = step.get(key)
+            require(isinstance(action, dict) and action.get('label') == label and
+                    action.get('method') == 'AccessibilityNodeInfo.ACTION_CLICK' and
+                    type(action.get('nativeActionCount')) is int and action['nativeActionCount'] == 1,
+                    'missing native click evidence')
+        photos, projects, saved = step.get('photosAfter'), step.get('projectsAfter'), step.get('savedPhoto')
+        require(isinstance(photos, dict) and isinstance(projects, dict) and set(projects) == {PROJECT, PROJECT_B} and
+                all(isinstance(value, dict) for value in projects.values()) and isinstance(saved, dict), 'missing first snapshot')
+        photo_id = saved.get('id')
+        require(isinstance(photo_id, str) and photo_id not in original_ids and
+                (previous_new is None or photo_id != previous_new['record']['id']) and
+                saved.get('projectId') == target and type(saved.get('sequence')) is int and
+                saved['sequence'] == sequence and saved.get('localFileStatus') == 'available', 'invalid saved photo')
+        project_photo_path(saved, app_dir, target)
+        project_photo_path(saved, app_dir, target, preview=True)
+        expected_ids = original_ids | {photo_id} | ({previous_new['record']['id']} if previous_new else set())
+        require(set(photos) == expected_ids and photos.get(photo_id) == saved, 'wrong first snapshot photo records')
+        verify_capture_project_delta(previous_projects, projects, target, photo_id)
+        new_hashes = (media(step.get('savedPhotoDigest')), media(step.get('savedPreviewDigest')))
+        second = step.get('secondSnapshot')
+        require(isinstance(second, dict) and second.get('photos') == photos and second.get('projects') == projects,
+                'missing or inconsistent second snapshot records')
+        require(timestamp(second.get('observedAt')) >= timestamp(step.get('firstSnapshotAt')), 'snapshot order is invalid')
+        files = second.get('files')
+        require(isinstance(files, dict) and set(files) == expected_ids, 'missing second snapshot files')
+        require(isinstance(files[photo_id], dict) and
+                (media(files[photo_id].get('photo')), media(files[photo_id].get('preview'))) == new_hashes,
+                'saved photo differs between snapshots')
+        after_originals = step.get('originalPhotosAfter')
+        require(isinstance(after_originals, dict) and set(after_originals) == original_ids, 'missing original after records')
+        for original_id in original_ids:
+            item, second_file = after_originals[original_id], files[original_id]
+            require(isinstance(item, dict) and item.get('record') == original_records[original_id] and
+                    photos.get(original_id) == original_records[original_id] and isinstance(second_file, dict),
+                    'original record changed')
+            require((media(item.get('photo')), media(item.get('preview'))) == original_hashes[original_id] and
+                    (media(second_file.get('photo')), media(second_file.get('preview'))) == original_hashes[original_id],
+                    'original photo or preview changed')
+        if previous_new:
+            b_after = step.get('projectBAfter')
+            b_id = previous_new['record']['id']
+            require(isinstance(b_after, dict) and b_after.get('record') == previous_new['record'] and
+                    photos.get(b_id) == previous_new['record'] and isinstance(files[b_id], dict), 'project B record changed')
+            require((media(b_after.get('photo')), media(b_after.get('preview'))) == previous_new['hashes'] and
+                    (media(files[b_id].get('photo')), media(files[b_id].get('preview'))) == previous_new['hashes'],
+                    'project B photo or preview changed')
+        previous_new = dict(record=saved, hashes=new_hashes) if target == PROJECT_B else previous_new
+        previous_projects = projects
+
+
+def project_card_capture(device, app_dir, directory):
+    """Use actual card and shutter controls; prove two saved files and original integrity."""
+    progress = dict(status='running', syntheticData=True, appOnly=True, steps=[],
+                    appStorageVerified=False, queueCompletionVerified=False,
+                    deviceAlbumVerified=False, physicalDeviceVerified=False,
+                    limitations=['Integrity is verified only at the two recorded observation times; later changes are unverified',
+                                 'Save queue completion is unverified', 'Device album and physical camera are unverified'])
+    evidence_path = directory / 'project-card-capture-evidence.json'
+
+    def save_progress():
+        evidence_path.write_text(json.dumps(progress, indent=2, ensure_ascii=False), encoding='utf-8')
+
+    try:
+        initial = device.storage()
+        before_projects = capture_project_map(initial)
+        if (set(before_projects) != {PROJECT, PROJECT_B} or
+                before_projects[PROJECT].get('name') != PROJECT_A_NAME or
+                before_projects[PROJECT_B].get('name') != PROJECT_B_NAME or
+                any(project.get('saveMode') is not None for project in before_projects.values())):
+            raise RuntimeError('Expected exactly the two synthetic projects')
+        progress['projectsBefore'] = before_projects
+        settings = json.loads(initial['travel-frame.settings.v1'])
+        if (settings.get('cameraSaveScope') != 'app' or settings.get('storageMode') != 'local_only' or
+                settings.get('cloudBackupEnabled') is not False):
+            raise RuntimeError('Synthetic capture must use app-only local storage')
+        before = capture_photo_map(initial)
+        if set(before) != {f'qa-demo-photo-{index}' for index in (1, 2, 3)}:
+            raise RuntimeError('Synthetic project A must start with exactly three original photos')
+        if any(before[f'qa-demo-photo-{index}'].get('sequence') != index for index in (1, 2, 3)):
+            raise RuntimeError('Synthetic project A original photo sequences do not match')
+        original_evidence = {}
+        for photo_id, photo in before.items():
+            original_evidence[photo_id] = dict(
+                record=photo,
+                photo=project_photo_digest(device, photo, app_dir, PROJECT,
+                    directory / f'{photo_id}-before.jpg'),
+                preview=project_photo_digest(device, photo, app_dir, PROJECT,
+                    directory / f'{photo_id}-preview-before.jpg', preview=True))
+        progress['originalPhotosBefore'] = original_evidence
+        save_progress()
+        for target, name, sequence in ((PROJECT_B, PROJECT_B_NAME, 1), (PROJECT, PROJECT_A_NAME, 4)):
+            if target == PROJECT:
+                # Keep the previous save job alive; do not force-stop the app.
+                device.open('studio', restart=False)
+            device.ready(['내 프로젝트'])
+            step = dict(projectId=target, sequence=sequence)
+            progress['steps'].append(step)
+            selection_dir = directory / f'{target}-selection'
+            selection_dir.mkdir(exist_ok=True)
+            step['selectionEvidenceDirectory'] = selection_dir.name
+            device.capture_directory = selection_dir
+            device.search_diagnostics = []
+            try:
+                step['cardAction'] = device.activate(f'{name} 프로젝트 촬영', search='below')
+            finally:
+                step['searchDiagnostics'] = list(device.search_diagnostics)
+                device.capture_directory = directory
+                device.search_diagnostics = []
+                save_progress()
+            device.ready(['프로젝트 선택', '사진 촬영'])
+            if device.storage().get('body-frame.last-active-project-id.v1') != target:
+                raise RuntimeError('The clicked card did not persist the selected project')
+            wait_for_enabled_shutter(device)
+            step['shutterAction'] = device.activate('사진 촬영')
+            save_progress()
+            message = f'{sequence}번째 사진을 저장했습니다.'
+            first_xml = device.dump()
+            step['saveMessageObserved'] = any(message in value for value in ui_strings(first_xml))
+            after, photo, after_storage = wait_for_capture_delta(device, before, before_projects, target, sequence, app_dir)
+            step['firstSnapshotAt'] = datetime.now(timezone.utc).isoformat()
+            after_projects = capture_project_map(after_storage)
+            verify_capture_project_delta(before_projects, after_projects, target, photo['id'])
+            step['projectsAfter'] = after_projects
+            step['photosAfter'] = after
+            if not step['saveMessageObserved']:
+                step['saveMessageObserved'] = any(message in value for value in ui_strings(device.dump()))
+            step['saveCallbackObserved'] = step['saveMessageObserved']
+            step['queueCompletionVerified'] = False
+            step['savedPhoto'] = photo
+            step['savedPhotoDigest'] = project_photo_digest(device, photo, app_dir, target,
+                directory / f'{target}-captured.jpg')
+            step['savedPreviewDigest'] = project_photo_digest(device, photo, app_dir, target,
+                directory / f'{target}-captured-preview.jpg', preview=True)
+            first_files = {photo['id']: dict(photo=step['savedPhotoDigest'], preview=step['savedPreviewDigest'])}
+            step['originalPhotosAfter'] = {}
+            for photo_id, original in original_evidence.items():
+                current = dict(
+                    record=after[photo_id],
+                    photo=project_photo_digest(device, after[photo_id], app_dir, PROJECT,
+                        directory / f'{photo_id}-after-{target}.jpg'),
+                    preview=project_photo_digest(device, after[photo_id], app_dir, PROJECT,
+                        directory / f'{photo_id}-preview-after-{target}.jpg', preview=True))
+                step['originalPhotosAfter'][photo_id] = current
+                first_files[photo_id] = dict(photo=current['photo'], preview=current['preview'])
+                if (current['record'] != original['record'] or
+                        current['photo']['sha256'] != original['photo']['sha256'] or
+                        current['preview']['sha256'] != original['preview']['sha256']):
+                    raise RuntimeError('An original project A photo changed during capture')
+            if target == PROJECT:
+                previous_step = progress['steps'][0]
+                b_photo = after[previous_step['savedPhoto']['id']]
+                b_evidence = dict(
+                    record=b_photo,
+                    photo=project_photo_digest(device, b_photo, app_dir, PROJECT_B,
+                        directory / 'project-b-after-a.jpg'),
+                    preview=project_photo_digest(device, b_photo, app_dir, PROJECT_B,
+                        directory / 'project-b-preview-after-a.jpg', preview=True))
+                step['projectBAfter'] = b_evidence
+                first_files[b_photo['id']] = dict(photo=b_evidence['photo'], preview=b_evidence['preview'])
+                if (b_evidence['record'] != previous_step['savedPhoto'] or
+                        b_evidence['photo']['sha256'] != previous_step['savedPhotoDigest']['sha256'] or
+                        b_evidence['preview']['sha256'] != previous_step['savedPreviewDigest']['sha256']):
+                    raise RuntimeError('Project B saved photo changed during project A capture')
+            step['secondSnapshot'] = verify_second_capture_snapshot(
+                device, after, after_projects, first_files, directory, target, app_dir)
+            step['savedAndVerified'] = True
+            before = after
+            before_projects = after_projects
+            save_progress()
+        progress.update(status='partial', appStorageVerified=True, originalPhotosUnchanged=True)
+        save_progress()
+        return progress
+    except Exception as error:
+        progress.update(status='failed', error=str(error))
+        save_progress()
+        raise
 
 
 
@@ -1260,7 +1780,7 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--serial')
     parser.add_argument('--trust-manifest',type=Path)
-    parser.add_argument('--scenario', choices=('all','keyboard','visual'), default='all')
+    parser.add_argument('--scenario', choices=('all','keyboard','visual','project-capture'), default='all')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     if args.scenario == 'all':
@@ -1272,25 +1792,72 @@ def main():
     records = []
     manifest = dict(package=PACKAGE, scenario=args.scenario, apkSha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(),
                     fixture=('empty synthetic guest library; no user images' if args.scenario == 'keyboard' else
+                             'two synthetic projects and numbered cards; no user images' if args.scenario == 'project-capture' else
                              'host-generated synthetic monochrome numbered cards1/2/3; no user images'),
                     network='emulator Wi-Fi and mobile data disabled; no authentication configured',
                     limits=['No signed-in/cloud/billing operations', 'No actual Health Connect import',
                             'Photo editor requires login: guest capture shows the real login-required alert'], captures=records)
+    if args.scenario == 'project-capture':
+        manifest['projectCaptureVerification'] = dict(
+            outcome='not_started', appStorageVerified=False, queueCompletionVerified=False,
+            deviceAlbumVerified=False, physicalDeviceVerified=False,
+            integrityScope='Two recorded observation times only; later changes are unverified')
+        manifest['limits'].extend(['Save queue completion is not verified',
+                                   'Device album and physical camera are not tested',
+                                   'Integrity after the recorded observations is not verified'])
     if args.trust_manifest:
         manifest['apkTrust']=json.loads(args.trust_manifest.read_text())
     verified_emulator = False
     try:
-        if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification']['outcome'] = 'in_progress'
+            validate_project_capture_trust(manifest.get('apkTrust', {}), manifest['apkSha256'])
+            verify_project_capture_emulator(device, require_clean_install=True)
+        elif device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
             raise RuntimeError('Refusing to seed a physical Android device')
         verified_emulator = True
+        if args.scenario == 'project-capture':
+            device.shell('svc', 'wifi', 'disable')
+            device.shell('svc', 'data', 'disable')
+            manifest['networkEvidence'] = wait_for_project_capture_network_off(device)
+            if not manifest['networkEvidence']['verified']:
+                raise RuntimeError('Project capture network isolation could not be verified')
+            manifest['limits'].append('QA APK uses -g; permission-denial behavior is not verified')
         device.run('install', '-r', '-g', args.apk.resolve())
         manifest['hierarchyBackend']=prepare_native_hierarchy(device,args.output)
-        device.shell('svc', 'wifi', 'disable')
-        device.shell('svc', 'data', 'disable')
+        if args.scenario != 'project-capture':
+            device.shell('svc', 'wifi', 'disable')
+            device.shell('svc', 'data', 'disable')
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
         device.shell('wm', 'dismiss-keyguard')
         manifest['systemLauncherHealth'] = recover_launcher_anr(device, args.output / 'system-diagnostics')
-        if args.scenario == 'visual':
+        if args.scenario == 'project-capture':
+            profile, size, density = PROFILES[0]
+            device.shell('wm', 'size', size)
+            device.shell('wm', 'density', density)
+            wait_for_visual_profile(device, size, density)
+            directory = args.output / profile
+            directory.mkdir(exist_ok=True)
+            app_dir = device.seed(True, multi_project=True)
+            record = capture(
+                device, directory, 'project-card-capture', 'studio', ['사진 촬영'],
+                lambda current: project_card_capture(current, app_dir, directory))
+            storage_verified = False
+            if record.get('status') == 'captured':
+                try:
+                    validate_project_capture_evidence(record.get('actionEvidence'), directory, app_dir)
+                    storage_verified = True
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as error:
+                    record.update(status='failed', error='Project capture evidence rejected: ' + str(error))
+                    (directory / 'project-card-capture.json').write_text(json.dumps(record, indent=2, ensure_ascii=False))
+            manifest['projectCaptureVerification'].update(
+                appStorageVerified=storage_verified, outcome='partial' if storage_verified else 'failed')
+            records.append(record)
+            if storage_verified:
+                print('::warning::Project capture verifies app-private storage at two observations only; save queue, device album and physical camera remain unverified.', flush=True)
+            (directory / 'device.txt').write_text(device.shell('wm', 'size') +
+                device.shell('wm', 'density') + device.shell('getprop', 'ro.build.version.sdk'))
+        elif args.scenario == 'visual':
             capture_design_matrix(device, args.output, records, manifest)
         else:
             for profile, size, density in PROFILES:
@@ -1362,10 +1929,14 @@ def main():
                 records.extend(video_smoke(device, directory,restart=False))
                 (directory / 'device.txt').write_text(device.shell('wm', 'size') + device.shell('wm', 'density') + device.shell('getprop', 'ro.build.version.sdk'))
     except AdbTransportError as error:
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification'].update(outcome='failed', appStorageVerified=False)
         manifest['fatalError'] = str(error)
         manifest['fatalKind'] = 'adb-transport'
         raise
     except Exception as error:
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification'].update(outcome='failed', appStorageVerified=False)
         manifest['fatalError'] = str(error)
         raise
     finally:

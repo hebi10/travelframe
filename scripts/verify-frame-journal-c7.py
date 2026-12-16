@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -128,6 +129,17 @@ def analyze_profile(directory, problems):
         problems.append(f"{profile}: C7 PR HEAD commit was not recorded")
     if data.get("captureMatrix") != list(VARIANTS):
         problems.append(f"{profile}: screenshot matrix does not match six C7 variants")
+    device = data.get("androidDevice")
+    if device is not None and (not isinstance(device, dict)
+                               or type(device.get("sdk")) is not int
+                               or device["sdk"] < 26
+                               or not device.get("release")
+                               or not device.get("buildFingerprint")):
+        problems.append(f"{profile}: invalid Android device evidence")
+        device = None
+    apk_sha = data.get("apkSha256")
+    if not isinstance(apk_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", apk_sha):
+        problems.append(f"{profile}: APK SHA-256 was not recorded")
     by_key = Counter((r.get("variant"), r.get("screen")) for r in captures)
     by_variant = Counter(r.get("variant") for r in captures)
     if len(captures) != sum(by_variant.values()):
@@ -200,10 +212,12 @@ def analyze_profile(directory, problems):
         "themePixels": contrast,
         "sourceCommit": source,
         "prHeadCommit": head,
+        "apkSha256": apk_sha,
+        "androidDevice": device,
         "syntheticData": data.get("syntheticData"),
     }
 
-def build_report(root, output):
+def build_report(root, output, expected_sdk=None, expected_source=None, expected_apk_sha256=None):
     problems = []
     results = []
     for profile in PROFILES:
@@ -216,6 +230,20 @@ def build_report(root, output):
     heads = {r["prHeadCommit"] for r in results}
     if len(sources) != 1 or len(heads) != 1:
         problems.append("C7 Android screenshot matrix must all originate from the same source and PR HEAD")
+    apk_hashes = {r["apkSha256"] for r in results}
+    if len(apk_hashes) != 1:
+        problems.append("C7 Android screenshot matrix must use the same APK")
+    devices = [r["androidDevice"] for r in results]
+    recorded_sdks = {device["sdk"] for device in devices if device is not None}
+    if recorded_sdks and (len(recorded_sdks) != 1 or any(device is None for device in devices)):
+        problems.append("C7 Android screenshot matrix has missing or inconsistent emulator SDK evidence")
+    if expected_sdk is not None and (len(devices) != len(PROFILES) or recorded_sdks != {expected_sdk}
+                                     or any(device is None for device in devices)):
+        problems.append(f"Expected Android emulator SDK {expected_sdk} for every profile")
+    if expected_source is not None and (sources != {expected_source} or heads != {expected_source}):
+        problems.append("C7 source and HEAD do not match the selected exact main SHA")
+    if expected_apk_sha256 is not None and apk_hashes != {expected_apk_sha256.lower()}:
+        problems.append("C7 APK SHA-256 does not match the selected APK")
     cells = {(r["profile"], variant) for r in results for variant in r["variantCounts"] if variant in VARIANTS}
     expected_cells = {(profile, variant) for profile in PROFILES for variant in VARIANTS}
     if cells != expected_cells:
@@ -230,13 +258,14 @@ def build_report(root, output):
         "actualCells": len(cells),
         "requiredPrimaryScreens": list(PRIMARY),
         "captures": sum(r["captures"] for r in results),
+        "androidSdk": next(iter(recorded_sdks)) if len(recorded_sdks) == 1 else None,
         "profiles": results,
         "problems": problems,
         "limitations": [
-            "Android API35 x86_64 emulator with offline synthetic frames; not ARM64 real-camera optical verification",
+            f"Android emulator SDK {next(iter(recorded_sdks)) if len(recorded_sdks) == 1 else 'not recorded'} with locally generated synthetic frames; network isolation and ARM64 real-camera optics are not established by this report",
             "UI XML and sampled Settings pixels do not prove every element is visually unclipped: inspect PNG gallery",
             "No live Google Play subscriptions, Firebase writes, private user media, TalkBack speech order, or MP4 hardware export",
-            "Captures belong to the GitHub PR test merge SHA; prHeadCommit separately records the actual PR HEAD",
+            "Source commit and PR HEAD are recorded separately; verify the event and source of each run",
         ],
     }
     output.mkdir(parents=True, exist_ok=True)
@@ -265,8 +294,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--expected-sdk", type=int)
+    parser.add_argument("--expected-source")
+    parser.add_argument("--expected-apk-sha256")
     args = parser.parse_args()
-    report = build_report(args.root, args.output)
+    report = build_report(args.root, args.output, args.expected_sdk, args.expected_source, args.expected_apk_sha256)
     print(f"C7 {report['result']}: {report['actualCells']}/24 configurations, {report['captures']} screenshots; {len(report['problems'])} problems")
     for problem in report["problems"][:25]:
         print(" - " + problem)

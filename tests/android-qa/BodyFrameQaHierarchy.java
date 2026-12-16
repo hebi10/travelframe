@@ -2,6 +2,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.graphics.Bitmap;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
@@ -172,7 +173,8 @@ public final class BodyFrameQaHierarchy {
         int attempts = 0, shows = 0;
         String showResult = "not-requested";
         while (true) {
-            automation.clearCache();
+            // UiAutomation.clearCache() is available starting in API 34.
+            if (Build.VERSION.SDK_INT >= 34) automation.clearCache();
             Snapshot current = snapshot(automation, label);
             ClickTarget target = current.click;
             boolean retained = false;

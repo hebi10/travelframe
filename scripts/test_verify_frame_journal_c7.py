@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().with_name("verify-frame-journal-c7.py")
 SPEC = importlib.util.spec_from_file_location("frame_journal_c7", SCRIPT)
@@ -13,6 +14,40 @@ SPEC.loader.exec_module(c7)
 
 
 class FrameJournalC7Test(unittest.TestCase):
+    def test_report_binds_all_profiles_to_expected_actual_sdk_source_and_apk(self):
+        source, apk = "a" * 40, "b" * 64
+
+        def result(directory, problems):
+            return {"profile": directory.name, "captures": 10,
+                    "variantCounts": {variant: 1 for variant in c7.VARIANTS},
+                    "sourceCommit": source, "prHeadCommit": source, "apkSha256": apk,
+                    "androidDevice": {"sdk": 26, "release": "8.0.0", "buildFingerprint": "test"}}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7, "analyze_profile", side_effect=result):
+            root = Path(tmp)
+            report = c7.build_report(root, root / "ok", 26, source, apk)
+            self.assertEqual(report["result"], "PASS")
+            self.assertEqual(report["androidSdk"], 26)
+            self.assertIn("SDK 26", report["limitations"][0])
+            for args in ((35, source, apk), (26, "c" * 40, apk), (26, source, "d" * 64)):
+                report = c7.build_report(root, root / "wrong", *args)
+                self.assertEqual(report["result"], "FAIL")
+
+    def test_old_report_does_not_claim_api_35_without_device_evidence(self):
+        def result(directory, problems):
+            return {"profile": directory.name, "captures": 1,
+                    "variantCounts": {variant: 1 for variant in c7.VARIANTS},
+                    "sourceCommit": "a" * 40, "prHeadCommit": "a" * 40,
+                    "apkSha256": "b" * 64, "androidDevice": None}
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7, "analyze_profile", side_effect=result):
+            root = Path(tmp)
+            report = c7.build_report(root, root / "old")
+            self.assertIsNone(report["androidSdk"])
+            self.assertIn("not recorded", report["limitations"][0])
+            report = c7.build_report(root, root / "strict", 35)
+            self.assertEqual(report["result"], "FAIL")
+
     def test_matrix_is_complete_and_contains_main_four_tabs(self):
         self.assertEqual(len(c7.PROFILES) * len(c7.VARIANTS), 24)
         self.assertEqual(set(c7.VARIANTS), {

@@ -434,21 +434,593 @@ const actions={getWorkflowRun:async()=>{authenticatedCalls++;return {data:{repos
 run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}},{repo:{owner:'owner',repo:'repo'}}).then(()=>console.log(JSON.stringify({outputs,authenticatedCalls}))).catch(error=>console.log(JSON.stringify({error:error.message,authenticatedCalls})));
 """
         base={'apk_run_id':123,'apk_sha256':'a'*64}
-        for value,expected in [(None,'all'),('all','all'),('keyboard','keyboard'),('keyboard; echo unsafe',None),('',None),([],None)]:
+        for value,expected in [(None,'all'),('all','all'),('keyboard','keyboard'),('project-capture','project-capture'),('keyboard; echo unsafe',None),('',None),([],None)]:
             selection=dict(base)
             if value is not None:selection['capture_scenario']=value
             result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection=selection))],capture_output=True,text=True,check=True)
             data=json.loads(result.stdout)
             if expected is None:self.assertIn('capture scenario',data['error']);self.assertEqual(data['authenticatedCalls'],0)
             else:self.assertEqual(data['outputs']['capture_scenario'],expected);self.assertEqual(data['authenticatedCalls'],1)
-        for scenario in ['all','keyboard','keyboard; echo unsafe']:
+        for scenario in ['all','keyboard','project-capture','keyboard; echo unsafe']:
             env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':scenario}
             result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection={},env=env))],capture_output=True,text=True,check=True)
             data=json.loads(result.stdout)
-            if scenario in ['all','keyboard']:self.assertEqual(data['outputs']['capture_scenario'],scenario)
+            if scenario in ['all','keyboard','project-capture']:self.assertEqual(data['outputs']['capture_scenario'],scenario)
             else:self.assertEqual(data['authenticatedCalls'],0);self.assertIn('capture scenario',data['error'])
+        for api_level in ['26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '25', '38', '35;echo unsafe', '']:
+            env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':'project-capture','CAPTURE_API_LEVEL':api_level}
+            result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection={},env=env))],capture_output=True,text=True,check=True)
+            data=json.loads(result.stdout)
+            if api_level in [str(value) for value in range(26, 38)]:
+                self.assertEqual(data['outputs']['api_level'], api_level)
+                package_level = '37.0' if api_level == '37' else api_level
+                self.assertEqual(data['outputs']['platform_api_level'], package_level)
+                self.assertEqual(data['outputs']['system_image_api_level'], package_level)
+            else:
+                self.assertEqual(data['authenticatedCalls'], 0)
+                self.assertIn('Invalid Android API level', data['error'])
         self.assertIn('--scenario "$CAPTURE_SCENARIO"',workflow)
         self.assertIn('CAPTURE_SCENARIO: ${{ steps.selected.outputs.capture_scenario }}',workflow)
+        self.assertIn('api-level: ${{ steps.selected.outputs.platform_api_level }}',workflow)
+        self.assertIn('system-image-api-level: ${{ steps.selected.outputs.system_image_api_level }}',workflow)
+        self.assertIn('getprop ro.build.version.sdk',workflow)
+        self.assertIn('device-api-observed.txt',workflow)
+        self.assertIn('emulator-outcome.txt',workflow)
+        self.assertIn('EXPECTED_ANDROID_SDK: ${{ steps.selected.outputs.api_level }}',workflow)
+        self.assertIn('EXPECTED_MAIN_SHA: ${{ github.sha }}',workflow)
+        self.assertIn('EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}',workflow)
+        self.assertIn('scripts/capture-stage13-android.py --preflight',workflow)
+        self.assertIn('--output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py',workflow)
+        self.assertIn("github.event.pull_request.number || format('{0}-{1}-{2}', github.ref, inputs.api_level || '35', inputs.capture_scenario || 'all')", workflow)
+        self.assertIn('cancel-in-progress: true', workflow)
+
+
+class ProjectCaptureScenarioTest(unittest.TestCase):
+    app_dir = '/data/user/0/' + qa.PACKAGE
+    hosted_env = {
+        'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+        'GITHUB_REPOSITORY': 'hebi10/travelframe', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_WORKFLOW': 'Body Frame recapture verified existing APK',
+    }
+
+    def fixture(self):
+        return qa.fixture_values(self.app_dir, multi_project=True)
+
+    def trust(self, sha):
+        return dict(clientMatch=True, apkSha256=sha, expectedApkSha256=sha,
+                    selectedClientTreeFingerprint='a'*64, currentClientTreeFingerprint='a'*64,
+                    selectedRun=dict(repository='hebi10/travelframe'))
+
+    def new_photo(self, project_id, photo_id, sequence):
+        return dict(id=photo_id, projectId=project_id, sequence=sequence, localFileStatus='available',
+                    uri=f'file://{self.app_dir}/files/photos/{project_id}/photo-{photo_id}.jpg',
+                    previewUri=f'file://{self.app_dir}/files/photo-previews/{project_id}/photo-{photo_id}.jpg')
+
+    def storage_with_cover(self, storage, project_id, photo_id):
+        projects = json.loads(storage['body-frame.projects.v1'])
+        for project in projects:
+            if project['id'] == project_id:
+                project.update(coverPhotoId=photo_id, updatedAt='2026-12-16T09:00:00.000Z')
+        return dict(storage, **{'body-frame.projects.v1': json.dumps(projects)})
+
+    def storage_with_photos(self, storage, photos, last_active):
+        return dict(storage, **{'travel-frame.photos.v1': json.dumps(list(photos.values())),
+                                'body-frame.last-active-project-id.v1': last_active})
+
+    def test_real_ffmpeg_decodes_valid_synthetic_jpeg_and_rejects_corrupt_body(self):
+        with patch.dict(qa.os.environ, {'BODY_FRAME_STORE_DEMO_FIXTURES': '0'}):
+            jpeg = qa.fixture_jpeg(1, preview=True)
+        result = qa.inspect_project_jpeg(jpeg)
+        self.assertEqual((result['width'], result['height'], result['decodedFrames']), (360, 480, 1))
+        self.assertTrue(result['fullyDecoded'])
+        fake = b'\xff\xd8' + b'x'*160 + b'\xff\xd9'
+        with self.assertRaisesRegex(RuntimeError, 'JPEG'):
+            qa.inspect_project_jpeg(fake)
+
+    def test_network_readback_requires_disabled_radios_and_no_networks(self):
+        outputs = {
+            ('settings', 'get', 'global', 'wifi_on'): '0',
+            ('settings', 'get', 'global', 'mobile_data'): '0',
+            ('dumpsys', 'wifi'): 'Wi-Fi is disabled\n',
+            ('dumpsys', 'connectivity'): 'Active default network: none\nCurrent Networks:\nNetwork Requests:\n',
+        }
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kwargs: outputs[args]
+        self.assertTrue(qa.inspect_project_capture_network(device)['verified'])
+        changes = [
+            (('settings', 'get', 'global', 'wifi_on'), '1'),
+            (('settings', 'get', 'global', 'mobile_data'), '1'),
+            (('dumpsys', 'wifi'), 'Wi-Fi is enabled\n'),
+            (('dumpsys', 'connectivity'), 'Active default network: 100\nCurrent Networks:\n  NetworkAgentInfo{100}\nNetwork Requests:\n'),
+            (('dumpsys', 'connectivity'), 'unknown format'),
+        ]
+        for command, value in changes:
+            previous = outputs[command]
+            outputs[command] = value
+            with self.subTest(command=command, value=value):
+                self.assertFalse(qa.inspect_project_capture_network(device)['verified'])
+            outputs[command] = previous
+
+    def test_multi_project_fixture_is_local_only_and_preserves_three_originals(self):
+        values = self.fixture()
+        projects = json.loads(values['body-frame.projects.v1'])
+        photos = json.loads(values['travel-frame.photos.v1'])
+        settings = json.loads(values['travel-frame.settings.v1'])
+        self.assertEqual({p['id'] for p in projects}, {qa.PROJECT, qa.PROJECT_B})
+        self.assertEqual([p['sequence'] for p in photos], [1, 2, 3])
+        self.assertTrue(all(p['projectId'] == qa.PROJECT for p in photos))
+        self.assertEqual(values['body-frame.last-active-project-id.v1'], qa.PROJECT)
+        self.assertEqual(settings['cameraSaveScope'], 'app')
+        self.assertEqual(settings['storageMode'], 'local_only')
+        self.assertFalse(settings['cloudBackupEnabled'])
+        self.assertFalse(json.loads(values['body-frame.measurement-settings.v1'])[qa.PROJECT_B]['enabled'])
+        self.assertFalse(any('firebase' in key or 'owner' in key for key in values))
+        with self.assertRaises(ValueError):
+            qa.fixture_values(self.app_dir, populated=False, multi_project=True)
+
+    def test_guard_rejects_untrusted_environment_and_physical_device_before_mutation(self):
+        device = qa.Device()
+        device.shell = Mock()
+        with patch.dict(qa.os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'hosted disposable'):
+                device.seed(True, multi_project=True)
+        device.shell.assert_not_called()
+        with patch.dict(qa.os.environ, self.hosted_env, clear=True):
+            device.shell.return_value = '0'
+            with self.assertRaisesRegex(RuntimeError, 'Android emulator'):
+                qa.verify_project_capture_emulator(device, require_clean_install=True)
+        device.shell.assert_called_once_with('getprop', 'ro.kernel.qemu', timeout=10)
+
+    def test_guard_rejects_preexisting_app_or_unverified_installation(self):
+        device = qa.Device()
+        device.shell = Mock(side_effect=['1', f'package:{qa.PACKAGE}\n'])
+        with patch.dict(qa.os.environ, self.hosted_env, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'existing app installation'):
+                qa.verify_project_capture_emulator(device, require_clean_install=True)
+            self.assertFalse(getattr(device, 'project_capture_clean_install', False))
+            device.shell = Mock(return_value='1')
+            with self.assertRaisesRegex(RuntimeError, 'previously verified clean'):
+                device.seed(True, multi_project=True)
+        device.shell.assert_called_once_with('getprop', 'ro.kernel.qemu', timeout=10)
+
+    def test_guard_allows_only_clean_hosted_emulator(self):
+        device = qa.Device()
+        device.shell = Mock(side_effect=['1', ''])
+        with patch.dict(qa.os.environ, self.hosted_env, clear=True):
+            qa.verify_project_capture_emulator(device, require_clean_install=True)
+        self.assertTrue(device.project_capture_clean_install)
+        self.assertEqual(device.shell.call_args_list, [
+            call('getprop', 'ro.kernel.qemu', timeout=10),
+            call('pm', 'list', 'packages', '-u', qa.PACKAGE, timeout=10)])
+
+    def test_guard_never_uses_store_demo_media_as_synthetic_fixture(self):
+        device = qa.Device()
+        device.shell = Mock()
+        with patch.dict(qa.os.environ, dict(self.hosted_env, BODY_FRAME_STORE_DEMO_FIXTURES='1'), clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'generated monochrome'):
+                qa.verify_project_capture_emulator(device, require_clean_install=True)
+        device.shell.assert_not_called()
+
+    def test_selected_apk_and_client_fingerprint_must_be_verified(self):
+        sha = '1'*64
+        qa.validate_project_capture_trust(self.trust(sha), sha)
+        changes = [dict(clientMatch=False), dict(apkSha256='2'*64),
+                   dict(expectedApkSha256='2'*64), dict(currentClientTreeFingerprint='b'*64),
+                   dict(selectedClientTreeFingerprint=''), dict(selectedRun=dict(repository='other/repo'))]
+        for change in changes:
+            with self.subTest(change=change), self.assertRaisesRegex(RuntimeError, 'verified exact APK'):
+                qa.validate_project_capture_trust(dict(self.trust(sha), **change), sha)
+
+    def test_photo_delta_rejects_wrong_project_sequence_missing_or_changed_original(self):
+        before = qa.capture_photo_map(self.fixture())
+        added = self.new_photo(qa.PROJECT_B, 'qa-new-b', 1)
+        after = dict(before, **{'qa-new-b': added})
+        self.assertEqual(qa.verify_capture_delta(before, after, qa.PROJECT_B, 1, self.app_dir), added)
+        invalid = [
+            (before, qa.PROJECT_B, 1),
+            (after, qa.PROJECT, 1),
+            (after, qa.PROJECT_B, 2),
+            (dict(after, **{'extra': self.new_photo(qa.PROJECT, 'extra', 4)}), qa.PROJECT_B, 1),
+            ({key: value for key, value in after.items() if key != 'qa-demo-photo-1'}, qa.PROJECT_B, 1),
+            (dict(after, **{'qa-demo-photo-1': dict(before['qa-demo-photo-1'], sequence=7)}), qa.PROJECT_B, 1),
+            (dict(after, **{'qa-demo-photo-1': dict(before['qa-demo-photo-1'], localFileStatus='cloud_only')}), qa.PROJECT_B, 1),
+            (dict(after, **{'qa-demo-photo-1': dict(before['qa-demo-photo-1'], width=1)}), qa.PROJECT_B, 1),
+            (dict(after, **{'qa-demo-photo-1': dict(before['qa-demo-photo-1'], height=1)}), qa.PROJECT_B, 1),
+            (dict(after, **{'qa-new-b': dict(added, uri='file:///outside/user.jpg')}), qa.PROJECT_B, 1),
+            (dict(after, **{'qa-new-b': dict(added, localFileStatus='cloud_only')}), qa.PROJECT_B, 1),
+        ]
+        for candidate, project, sequence in invalid:
+            with self.subTest(project=project, sequence=sequence, candidate=candidate), self.assertRaises(RuntimeError):
+                qa.verify_capture_delta(before, candidate, project, sequence, self.app_dir)
+
+    def test_project_delta_requires_selected_cover_and_preserves_both_project_records(self):
+        storage = self.fixture()
+        before = qa.capture_project_map(storage)
+        after = qa.capture_project_map(self.storage_with_cover(storage, qa.PROJECT_B, 'qa-new-b'))
+        qa.verify_capture_project_delta(before, after, qa.PROJECT_B, 'qa-new-b')
+        for broken in [
+            dict(after, **{qa.PROJECT_B: dict(after[qa.PROJECT_B], coverPhotoId='wrong')}),
+            dict(after, **{qa.PROJECT_B: dict(after[qa.PROJECT_B], name='altered')}),
+            dict(after, **{qa.PROJECT: dict(after[qa.PROJECT], archived=True)}),
+            dict(after, **{qa.PROJECT: dict(after[qa.PROJECT], coverPhotoId='altered')}),
+        ]:
+            with self.subTest(projects=broken), self.assertRaises(RuntimeError):
+                qa.verify_capture_project_delta(before, broken, qa.PROJECT_B, 'qa-new-b')
+
+    def test_capture_delta_waits_for_cover_without_needing_transient_message(self):
+        storage = self.fixture()
+        before = qa.capture_photo_map(storage)
+        projects = qa.capture_project_map(storage)
+        photo = self.new_photo(qa.PROJECT_B, 'qa-new-b', 1)
+        after = dict(before, **{'qa-new-b': photo})
+        pending = self.storage_with_photos(storage, after, qa.PROJECT_B)
+        completed = self.storage_with_cover(pending, qa.PROJECT_B, photo['id'])
+        device = Mock()
+        device.storage.side_effect = [pending, completed]
+        with patch.object(qa.time, 'monotonic', side_effect=[0, 1, 2]), patch.object(qa.time, 'sleep'):
+            result, added, _ = qa.wait_for_capture_delta(device, before, projects, qa.PROJECT_B, 1, self.app_dir, seconds=10)
+        self.assertEqual(result, after)
+        self.assertEqual(added, photo)
+        self.assertEqual(device.storage.call_count, 2)
+        device = Mock()
+        device.storage.return_value = pending
+        with patch.object(qa.time, 'monotonic', side_effect=[0, 1, 2]), patch.object(qa.time, 'sleep'):
+            with self.assertRaisesRegex(RuntimeError, 'cover does not match'):
+                qa.wait_for_capture_delta(device, before, projects, qa.PROJECT_B, 1, self.app_dir, seconds=1.5)
+
+    def test_second_snapshot_rejects_changed_photo_or_project_record(self):
+        storage = self.fixture()
+        photos = qa.capture_photo_map(storage)
+        projects = qa.capture_project_map(storage)
+        for key in ('photo', 'project'):
+            changed = dict(storage)
+            if key == 'photo':
+                modified = dict(photos)
+                modified['qa-demo-photo-1'] = dict(modified['qa-demo-photo-1'], width=1)
+                changed['travel-frame.photos.v1'] = json.dumps(list(modified.values()))
+            else:
+                modified = dict(projects)
+                modified[qa.PROJECT] = dict(modified[qa.PROJECT], coverPhotoId='wrong')
+                changed['body-frame.projects.v1'] = json.dumps(list(modified.values()))
+            device = Mock()
+            device.storage.return_value = changed
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as temporary, patch.object(qa.time, 'sleep'):
+                with self.assertRaisesRegex(RuntimeError, 'records changed'):
+                    qa.verify_second_capture_snapshot(device, photos, projects, {}, Path(temporary), qa.PROJECT, self.app_dir)
+            device.run.assert_not_called()
+
+    def test_shutter_and_second_snapshot_propagate_disconnect_without_retry(self):
+        xml = '<hierarchy><node content-desc="사진 촬영" clickable="true" enabled="true" bounds="[0,0][100,100]"/></hierarchy>'
+        for wait in ('shutter', 'snapshot'):
+            device = Mock()
+            device.dump.return_value = xml
+            device.viewport.side_effect = qa.AdbTransportError('offline')
+            device.storage.side_effect = qa.AdbTransportError('offline')
+            with self.subTest(wait=wait), tempfile.TemporaryDirectory() as temporary, patch.object(qa.time, 'sleep') as sleep:
+                with self.assertRaisesRegex(qa.AdbTransportError, 'offline'):
+                    if wait == 'shutter':
+                        qa.wait_for_enabled_shutter(device)
+                    else:
+                        qa.verify_second_capture_snapshot(device, {}, {}, {}, Path(temporary), qa.PROJECT, self.app_dir)
+            if wait == 'shutter':
+                device.dump.assert_called_once()
+                device.viewport.assert_called_once()
+                sleep.assert_not_called()
+            else:
+                device.storage.assert_called_once()
+                sleep.assert_called_once_with(1)
+            device.run.assert_not_called()
+
+    def test_shutter_wait_does_not_treat_disabled_control_as_ready(self):
+        disabled = '<hierarchy><node content-desc="사진 촬영" clickable="true" enabled="false" bounds="[0,0][100,100]"/></hierarchy>'
+        enabled = disabled.replace('enabled="false"', 'enabled="true"')
+        device = Mock()
+        device.dump.side_effect = [disabled, enabled]
+        device.viewport.return_value = (0, 0, 100, 100)
+        with patch.object(qa.time, 'monotonic', side_effect=[0, 1, 2]), patch.object(qa.time, 'sleep'):
+            self.assertEqual(qa.wait_for_enabled_shutter(device, seconds=10), (50, 50))
+        self.assertEqual(device.dump.call_count, 2)
+
+    def test_unready_shutter_records_failure_without_clicking_it(self):
+        device = Mock()
+        storage = self.fixture()
+        storage['body-frame.last-active-project-id.v1'] = qa.PROJECT_B
+        device.storage.return_value = storage
+        device.run.return_value = b'\xff\xd8' + b'x'*160 + b'\xff\xd9'
+        device.activate.return_value = {'nativeActionCount': 1}
+        device.dump.return_value = '<hierarchy />'
+        with tempfile.TemporaryDirectory() as temporary, patch.object(qa, 'inspect_project_jpeg', return_value={'fullyDecoded': True}), patch.object(
+            qa, 'wait_for_enabled_shutter', side_effect=RuntimeError('camera unavailable')
+        ):
+            directory = Path(temporary)
+            with self.assertRaisesRegex(RuntimeError, 'camera unavailable'):
+                qa.project_card_capture(device, self.app_dir, directory)
+            evidence = json.loads((directory / 'project-card-capture-evidence.json').read_text())
+        self.assertEqual(evidence['status'], 'failed')
+        self.assertEqual(device.activate.call_args_list, [call(f'{qa.PROJECT_B_NAME} 프로젝트 촬영', search='below')])
+        self.assertNotIn('shutterAction', evidence['steps'][0])
+
+    def test_project_level_gallery_override_is_rejected_before_click(self):
+        device = Mock()
+        storage = self.fixture()
+        projects = json.loads(storage['body-frame.projects.v1'])
+        projects[0]['saveMode'] = 'local_only'  # This mode also writes the Android gallery.
+        storage['body-frame.projects.v1'] = json.dumps(projects)
+        device.storage.return_value = storage
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, 'two synthetic projects'):
+                qa.project_card_capture(device, self.app_dir, Path(temporary))
+        device.activate.assert_not_called()
+        device.run.assert_not_called()
+
+    def test_original_or_preview_mutation_between_snapshots_fails_before_next_card(self):
+        for media_folder in ('photos', 'photo-previews'):
+            device = Mock()
+            storage = self.fixture()
+            b_selected = dict(storage, **{'body-frame.last-active-project-id.v1': qa.PROJECT_B})
+            device.dump.return_value = '<hierarchy />'
+            device.activate.return_value = {'nativeActionCount': 1}
+            state = {'second_snapshot': False, 'reads': 0}
+            def image_bytes(*args, **kwargs):
+                path = args[-1]
+                changed = state['second_snapshot'] and f'files/{media_folder}/' in path and path.endswith('photo-qa-demo-photo-1.jpg')
+                return b'\xff\xd8' + (b'y' if changed else b'x')*160 + b'\xff\xd9'
+            device.run.side_effect = image_bytes
+            before = qa.capture_photo_map(storage)
+            photo_b = self.new_photo(qa.PROJECT_B, 'qa-new-b', 1)
+            after = dict(before, **{'qa-new-b': photo_b})
+            after_storage = self.storage_with_photos(self.storage_with_cover(storage, qa.PROJECT_B, 'qa-new-b'), after, qa.PROJECT_B)
+            def read_storage():
+                state['reads'] += 1
+                if state['reads'] == 3:
+                    state['second_snapshot'] = True
+                return [storage, b_selected, after_storage][state['reads'] - 1]
+            device.storage.side_effect = read_storage
+            with self.subTest(media_folder=media_folder), tempfile.TemporaryDirectory() as temporary, patch.object(qa, 'wait_for_enabled_shutter'), \
+                    patch.object(qa, 'inspect_project_jpeg', return_value={'fullyDecoded': True}), \
+                    patch.object(qa.time, 'sleep'), \
+                    patch.object(qa, 'wait_for_capture_delta', return_value=(after, photo_b, after_storage)):
+                with self.assertRaisesRegex(RuntimeError, 'Photo or preview changed between storage verification snapshots'):
+                    qa.project_card_capture(device, self.app_dir, Path(temporary))
+                evidence = json.loads((Path(temporary) / 'project-card-capture-evidence.json').read_text())
+            self.assertTrue(state['second_snapshot'])
+            self.assertEqual(evidence['status'], 'failed')
+            device.open.assert_not_called()
+            self.assertEqual(len(device.activate.call_args_list), 2)
+
+    def test_success_path_clicks_b_then_a_and_verifies_both(self):
+        device = Mock()
+        storage = self.fixture()
+        b_selected = dict(storage, **{'body-frame.last-active-project-id.v1': qa.PROJECT_B})
+        a_selected = dict(storage, **{'body-frame.last-active-project-id.v1': qa.PROJECT})
+        device.run.return_value = b'\xff\xd8' + b'x'*160 + b'\xff\xd9'
+        def activate(label, **kwargs):
+            if label.endswith('프로젝트 촬영'):
+                folder = device.capture_directory / 'diagnostics' / 'project-submit-search'
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / 'step-00.xml').write_text(label, encoding='utf-8')
+                device.search_diagnostics.append('diagnostics/project-submit-search/step-00.xml')
+            return {'nativeActionCount': 1, 'method': 'AccessibilityNodeInfo.ACTION_CLICK', 'label': label}
+        device.activate.side_effect = activate
+        device.dump.return_value = '<hierarchy />'
+        before = qa.capture_photo_map(storage)
+        photo_b = self.new_photo(qa.PROJECT_B, 'qa-new-b', 1)
+        after_b = dict(before, **{'qa-new-b': photo_b})
+        photo_a = self.new_photo(qa.PROJECT, 'qa-new-a', 4)
+        after_a = dict(after_b, **{'qa-new-a': photo_a})
+        after_b_storage = self.storage_with_photos(self.storage_with_cover(storage, qa.PROJECT_B, 'qa-new-b'), after_b, qa.PROJECT_B)
+        after_a_storage = self.storage_with_photos(self.storage_with_cover(after_b_storage, qa.PROJECT, 'qa-new-a'), after_a, qa.PROJECT)
+        device.storage.side_effect = [storage, b_selected, after_b_storage, a_selected, after_a_storage]
+        with tempfile.TemporaryDirectory() as temporary, patch.object(qa, 'wait_for_enabled_shutter'), \
+                patch.object(qa, 'inspect_project_jpeg', return_value=dict(codec='mjpeg', width=360, height=480, decodedFrames=1, fullyDecoded=True)), \
+                patch.object(qa.time, 'sleep'), patch.object(
+                    qa, 'wait_for_capture_delta', side_effect=[(after_b, photo_b, after_b_storage), (after_a, photo_a, after_a_storage)]):
+            evidence = qa.project_card_capture(device, self.app_dir, Path(temporary))
+            qa.validate_project_capture_evidence(evidence, Path(temporary), self.app_dir)
+            broken = []
+            invalid = json.loads(json.dumps(evidence)); invalid['steps'][0]['secondSnapshot'] = {}; broken.append(invalid)
+            invalid = json.loads(json.dumps(evidence)); del invalid['steps'][0]['savedPhotoDigest']['sha256']; broken.append(invalid)
+            invalid = json.loads(json.dumps(evidence)); del invalid['steps'][1]['secondSnapshot']['files']['qa-new-b']['preview']['decode']; broken.append(invalid)
+            invalid = json.loads(json.dumps(evidence)); invalid['steps'][0]['projectId'] = qa.PROJECT; broken.append(invalid)
+            invalid = json.loads(json.dumps(evidence)); invalid['steps'][1]['sequence'] = 3; broken.append(invalid)
+            invalid = json.loads(json.dumps(evidence)); invalid['steps'][0]['projectsAfter'][qa.PROJECT_B]['coverPhotoId'] = 'wrong'; broken.append(invalid)
+            for invalid in broken:
+                with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
+                    qa.validate_project_capture_evidence(invalid, Path(temporary), self.app_dir)
+            for step in evidence['steps']:
+                selection = Path(temporary) / step['selectionEvidenceDirectory']
+                self.assertTrue((selection / step['searchDiagnostics'][0]).exists())
+                self.assertEqual((selection / step['searchDiagnostics'][0]).read_text(encoding='utf-8'),
+                                 f"{qa.PROJECT_B_NAME if step['projectId'] == qa.PROJECT_B else qa.PROJECT_A_NAME} 프로젝트 촬영")
+            self.assertNotEqual(evidence['steps'][0]['selectionEvidenceDirectory'], evidence['steps'][1]['selectionEvidenceDirectory'])
+            self.assertTrue((Path(temporary) / evidence['steps'][0]['savedPhotoDigest']['artifact']).exists())
+            self.assertTrue((Path(temporary) / evidence['steps'][0]['savedPreviewDigest']['artifact']).exists())
+        self.assertEqual(evidence['status'], 'partial')
+        self.assertTrue(evidence['appStorageVerified'])
+        self.assertFalse(evidence['queueCompletionVerified'])
+        self.assertFalse(evidence['deviceAlbumVerified'])
+        self.assertFalse(evidence['physicalDeviceVerified'])
+        self.assertTrue(evidence['originalPhotosUnchanged'])
+        self.assertEqual(device.activate.call_args_list, [
+            call(f'{qa.PROJECT_B_NAME} 프로젝트 촬영', search='below'), call('사진 촬영'),
+            call(f'{qa.PROJECT_A_NAME} 프로젝트 촬영', search='below'), call('사진 촬영')])
+        device.open.assert_called_once_with('studio', restart=False)
+        self.assertEqual([step['savedPhoto']['projectId'] for step in evidence['steps']], [qa.PROJECT_B, qa.PROJECT])
+        self.assertTrue(all(step['savedAndVerified'] for step in evidence['steps']))
+        self.assertTrue(all(step['saveMessageObserved'] is False for step in evidence['steps']))
+        self.assertTrue(all(step['saveCallbackObserved'] is False for step in evidence['steps']))
+        self.assertTrue(all(step['queueCompletionVerified'] is False for step in evidence['steps']))
+        self.assertTrue(all('secondSnapshot' in step for step in evidence['steps']))
+
+    def test_b_preview_changed_between_a_snapshots_is_rejected(self):
+        device = Mock()
+        storage = self.fixture()
+        b_selected = dict(storage, **{'body-frame.last-active-project-id.v1': qa.PROJECT_B})
+        a_selected = dict(storage, **{'body-frame.last-active-project-id.v1': qa.PROJECT})
+        device.dump.return_value = '<hierarchy />'
+        device.activate.return_value = {'nativeActionCount': 1}
+        state = {'reads': 0, 'a_second_snapshot': False}
+        def image_bytes(*args, **kwargs):
+            path = args[-1]
+            changed = state['a_second_snapshot'] and f'files/photo-previews/{qa.PROJECT_B}/' in path
+            return b'\xff\xd8' + (b'y' if changed else b'x')*160 + b'\xff\xd9'
+        device.run.side_effect = image_bytes
+        before = qa.capture_photo_map(storage)
+        photo_b = self.new_photo(qa.PROJECT_B, 'qa-new-b', 1)
+        after_b = dict(before, **{'qa-new-b': photo_b})
+        photo_a = self.new_photo(qa.PROJECT, 'qa-new-a', 4)
+        after_a = dict(after_b, **{'qa-new-a': photo_a})
+        b_storage = self.storage_with_photos(self.storage_with_cover(storage, qa.PROJECT_B, 'qa-new-b'), after_b, qa.PROJECT_B)
+        a_storage = self.storage_with_photos(self.storage_with_cover(b_storage, qa.PROJECT, 'qa-new-a'), after_a, qa.PROJECT)
+        def read_storage():
+            state['reads'] += 1
+            if state['reads'] == 5:
+                state['a_second_snapshot'] = True
+            return [storage, b_selected, b_storage, a_selected, a_storage][state['reads'] - 1]
+        device.storage.side_effect = read_storage
+        with tempfile.TemporaryDirectory() as temporary, patch.object(qa, 'wait_for_enabled_shutter'), \
+                patch.object(qa, 'inspect_project_jpeg', return_value={'fullyDecoded': True}), \
+                patch.object(qa.time, 'sleep'), \
+                patch.object(qa, 'wait_for_capture_delta', side_effect=[(after_b, photo_b, b_storage), (after_a, photo_a, a_storage)]):
+            with self.assertRaisesRegex(RuntimeError, 'Photo or preview changed between storage verification snapshots'):
+                qa.project_card_capture(device, self.app_dir, Path(temporary))
+        self.assertTrue(state['a_second_snapshot'])
+
+    def test_scenario_without_apk_trust_never_accesses_android_device(self):
+        device = Mock()
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            apk = folder / 'qa.apk'
+            apk.write_bytes(b'APK')
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
+                    '--scenario', 'project-capture']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device):
+                with self.assertRaisesRegex(RuntimeError, 'verified exact APK'):
+                    qa.main()
+            manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
+        self.assertIn('verified exact APK', manifest['fatalError'])
+        self.assertEqual(manifest['projectCaptureVerification']['outcome'], 'failed')
+        device.shell.assert_not_called()
+        device.run.assert_not_called()
+
+    def test_unverified_network_stops_before_apk_install_and_records_evidence(self):
+        device = Mock()
+        device.shell.return_value = ''
+        device.run.return_value = ''
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            apk = folder / 'qa.apk'
+            apk.write_bytes(b'APK')
+            trust = folder / 'trust.json'
+            trust.write_text(json.dumps(self.trust(qa.hashlib.sha256(b'APK').hexdigest())))
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
+                    '--trust-manifest', str(trust), '--scenario', 'project-capture']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
+                    patch.object(qa, 'verify_project_capture_emulator'), patch.object(
+                        qa, 'wait_for_project_capture_network_off', return_value={'verified': False, 'noCurrentNetworks': False}):
+                with self.assertRaisesRegex(RuntimeError, 'network isolation could not be verified'):
+                    qa.main()
+            manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
+        self.assertFalse(manifest['networkEvidence']['verified'])
+        self.assertEqual(manifest['projectCaptureVerification']['outcome'], 'failed')
+        self.assertFalse(any(item.args and item.args[0] == 'install' for item in device.run.call_args_list))
+        device.seed.assert_not_called()
+
+    def test_failed_capture_contributes_failure_to_manifest_and_exit(self):
+        device = Mock()
+        device.shell.return_value = ''
+        device.run.return_value = ''
+        device.seed.return_value = self.app_dir
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            apk = folder / 'qa.apk'
+            apk.write_bytes(b'APK')
+            trust = folder / 'trust.json'
+            trust.write_text(json.dumps(self.trust(qa.hashlib.sha256(b'APK').hexdigest())))
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
+                    '--trust-manifest', str(trust), '--scenario', 'project-capture']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
+                    patch.object(qa, 'verify_project_capture_emulator') as guard, \
+                    patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
+                    patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
+                    patch.object(qa, 'recover_launcher_anr', return_value={}), \
+                    patch.object(qa, 'wait_for_visual_profile'), \
+                    patch.object(qa, 'capture', return_value={'status': 'failed', 'error': 'camera unavailable'}):
+                with self.assertRaisesRegex(SystemExit, '1 requested native captures failed'):
+                    qa.main()
+            manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
+        guard.assert_called_once_with(device, require_clean_install=True)
+        device.seed.assert_called_once_with(True, multi_project=True)
+        self.assertEqual((manifest['captured'], manifest['failed']), (0, 1))
+        self.assertEqual(manifest['captures'][0]['error'], 'camera unavailable')
+        self.assertFalse(manifest['projectCaptureVerification']['appStorageVerified'])
+        self.assertEqual(manifest['projectCaptureVerification']['outcome'], 'failed')
+
+    def test_successful_storage_evidence_remains_partial_in_manifest(self):
+        device = Mock()
+        device.shell.return_value = ''
+        device.run.return_value = ''
+        device.seed.return_value = self.app_dir
+        action = dict(status='partial', appStorageVerified=True, queueCompletionVerified=False,
+                      steps=[dict(savedAndVerified=True, secondSnapshot={}),
+                             dict(savedAndVerified=True, secondSnapshot={})])
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            apk = folder / 'qa.apk'
+            apk.write_bytes(b'APK')
+            trust = folder / 'trust.json'
+            trust.write_text(json.dumps(self.trust(qa.hashlib.sha256(b'APK').hexdigest())))
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
+                    '--trust-manifest', str(trust), '--scenario', 'project-capture']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
+                    patch.object(qa, 'verify_project_capture_emulator'), \
+                    patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
+                    patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
+                    patch.object(qa, 'recover_launcher_anr', return_value={}), \
+                    patch.object(qa, 'wait_for_visual_profile'), \
+                    patch.object(qa, 'validate_project_capture_evidence') as validate, \
+                    patch.object(qa, 'capture', return_value={'status': 'captured', 'actionEvidence': action}):
+                qa.main()
+            manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
+        validate.assert_called_once()
+        verification = manifest['projectCaptureVerification']
+        self.assertEqual(verification['outcome'], 'partial')
+        self.assertTrue(verification['appStorageVerified'])
+        self.assertFalse(verification['queueCompletionVerified'])
+        self.assertFalse(verification['deviceAlbumVerified'])
+        self.assertFalse(verification['physicalDeviceVerified'])
+        self.assertIn('later changes are unverified', verification['integrityScope'])
+        self.assertEqual((manifest['captured'], manifest['failed']), (1, 0))
+
+    def test_incomplete_capture_evidence_fails_in_manifest(self):
+        device = Mock()
+        device.shell.return_value = ''
+        device.run.return_value = ''
+        device.seed.return_value = self.app_dir
+        partial = dict(status='partial', appStorageVerified=True, queueCompletionVerified=False,
+                       steps=[dict(savedAndVerified=True, secondSnapshot={}),
+                              dict(savedAndVerified=True, secondSnapshot={})])
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            apk = folder / 'qa.apk'
+            apk.write_bytes(b'APK')
+            trust = folder / 'trust.json'
+            trust.write_text(json.dumps(self.trust(qa.hashlib.sha256(b'APK').hexdigest())))
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
+                    '--trust-manifest', str(trust), '--scenario', 'project-capture']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
+                    patch.object(qa, 'verify_project_capture_emulator'), \
+                    patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
+                    patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
+                    patch.object(qa, 'recover_launcher_anr', return_value={}), \
+                    patch.object(qa, 'wait_for_visual_profile'), \
+                    patch.object(qa, 'capture', return_value={'status': 'captured', 'actionEvidence': partial}):
+                with self.assertRaisesRegex(SystemExit, '1 requested native captures failed'):
+                    qa.main()
+            manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
+        self.assertEqual(manifest['projectCaptureVerification']['outcome'], 'failed')
+        self.assertFalse(manifest['projectCaptureVerification']['appStorageVerified'])
+        self.assertIn('evidence rejected', manifest['captures'][0]['error'])
 
 
 class KnownBelowSearchTest(unittest.TestCase):

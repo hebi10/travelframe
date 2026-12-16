@@ -118,8 +118,6 @@ jobs:
         with:
           name: body-frame-native-qa-apk
           path: artifacts/apk
-      - name: Verify capture helper
-        run: python3 scripts/test_capture_android_qa.py
       - name: Ensure native video inspection tools
         timeout-minutes: 15
         shell: bash
@@ -135,6 +133,8 @@ jobs:
           command -v ffprobe
           command -v ffmpeg
           ffprobe -version
+      - name: Verify capture helper
+        run: python3 scripts/test_capture_android_qa.py
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -228,13 +228,6 @@ jobs:
         with:
           name: body-frame-native-qa-apk
           path: artifacts/apk
-      - name: Check Stage 13 scripts and synthetic fixture
-        run: |
-          python3 -m py_compile scripts/capture-stage13-android.py
-          python3 scripts/test_capture_android_qa.py
-          python3 scripts/test_capture_stage13_qa.py
-          python3 -m py_compile scripts/verify-frame-journal-c7.py
-          python3 scripts/test_verify_frame_journal_c7.py
       - name: Install screenshot fixture encoder
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
@@ -243,6 +236,13 @@ jobs:
           fi
           command -v ffmpeg
           command -v ffprobe
+      - name: Check Stage 13 scripts and synthetic fixture
+        run: |
+          python3 -m py_compile scripts/capture-stage13-android.py
+          python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
+          python3 -m py_compile scripts/verify-frame-journal-c7.py
+          python3 scripts/test_verify_frame_journal_c7.py
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -432,10 +432,6 @@ jobs:
         with:
           name: body-frame-native-qa-apk
           path: artifacts/apk
-      - name: Validate offline synthetic MP4 QA scripts
-        run: |
-          python3 -m py_compile scripts/run_ui_r05_native_video.py scripts/verify_ui_r05_video_qa.py
-          python3 scripts/test_capture_android_qa.py
       - name: Ensure FFmpeg/FFprobe and emulator KVM
         run: |
           set -euo pipefail
@@ -448,6 +444,10 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Validate offline synthetic MP4 QA scripts
+        run: |
+          python3 -m py_compile scripts/run_ui_r05_native_video.py scripts/verify_ui_r05_video_qa.py
+          python3 scripts/test_capture_android_qa.py
       - name: Run actual Android MP4, persistent library and cancel/error QA
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -875,8 +875,6 @@ jobs:
         with:
           name: body-frame-native-qa-apk
           path: artifacts/apk
-      - name: Verify native screenshot helpers
-        run: python3 scripts/test_capture_android_qa.py
       - name: Ensure synthetic fixture encoder
         run: |
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
@@ -885,6 +883,8 @@ jobs:
           fi
           command -v ffmpeg
           command -v ffprobe
+      - name: Verify native screenshot helpers
+        run: python3 scripts/test_capture_android_qa.py
       - name: Enable KVM access
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
