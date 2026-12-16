@@ -175,6 +175,15 @@ def analyze_profile(directory, problems):
                 or not isinstance(display, dict) or display.get("requestedPixels") != [width, height]
                 or display.get("observedPixels") != [width, height] or display.get("density") != density):
             problems.append(f"{profile}: requested or observed Android display geometry differs from profile")
+        readback = display.get("densityReadback") if isinstance(display, dict) else None
+        try:
+            if not isinstance(readback, dict):
+                raise ValueError("density readback is missing")
+            actual = os_qa.parse_android_density(readback.get("raw"))
+            if actual != readback or actual["observedDpi"] != density:
+                raise ValueError("density readback is inconsistent with the profile")
+        except ValueError as error:
+            problems.append(f"{profile}: actual Android density verification failed: {error}")
     if data.get("failed", 0) != 0 or data.get("fatalError"):
         problems.append(f"{profile}: original Android capture reported failures")
     source = data.get("sourceCommit")

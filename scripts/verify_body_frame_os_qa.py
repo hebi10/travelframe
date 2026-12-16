@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import struct
@@ -55,6 +56,29 @@ def load_json(path):
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ValueError(f"Missing or invalid evidence JSON: {path}") from error
+
+
+def parse_android_density(raw):
+    """Parse the actual wm density output; an override supersedes physical density."""
+    if not isinstance(raw, str):
+        raise ValueError("Android density readback is missing")
+    values = {}
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"\s*(Physical|Override) density:\s*(\d+)\s*", line)
+        if not match or match.group(1) in values or int(match.group(2)) <= 0:
+            raise ValueError("Android density readback is malformed or contradictory")
+        values[match.group(1)] = int(match.group(2))
+    if "Physical" not in values:
+        raise ValueError("Physical Android density was not recorded")
+    return {"raw": raw, "physicalDpi": values["Physical"], "overrideDpi": values.get("Override"),
+            "observedDpi": values.get("Override", values["Physical"])}
+
+
+def valid_native_duration(value):
+    return (type(value) in (int, float) and math.isfinite(value)
+            and abs(value - 0.3) <= 1 / 30 + 0.0001)
 
 
 def decode_png(png):
@@ -151,7 +175,7 @@ def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=
                         and action.get("expectedDuration") == 0.3 and action.get("guestQuotaAfter", {}).get("count") == 1
                         and action.get("video", {}).get("photoIds") == [f"qa-demo-photo-{i}" for i in (1, 2, 3)]
                         and probe.get("codec") == "h264" and (probe.get("width"), probe.get("height")) == (720, 960)
-                        and probe.get("duration") == 0.3 and str(probe.get("frames")) == "9"
+                        and valid_native_duration(probe.get("duration")) and str(probe.get("frames")) == "9"
                         and isinstance(action.get("intervalPixelEvidence"), list) and len(action["intervalPixelEvidence"]) == 3,
                         f"Native completed MP4 evidence is incomplete: {profile}")
                 require(mp4.is_file() and isinstance(record.get("sha256"), str)

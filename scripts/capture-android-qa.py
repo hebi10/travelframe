@@ -808,10 +808,14 @@ def validate_project_capture_trust(trust, apk_sha256):
 
 def inspect_project_capture_network(device):
     """Read back settings, Wi-Fi service state and Android's current networks."""
-    wifi = device.shell('settings', 'get', 'global', 'wifi_on', timeout=10).strip()
-    mobile = device.shell('settings', 'get', 'global', 'mobile_data', timeout=10).strip()
+    wifi_raw = device.shell('settings', 'get', 'global', 'wifi_on', timeout=10)
+    mobile_raw = device.shell('settings', 'get', 'global', 'mobile_data', timeout=10)
+    wifi, mobile = wifi_raw.strip(), mobile_raw.strip()
     wifi_dump = device.shell('dumpsys', 'wifi', timeout=20)
     connectivity = device.shell('dumpsys', 'connectivity', timeout=20)
+    settings = device.shell('settings', 'list', 'global', timeout=20)
+    subscription_rows = re.findall(r'(?m)^(mobile_data\d+)=(.*)\r?$', settings)
+    subscriptions = {key: value.strip() for key, value in subscription_rows}
     active = re.search(r'(?im)^[ \t]*Active default network:[ \t]*(\S.*?)[ \t]*$', connectivity)
     section = re.search(
         r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)(?=^[^ \t\r\n].*:[ \t]*(?:\r?\n|$)|\Z)',
@@ -821,10 +825,17 @@ def inspect_project_capture_network(device):
         wifiSettingOff=wifi == '0',
         wifiServiceDisabled=bool(re.search(r'(?i)\bwi[- ]?fi\s+(?:is\s+)?disabled\b', wifi_dump)),
         mobileDataSettingOff=mobile == '0',
+        subscriptionSettingsOff=(len(subscriptions) == len(subscription_rows) and
+                                 all(value == '0' for value in subscriptions.values())),
         noActiveDefaultNetwork=bool(active and active.group(1).strip().lower() in ('none', 'null', '-1', '0')),
         currentNetworksParsed=section is not None,
         noCurrentNetworks=current_lines in ([], ['none'], ['none.']))
     evidence['verified'] = all(evidence.values())
+    evidence.update(wifiSettingValue=wifi, mobileDataSettingValue=mobile,
+                    wifiSettingRaw=wifi_raw, mobileDataSettingRaw=mobile_raw,
+                    mobileDataBySubscription=subscriptions,
+                    mobileDataSubscriptionRows=[{'key': key, 'value': value.strip()}
+                                                for key, value in subscription_rows])
     return evidence
 
 
@@ -836,6 +847,160 @@ def wait_for_project_capture_network_off(device, seconds=30):
         if evidence['verified']:
             return evidence
         time.sleep(1)
+    return evidence
+
+
+def hosted_emulator_serial(device):
+    """Refuse console commands unless the target is the explicitly selected hosted emulator."""
+    allowed_workflows = {'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'}
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or os.environ.get('GITHUB_REPOSITORY') != 'hebi10/travelframe'
+            or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_WORKFLOW') not in allowed_workflows):
+        raise RuntimeError('Emulator console requires the approved GitHub-hosted manual QA workflow')
+    serial = os.environ.get('ANDROID_SERIAL', '')
+    match = re.fullmatch(r'emulator-(\d+)', serial)
+    if not match or not (5554 <= int(match.group(1)) <= 5682) or int(match.group(1)) % 2:
+        raise RuntimeError('An explicit Android emulator serial is required')
+    if device.prefix not in (['adb'], ['adb', '-s', serial]):
+        raise RuntimeError('ADB target does not match the selected emulator serial')
+    if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        raise RuntimeError('Emulator console refuses a physical Android device')
+    if device.run('get-state', timeout=10).strip() != 'device':
+        raise AdbTransportError('Selected emulator transport is not connected')
+    return serial
+
+
+class EmulatorConsoleError(RuntimeError):
+    def __init__(self, message, response):
+        super().__init__(message)
+        self.response = response
+
+
+def hosted_emulator_console(device, *command):
+    serial = hosted_emulator_serial(device)
+    prefix = ('-s', serial) if device.prefix == ['adb'] else ()
+    result = device.run(*prefix, 'emu', *command, timeout=20)
+    if re.search(r'(?im)^\s*KO(?:\s*:|\s|$)', result) or not re.search(r'(?im)^\s*OK\s*$', result):
+        raise EmulatorConsoleError('Emulator console did not acknowledge the requested command', result)
+    return result
+
+
+def hosted_emulator_gsm_status(device):
+    raw = hosted_emulator_console(device, 'gsm', 'status')
+    states = re.findall(r'(?im)^\s*gsm\s+data\s+state:\s*([a-z]+)\s*$', raw)
+    return {'raw': raw, 'dataState': states[0].lower() if len(states) == 1 else 'unknown',
+            'dataStateUnambiguous': len(states) == 1}
+
+
+def prepare_hosted_emulator_radios(device, output, attempts=30):
+    """Bounded, evidence-preserving radio setup on the selected hosted QEMU only."""
+    output.mkdir(parents=True, exist_ok=True)
+    evidence = {'status': 'FAIL', 'events': []}
+    path = output / 'radio-preparation.json'
+
+    def record(stage, **details):
+        evidence['events'].append(dict(stage=stage, at=datetime.now(timezone.utc).isoformat(), **details))
+        path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding='utf-8')
+
+    def wait_ready():
+        for index in range(attempts):
+            hosted_emulator_serial(device)
+            boot = device.shell('getprop', 'sys.boot_completed', timeout=10).strip()
+            services = {name: device.shell('service', 'check', name, timeout=10).strip()
+                        for name in ('wifi', 'connectivity', 'phone')}
+            ready = boot == '1' and all(re.fullmatch(r'Service\s+\S+:\s+found', value, re.I)
+                                        for value in services.values())
+            record('readiness', attempt=index + 1, bootCompleted=boot, services=services, ready=ready)
+            if ready:
+                return
+            if index + 1 < attempts:
+                time.sleep(2)
+        raise RuntimeError('Emulator boot or Wi-Fi/connectivity/phone services did not become ready')
+
+    def diagnostic(label):
+        result = {}
+        commands = {
+            'wifiOn': ('settings', 'get', 'global', 'wifi_on'),
+            'mobileData': ('settings', 'get', 'global', 'mobile_data'),
+            'wifiDump': ('dumpsys', 'wifi'),
+            'connectivityDump': ('dumpsys', 'connectivity'),
+        }
+        for name, command in commands.items():
+            try:
+                raw = device.shell(*command, timeout=20)
+                if name.endswith('Dump'):
+                    (output / f'{label}-{name}.txt').write_text(raw, encoding='utf-8')
+                    result[name] = f'{label}-{name}.txt'
+                else:
+                    result[name] = raw
+            except AdbTransportError:
+                raise
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                result[name] = {'unavailable': str(error)}
+        try:
+            settings = device.shell('settings', 'list', 'global', timeout=20)
+            rows = re.findall(r'(?m)^(mobile_data\d+)=(.*)\r?$', settings)
+            result['mobileDataSubscriptionRows'] = [{'key': key, 'value': value.strip()} for key, value in rows]
+        except AdbTransportError:
+            raise
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            result['mobileDataBySubscription'] = {'unavailable': str(error)}
+        try:
+            result['gsmStatus'] = hosted_emulator_gsm_status(device)
+        except AdbTransportError:
+            raise
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            result['gsmStatus'] = {'unavailable': str(error), 'response': getattr(error, 'response', None)}
+        record(label, **result)
+
+    try:
+        hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal() or int(sdk) < 26:
+            raise RuntimeError('Actual Android SDK is missing or unsupported')
+        evidence['androidSdk'] = int(sdk)
+        wait_ready()
+        for index in range(2):
+            try:
+                device.shell('svc', 'wifi', 'disable', timeout=30)
+                record('wifi-disable', attempt=index + 1, outcome='success')
+                break
+            except AdbTransportError as error:
+                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
+                raise
+            except RuntimeError as error:
+                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
+                if index != 0 or int(sdk) != 26 or not re.search(r'\bexited 137:', str(error)):
+                    raise
+                diagnostic('wifi-disable-first-failure')
+                hosted_emulator_serial(device)
+                wait_ready()
+            except Exception as error:
+                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
+                raise
+        try:
+            device.shell('svc', 'data', 'disable', timeout=30)
+        except Exception as error:
+            record('mobile-data-disable', outcome='failure', error=str(error))
+            raise
+        record('mobile-data-disable', outcome='success')
+        try:
+            acknowledgement = hosted_emulator_console(device, 'gsm', 'data', 'off')
+        except EmulatorConsoleError as error:
+            record('gsm-data-off', outcome='failure', error=str(error), response=error.response)
+            raise
+        except Exception as error:
+            record('gsm-data-off', outcome='failure', error=str(error))
+            raise
+        record('gsm-data-off', outcome='success', response=acknowledgement)
+        diagnostic('after-radio-commands')
+        evidence['status'] = 'COMMANDS_COMPLETE'
+        record('commands-complete', networkIsolationVerified=False)
+    except Exception as error:
+        evidence['error'] = str(error)
+        record('failure', error=str(error))
+        raise
     return evidence
 
 

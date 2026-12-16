@@ -55,7 +55,8 @@ class FrameJournalC7Test(unittest.TestCase):
             folder.mkdir()
             data = {"profile": "phone-360dp", "pixelSize": "720x1600", "densityDpi": 320,
                     "screenWidthDp": 360, "displayEvidence": {"requestedPixels": [720, 1600],
-                    "observedPixels": [720, 1600], "density": 320}, "sourceCommit": "a" * 40,
+                    "observedPixels": [720, 1600], "density": 320,
+                    "densityReadback": c7.os_qa.parse_android_density("Physical density: 420\nOverride density: 320\n")}, "sourceCommit": "a" * 40,
                     "prHeadCommit": "a" * 40, "apkSha256": "b" * 64,
                     "captureMatrix": list(c7.VARIANTS), "passed": 0, "failed": 0, "captures": []}
             for key, value in (("density", 240), ("observedPixels", [824, 1832])):
@@ -66,6 +67,21 @@ class FrameJournalC7Test(unittest.TestCase):
                 c7.analyze_profile(folder, problems)
                 self.assertTrue(any("display geometry" in problem for problem in problems))
                 data["displayEvidence"][key] = original
+            valid = data["displayEvidence"]["densityReadback"]
+            for good in (valid, c7.os_qa.parse_android_density("Physical density: 320\n")):
+                data["displayEvidence"]["densityReadback"] = good
+                (folder / "capture-manifest.json").write_text(json.dumps(data), encoding="utf-8")
+                problems = []
+                c7.analyze_profile(folder, problems)
+                self.assertFalse(any("actual Android density" in problem for problem in problems))
+            for bad in (None, {**valid, "observedDpi": 240},
+                        {**valid, "raw": "Physical density: 420\nOverride density: 240\n"},
+                        {**valid, "raw": "Physical density: 420\nOverride density: 320\nOverride density: 240\n"}):
+                data["displayEvidence"]["densityReadback"] = bad
+                (folder / "capture-manifest.json").write_text(json.dumps(data), encoding="utf-8")
+                problems = []
+                c7.analyze_profile(folder, problems)
+                self.assertTrue(any("actual Android density" in problem for problem in problems))
 
     def test_report_binds_all_profiles_to_expected_actual_sdk_source_and_apk(self):
         source, apk = "a" * 40, "b" * 64

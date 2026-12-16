@@ -23,6 +23,9 @@ BASE = Path(__file__).resolve().with_name("capture-android-qa.py")
 SPEC = importlib.util.spec_from_file_location("travel_frame_android_qa", BASE)
 qa = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(qa)
+DENSITY_SPEC = importlib.util.spec_from_file_location("body_frame_density_evidence", Path(__file__).resolve().with_name("verify_body_frame_os_qa.py"))
+density_evidence = importlib.util.module_from_spec(DENSITY_SPEC)
+DENSITY_SPEC.loader.exec_module(density_evidence)
 
 ALL_PROFILES = {name: (size, dpi) for name, size, dpi in qa.DESIGN_PROFILES}
 ALL_VARIANTS = {name: (theme, font, scale) for name, theme, font, scale in qa.DESIGN_VARIANTS}
@@ -245,6 +248,11 @@ def android_device_evidence(device, expected_sdk=None):
     return evidence
 
 
+def require_expected_density(readback, expected):
+    if readback["observedDpi"] != expected:
+        raise RuntimeError(f"Android density mismatch: expected {expected}, observed {readback['observedDpi']}")
+
+
 def emulator_preflight(device, output, apk, expected_sdk, expected_source, expected_apk_sha256):
     """Verify a disposable emulator and its network before the app can start."""
     output.mkdir(parents=True, exist_ok=True)
@@ -253,6 +261,7 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
     class RecordingNetworkDevice:
         def __init__(self):
             self.readbacks = {}
+            self.attempt = 0
 
         def shell(self, *command, **kwargs):
             value = device.shell(*command, **kwargs)
@@ -263,6 +272,8 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
             }.get(command)
             if filename is not None:
                 (output / filename).write_text(value, encoding="utf-8")
+                stem, suffix = filename.rsplit(".", 1)
+                (output / f"{stem}-{self.attempt:02d}.{suffix}").write_text(value, encoding="utf-8")
             return value
 
     try:
@@ -281,10 +292,12 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
             raise RuntimeError("Preflight refuses a physical Android device")
         evidence.update(androidDevice=android_device_evidence(device, expected_sdk),
                         sourceCommit=expected_source, apkSha256=apk_sha)
-        device.shell("svc", "wifi", "disable")
-        device.shell("svc", "data", "disable")
+        evidence["radioPreparation"] = qa.prepare_hosted_emulator_radios(device, output / "radio-preflight")
         network_device = RecordingNetworkDevice()
+        evidence["networkAttempts"] = []
+        consecutive_verified = 0
         for attempt in range(20):
+            network_device.attempt = attempt + 1
             network = qa.inspect_project_capture_network(network_device)
             wifi_dump = network_device.readbacks.get(("dumpsys", "wifi"), "")
             connectivity = network_device.readbacks.get(("dumpsys", "connectivity"), "")
@@ -294,14 +307,43 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
             network["wifiServiceExactDisabled"] = [state.lower() for state in wifi_states] == ["disabled"]
             network["uniqueDefaultNetworkHeader"] = len(defaults) == 1
             network["uniqueCurrentNetworksHeader"] = len(current_headers) == 1
+            network["defaultNetworkExactlyNone"] = [state.strip().lower() for state in defaults] == ["none"]
+            console_error = None
+            try:
+                gsm = qa.hosted_emulator_gsm_status(device)
+            except qa.AdbTransportError:
+                raise
+            except qa.EmulatorConsoleError as error:
+                console_error = error
+                gsm = {"raw": error.response, "dataState": "unknown",
+                       "dataStateUnambiguous": False, "error": str(error)}
+            network["gsmStatus"] = gsm
+            network["gsmDataUnregistered"] = (gsm.get("dataStateUnambiguous") is True
+                                               and gsm.get("dataState") in ("unregistered", "off"))
             network["verified"] = (network.get("verified") is True and network["wifiServiceExactDisabled"]
                                    and network["uniqueDefaultNetworkHeader"]
-                                   and network["uniqueCurrentNetworksHeader"])
+                                   and network["uniqueCurrentNetworksHeader"]
+                                   and network["defaultNetworkExactlyNone"]
+                                   and network["gsmDataUnregistered"])
             evidence["networkInspection"] = network
+            evidence["networkAttempts"].append({"attempt": attempt + 1,
+                                                "at": datetime.now(timezone.utc).isoformat(),
+                                                "inspection": network})
+            (output / "emulator-preflight.json").write_text(
+                json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            if console_error is not None:
+                raise RuntimeError("GSM status console response rejected") from console_error
             if network.get("verified") is True:
+                consecutive_verified += 1
+            else:
+                consecutive_verified = 0
+            if consecutive_verified == 2:
                 evidence.update(wifiEnabled=False, wifiServiceDisabled=True,
                                 mobileDataEnabled=False, activeDefaultNetwork="none",
                                 noCurrentNetworks=True, verifiedBeforeAppLaunch=True,
+                                networkStableObservations=2,
+                                networkScope="Two observations before app launch; continuous isolation not proven",
                                 status="PASS")
                 break
             if attempt < 19:
@@ -386,7 +428,7 @@ def main():
         "integrationStage": "Frame Journal C7 — 24 theme/font/width combinations",
         "apkSha256": hashlib.sha256(args.apk.read_bytes()).hexdigest(),
         "capturedAt": datetime.now(timezone.utc).isoformat(),
-        "syntheticData": "Local-only offline sample; cards 1/2/3; no production login, purchase, cloud or private media",
+        "syntheticData": "Local-only synthetic sample; network state observed before app launch only; cards 1/2/3; no production login, purchase, cloud or private media",
         "unverified": ["Pixel-identical to Drive reference", "Real body photos", "TalkBack speech order", "Live Play Billing", "Video render equivalence"],
         "captures": [],
     }
@@ -405,6 +447,9 @@ def main():
         device.shell("wm", "size", size)
         device.shell("wm", "density", density)
         manifest["displayEvidence"] = qa.wait_for_visual_profile(device, size, density)
+        readback = density_evidence.parse_android_density(device.shell("wm", "density"))
+        manifest["displayEvidence"]["densityReadback"] = readback
+        require_expected_density(readback, density)
         for variant in C7_VARIANTS:
             theme, font, scale = ALL_VARIANTS[variant]
             directory = output / variant

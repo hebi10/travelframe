@@ -29,6 +29,13 @@ def valid_png(width=1, height=1):
 
 
 class FixedEvidenceCoverageTest(unittest.TestCase):
+    def test_native_duration_matches_single_frame_tolerance(self):
+        tolerance = 1 / 30 + 0.0001
+        for value in (0.3, 0.3 + tolerance - 1e-12, 0.3 - tolerance + 1e-12):
+            self.assertTrue(audit.valid_native_duration(value), value)
+        for value in (0.3 + tolerance + 1e-6, 0.3 - tolerance - 1e-6, None, float("nan"), True):
+            self.assertFalse(audit.valid_native_duration(value), value)
+
     def fixture(self, root):
         native, stage6 = root / "native", root / "stage6"
         native.mkdir()
