@@ -229,6 +229,7 @@ class CaptureHelpersTest(unittest.TestCase):
         uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
         uri = 'file://' + uri_dir + '/123-demo.mp4'
         device = Mock()
+        device.prefix = ['adb', '-s', 'emulator-5554']
         def shell(*args, **kwargs):
             if args == ('getprop', 'ro.kernel.qemu'): return '1'
             if args == ('getprop', 'ro.build.version.sdk'): return '26'
@@ -241,16 +242,27 @@ class CaptureHelpersTest(unittest.TestCase):
             if args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c'):
                 self.assertEqual(args[5:], ('qa-fd-diagnostic', uri_dir + '/123-demo.mp4', './files/made-videos/123-demo.mp4'))
                 self.assertEqual(kwargs.get('timeout'), 10)
-                self.assertIn('readlink /proc/self/fd/3', args[4])
-                self.assertIn('readlink /proc/self/fd/4', args[4])
+                self.assertIn('readlink "/proc/$$/fd/3"', args[4])
+                self.assertIn('readlink "/proc/$$/fd/4"', args[4])
+                self.assertIn('readlink /proc/self/fd/0 <&3', args[4])
+                self.assertIn('readlink /proc/self/fd/0 <&4', args[4])
+                self.assertIn("stat -L -c '%d:%i'", args[4])
                 self.assertNotIn('readlink -f', args[4])
                 self.assertNotIn('cat ', args[4])
-                return '10123\n' + uri_dir + '/123-demo.mp4\n' + uri_dir + '/123-demo.mp4\n12:345\n12:345\n'
+                path = uri_dir + '/123-demo.mp4'
+                values = [('parent3Link', path), ('parent4Link', path), ('parent3Stat', '12:345'),
+                          ('parent4Stat', '12:345'), ('stdin3Link', path), ('stdin4Link', path),
+                          ('stdin3Stat', '12:345'), ('stdin4Stat', '12:345')]
+                return '10123\n' + ''.join(value + '\nBF_' + label + ':0\n' for label, value in values)
             raise AssertionError(f'unexpected command {args!r}')
         device.shell.side_effect = shell
         evidence = {}
-        with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
-            qa.read_private_video(device, uri, app, evidence)
+        probe = subprocess.CompletedProcess([], 37, b'BF\x00\n\r\xff', b'BF_QA_STDERR\n')
+        with patch.object(qa.subprocess, 'run', return_value=probe) as run:
+            with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
+                qa.read_private_video(device, uri, app, evidence)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][:5], ['adb', '-s', 'emulator-5554', 'shell', '-T'])
         self.assertEqual(evidence['status'], 'rejected')
         self.assertEqual(evidence['androidSdk'], 26)
         self.assertEqual(evidence['appUid'], 10123)
@@ -262,6 +274,7 @@ class CaptureHelpersTest(unittest.TestCase):
                             for entry in diagnostic['entries']))
         self.assertEqual(diagnostic['fdEvidence']['status'], 'observed')
         self.assertFalse(diagnostic['fdEvidence']['authorizesRead'])
+        self.assertTrue(all(diagnostic['adbShellProbe'][key] for key in ('binaryStdout', 'stderrSeparated', 'exitCodePreserved')))
         self.assertFalse(any('readlink' in call.args for call in device.shell.call_args_list))
         device.run.assert_not_called()
 
@@ -300,6 +313,7 @@ class CaptureHelpersTest(unittest.TestCase):
         app = '/data/data/com.haebi.photoguide'
         uri = 'file:///data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
         device = Mock()
+        device.prefix = ['adb', '-s', 'emulator-5554']
         def shell(*args, **kwargs):
             if args == ('getprop', 'ro.kernel.qemu'): return '1'
             if args == ('getprop', 'ro.build.version.sdk'): return '26'
@@ -313,8 +327,10 @@ class CaptureHelpersTest(unittest.TestCase):
             raise AssertionError(f'unexpected command {args!r}')
         device.shell.side_effect = shell
         evidence = {}
-        with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
-            qa.read_private_video(device, uri, app, evidence)
+        probe = subprocess.CompletedProcess([], 37, b'BF\x00\n\r\xff', b'BF_QA_STDERR\n')
+        with patch.object(qa.subprocess, 'run', return_value=probe):
+            with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
+                qa.read_private_video(device, uri, app, evidence)
         diagnostic = evidence['metadataDiagnostic']
         self.assertEqual(diagnostic['status'], 'incomplete')
         self.assertEqual(diagnostic['fdEvidence']['status'], 'incomplete')
@@ -356,6 +372,73 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertEqual(diagnostic['status'], 'incomplete')
         device.shell.assert_called_once_with('getprop', 'ro.kernel.qemu')
         device.run.assert_not_called()
+
+    def test_fd_parent_and_stdin_results_remain_separate_when_parent_link_fails(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_root = '/data/user/0/com.haebi.photoguide'
+        path = uri_root + '/files/made-videos/123-demo.mp4'
+        entries = []
+        for component in ('root', 'files', 'videos', 'file'):
+            for scope in ('uri', 'app', 'relative'):
+                entries.append(dict(scope=scope, component=component, operation='ls', status='ok',
+                                    output=('-rw-------' if component == 'file' else 'drwx------') + ' synthetic'))
+                entries.append(dict(scope=scope, component=component, operation='stat', status='ok',
+                                    output='12:345:' + ('8180' if component == 'file' else '41c0') + ':10123:1:4096'))
+        device = Mock()
+        device.prefix = ['adb', '-s', 'emulator-5554']
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.kernel.qemu'): return '1'
+            if args == ('getprop', 'ro.build.version.sdk'): return '26'
+            if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+            if args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c'):
+                values = [('parent3Link', None), ('parent4Link', path), ('parent3Stat', '12:345'),
+                          ('parent4Stat', '12:345'), ('stdin3Link', path), ('stdin4Link', path),
+                          ('stdin3Stat', '12:345'), ('stdin4Stat', '12:345')]
+                return '10123\n' + ''.join((value + '\n' if value else '') + 'BF_' + label + (':0\n' if value else ':1\n') for label, value in values)
+            raise AssertionError(f'unexpected command {args!r}')
+        device.shell.side_effect = shell
+        diagnostic = {'status': 'completed', 'entries': entries}
+        probe = subprocess.CompletedProcess([], 37, b'BF\x00\n\r\xff', b'BF_QA_STDERR\n')
+        with patch.object(qa.subprocess, 'run', return_value=probe):
+            qa.collect_private_video_fd_metadata(device, uri_root, app, '123-demo.mp4', 10123, 26, diagnostic)
+        self.assertEqual(diagnostic['status'], 'incomplete')
+        self.assertEqual(diagnostic['fdEvidence']['results']['parent3Link']['status'], 'error')
+        self.assertEqual(diagnostic['fdEvidence']['results']['stdin3Link']['value'], path)
+        device.run.assert_not_called()
+
+    def test_adb_binary_probe_failure_blocks_fd_and_reports_each_capability(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_root = '/data/user/0/com.haebi.photoguide'
+        entries = []
+        for component in ('root', 'files', 'videos', 'file'):
+            for scope in ('uri', 'app', 'relative'):
+                entries.append(dict(scope=scope, component=component, operation='ls', status='ok',
+                                    output=('-rw-------' if component == 'file' else 'drwx------') + ' synthetic'))
+                entries.append(dict(scope=scope, component=component, operation='stat', status='ok',
+                                    output='12:345:' + ('8180' if component == 'file' else '41c0') + ':10123:1:4096'))
+        cases = [(b'BF\x00\r\n\r\xff', b'BF_QA_STDERR\n', 37, 'binaryStdout'),
+                 (b'BF\x00\n\r\xff', b'wrong', 37, 'stderrSeparated'),
+                 (b'BF\x00\n\r\xffBF_QA_STDERR\n', b'BF_QA_STDERR\n', 37, 'stderrSeparated'),
+                 (b'BF\x00\n\r\xff', b'BF_QA_STDERR\n', 0, 'exitCodePreserved')]
+        for stdout, stderr, code, failed_key in cases:
+            with self.subTest(failed_key=failed_key):
+                device = Mock()
+                device.prefix = ['adb', '-s', 'emulator-5554']
+                def shell(*args):
+                    if args == ('getprop', 'ro.kernel.qemu'): return '1'
+                    if args == ('getprop', 'ro.build.version.sdk'): return '26'
+                    if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+                    raise AssertionError(f'unexpected command {args!r}')
+                device.shell.side_effect = shell
+                diagnostic = {'status': 'completed', 'entries': entries}
+                probe = subprocess.CompletedProcess([], code, stdout, stderr)
+                with patch.object(qa.subprocess, 'run', return_value=probe):
+                    qa.collect_private_video_fd_metadata(device, uri_root, app, '123-demo.mp4', 10123, 26, diagnostic)
+                self.assertEqual(diagnostic['status'], 'incomplete')
+                self.assertFalse(diagnostic['adbShellProbe'][failed_key])
+                self.assertEqual(diagnostic['fdEvidence']['status'], 'skipped')
+                self.assertFalse(any(call.args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c') for call in device.shell.call_args_list))
+                device.run.assert_not_called()
 
     def test_invalid_sdk_or_app_uid_blocks_all_path_access(self):
         app = '/data/data/com.haebi.photoguide'

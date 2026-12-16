@@ -1677,7 +1677,7 @@ def collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, ev
 def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk, diagnostic):
     """Open two fixture paths without reading bytes; collect FD metadata only."""
     fd = dict(status='pending', authorizesRead=False,
-              statSemantics='Whether stat follows the proc FD link is unverified')
+              statSemantics='stat -L requested; tool support and FD behavior require device verification')
     diagnostic['fdEvidence'] = fd
     entries = diagnostic['entries']
     try:
@@ -1710,6 +1710,36 @@ def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk,
             fd.update(status='skipped', reason='path identity or owner mismatch')
             diagnostic['status'] = 'incomplete'
             return
+
+    if sdk == 26:
+        # Fixed synthetic bytes only: this does not open or read any app file.
+        probe = dict(status='checking', authorizesRead=False)
+        diagnostic['adbShellProbe'] = probe
+        expected_stdout = b'BF\x00\n\r\xff'
+        expected_stderr = b'BF_QA_STDERR\n'
+        payload = r"printf 'BF\000\012\015\377'; printf 'BF_QA_STDERR\n' >&2; exit 37"
+        try:
+            prefix = device.prefix
+            if not isinstance(prefix, list) or not (prefix == ['adb'] or
+                    (len(prefix) == 3 and prefix[:2] == ['adb', '-s'] and isinstance(prefix[2], str) and prefix[2])):
+                raise ValueError('ADB target is not verified')
+            process = subprocess.run([*prefix, 'shell', '-T', shlex.join(['sh', '-c', payload])],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            probe.update(binaryStdout=process.stdout == expected_stdout,
+                         stderrSeparated=(process.stderr == expected_stderr and expected_stderr not in process.stdout),
+                         exitCodePreserved=process.returncode == 37,
+                         stdoutBytes=len(process.stdout), stderrBytes=len(process.stderr),
+                         observedExitCode=process.returncode)
+            probe['status'] = ('verified' if all(probe[key] for key in
+                               ('binaryStdout', 'stderrSeparated', 'exitCodePreserved')) else 'unverified')
+        except Exception:
+            probe.update(status='unverified', binaryStdout=False, stderrSeparated=False,
+                         exitCodePreserved=False, error='ADB synthetic probe failed')
+        if probe['status'] != 'verified':
+            fd.update(status='skipped', reason='ADB binary transport not verified')
+            diagnostic['status'] = 'incomplete'
+            return
+
     uri_path = uri_root + '/files/made-videos/' + name
     relative = './files/made-videos/' + name
     # The shell source is constant; only separately quoted positional arguments
@@ -1717,24 +1747,49 @@ def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk,
     source = ("id -u || exit 70\n"
               "exec 3<\"$1\" || exit 71\n"
               "exec 4<\"$2\" || exit 72\n"
-              "readlink /proc/self/fd/3 3<&3 4<&4 || exit 73\n"
-              "readlink /proc/self/fd/4 3<&3 4<&4 || exit 74\n"
-              "stat -c '%d:%i' /proc/self/fd/3 3<&3 4<&4 || exit 75\n"
-              "stat -c '%d:%i' /proc/self/fd/4 3<&3 4<&4 || exit 76")
+              "readlink \"/proc/$$/fd/3\"; printf 'BF_parent3Link:%s\\n' \"$?\"\n"
+              "readlink \"/proc/$$/fd/4\"; printf 'BF_parent4Link:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' \"/proc/$$/fd/3\"; printf 'BF_parent3Stat:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' \"/proc/$$/fd/4\"; printf 'BF_parent4Stat:%s\\n' \"$?\"\n"
+              "readlink /proc/self/fd/0 <&3; printf 'BF_stdin3Link:%s\\n' \"$?\"\n"
+              "readlink /proc/self/fd/0 <&4; printf 'BF_stdin4Link:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' /proc/self/fd/0 <&3; printf 'BF_stdin3Stat:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' /proc/self/fd/0 <&4; printf 'BF_stdin4Stat:%s\\n' \"$?\"")
     try:
         output = device.shell('run-as', PACKAGE, 'sh', '-c', source,
                               'qa-fd-diagnostic', uri_path, relative, timeout=10)
         lines = output.splitlines()
         allowed = {f'/data/data/{PACKAGE}/files/made-videos/{name}',
                    f'/data/user/0/{PACKAGE}/files/made-videos/{name}'}
-        if (len(lines) != 5 or lines[0] != str(uid) or lines[1] not in allowed or lines[2] not in allowed
-                or not re.fullmatch(r'[0-9]+:[0-9]+', lines[3])
-                or not re.fullmatch(r'[0-9]+:[0-9]+', lines[4])):
-            fd.update(status='incomplete', error='Unverified FD output; raw output omitted')
+        labels = ('parent3Link', 'parent4Link', 'parent3Stat', 'parent4Stat',
+                  'stdin3Link', 'stdin4Link', 'stdin3Stat', 'stdin4Stat')
+        if not lines or lines[0] != str(uid):
+            raise ValueError('FD process UID is unverified')
+        results, pending = {}, []
+        for line in lines[1:]:
+            marker = re.fullmatch(r'BF_([A-Za-z0-9]+):([0-9]+)', line)
+            if not marker:
+                pending.append(line)
+                continue
+            label, code = marker[1], int(marker[2])
+            if len(results) >= len(labels) or label != labels[len(results)]:
+                raise ValueError('Unexpected FD output markers')
+            if code:
+                results[label] = dict(status='error', exitCode=code)
+            elif len(pending) == 1 and ((label.endswith('Link') and pending[0] in allowed) or
+                                        (label.endswith('Stat') and re.fullmatch(r'[0-9]+:[0-9]+', pending[0]))):
+                results[label] = dict(status='ok', value=pending[0])
+            else:
+                results[label] = dict(status='error', error='Unverified output omitted')
+            pending = []
+        if len(results) != len(labels) or pending:
+            raise ValueError('Incomplete FD output')
+        fd['results'] = results
+        if any(item['status'] != 'ok' for item in results.values()):
+            fd['status'] = 'incomplete'
             diagnostic['status'] = 'incomplete'
-            return
-        fd.update(status='observed', uriFdTarget=lines[1], relativeFdTarget=lines[2],
-                  uriFdStat=lines[3], relativeFdStat=lines[4])
+        else:
+            fd['status'] = 'observed'
     except Exception as error:
         # Error output may contain a resolved external path; do not log it.
         match = re.search(r'\bexited (\d+)\b', str(error))
