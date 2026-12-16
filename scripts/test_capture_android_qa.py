@@ -382,7 +382,7 @@ class CaptureScenarioTest(unittest.TestCase):
             trust=root/'trust.json';trust.write_text(json.dumps({'clientMatch':True,'apkSha256':'exact-reviewed-hash'}))
             argv=['capture-android-qa.py','--apk',str(apk),'--output',str(root/'captures'),'--trust-manifest',str(trust)]
             if scenario is not None:argv+=['--scenario',scenario]
-            with patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',return_value=[]) as failures,patch.object(qa,'video_smoke',return_value=[]) as videos:
+            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}),patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',return_value=[]) as failures,patch.object(qa,'video_smoke',return_value=[]) as videos:
                 qa.main()
                 manifest=json.loads((root/'captures/capture-manifest.json').read_text())
                 files=sorted(str(path.relative_to(root/'captures')) for path in (root/'captures').rglob('*') if path.is_file())
@@ -403,7 +403,7 @@ class CaptureScenarioTest(unittest.TestCase):
         self.assertEqual(sum(call.args==('settings','put','system','font_scale','1.3') for call in device.shell.call_args_list),2)
         self.assertIn('mobile/device.txt',files);self.assertIn('tablet/device.txt',files)
         device.run.assert_any_call('install','-r','-g',unittest.mock.ANY)
-        device.shell.assert_any_call('svc','wifi','disable');device.shell.assert_any_call('svc','data','disable')
+        device.shell.assert_any_call('svc','wifi','disable',timeout=30);device.shell.assert_any_call('svc','data','disable')
 
     def test_default_all_matches_explicit_all_existing_capture_flow(self):
         default=self.run_scenario();explicit=self.run_scenario('all')
@@ -530,10 +530,10 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
         self.assertTrue(qa.inspect_project_capture_network(device)['verified'])
         changes = [
             (('settings', 'get', 'global', 'wifi_on'), '1'),
-            (('settings', 'get', 'global', 'mobile_data'), '1'),
-            (('settings', 'get', 'global', 'mobile_data'), 'null'),
-            (('settings', 'list', 'global'), 'mobile_data1=1\n'),
-            (('settings', 'list', 'global'), 'mobile_data1=null\n'),
+            (('settings', 'get', 'global', 'mobile_data'), ''),
+            (('settings', 'get', 'global', 'mobile_data'), 'unexpected'),
+            (('settings', 'list', 'global'), 'mobile_data=1\nmobile_data1=0\n'),
+            (('settings', 'list', 'global'), 'mobile_data1=unexpected\n'),
             (('settings', 'list', 'global'), 'mobile_data1=0\nmobile_data1=1\n'),
             (('dumpsys', 'wifi'), 'Wi-Fi is enabled\n'),
             (('dumpsys', 'connectivity'), 'Active default network: 100\nCurrent Networks:\n  NetworkAgentInfo{100}\nNetwork Requests:\n'),
@@ -548,8 +548,69 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
         outputs[('settings', 'get', 'global', 'mobile_data')] = 'null\n'
         unknown = qa.inspect_project_capture_network(device)
         self.assertEqual(unknown['mobileDataSettingRaw'], 'null\n')
-        self.assertFalse(unknown['mobileDataSettingOff'])
-        self.assertFalse(unknown['verified'])
+        self.assertIsNone(unknown['mobileDataSettingOff'])
+        self.assertEqual(unknown['mobileDataSettingStatus'], 'unknown')
+        self.assertTrue(unknown['verified'])
+        outputs[('settings', 'get', 'global', 'mobile_data')] = '1\n'
+        outputs[('settings', 'list', 'global')] = 'mobile_data1=1\n'
+        enabled = qa.inspect_project_capture_network(device)
+        self.assertTrue(enabled['verified'])
+        self.assertFalse(enabled['mobileDataSettingOff'])
+        self.assertEqual(enabled['mobileDataSettingStatus'], 'on')
+        self.assertEqual(enabled['subscriptionSettingsStatus'], 'observed-on')
+
+    def test_current_networks_requires_a_complete_known_next_section(self):
+        outputs = {
+            ('settings', 'get', 'global', 'wifi_on'): '0\n',
+            ('settings', 'get', 'global', 'mobile_data'): '0\n',
+            ('settings', 'list', 'global'): 'mobile_data1=0\n',
+            ('dumpsys', 'wifi'): 'Wi-Fi is disabled\n',
+        }
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kwargs: outputs[args]
+        # Android 8 / API 26 and current AOSP formats, including CRLF output.
+        for ending, expected in [('Network Requests:\n', 'Network Requests:'),
+                                 ('Status for known UIDs:\n', 'Status for known UIDs:'),
+                                 ('Status for known UIDs:\r\n', 'Status for known UIDs:')]:
+            outputs[('dumpsys', 'connectivity')] = 'Active default network: none\nCurrent Networks:\n\n' + ending
+            with self.subTest(ending=ending):
+                evidence = qa.inspect_project_capture_network(device)
+                self.assertTrue(evidence['verified'])
+                self.assertTrue(evidence['currentNetworksParsed'])
+                self.assertEqual(evidence['currentNetworksNextSection'], expected)
+        for ending in ['', '\n', '   \n', 'Network Requests', 'Network Requests:',
+                       'Status for known UIDs:', 'Unknown Section:\n', '  Network Requests:\n',
+                       '  NetworkAgentInfo{ VPN }\n']:
+            outputs[('dumpsys', 'connectivity')] = 'Active default network: none\nCurrent Networks:\n' + ending
+            with self.subTest(truncated_or_unknown=ending):
+                evidence = qa.inspect_project_capture_network(device)
+                self.assertFalse(evidence['verified'])
+                self.assertFalse(evidence['currentNetworksParsed'])
+                self.assertIsNone(evidence['currentNetworksNextSection'])
+        outputs[('dumpsys', 'connectivity')] = (
+            'Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\n'
+            'Status for known UIDs:\n')
+        self.assertFalse(qa.inspect_project_capture_network(device)['verified'])
+
+    def test_missing_subscription_keys_are_unknown_not_proof_they_are_off(self):
+        outputs = {
+            ('settings', 'get', 'global', 'wifi_on'): '0\n',
+            ('settings', 'get', 'global', 'mobile_data'): '0\n',
+            ('settings', 'list', 'global'): 'wifi_on=0\nmobile_data=0\n',
+            ('dumpsys', 'wifi'): 'Wi-Fi is disabled\n',
+            ('dumpsys', 'connectivity'): 'Active default network: none\nCurrent Networks:\nNetwork Requests:\n',
+        }
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kwargs: outputs[args]
+        evidence = qa.inspect_project_capture_network(device)
+        self.assertTrue(evidence['verified'])
+        self.assertIsNone(evidence['subscriptionSettingsOff'])
+        self.assertEqual(evidence['subscriptionSettingsStatus'], 'unknown')
+        self.assertIn('absence does not verify all subscriptions', evidence['subscriptionSettingsScope'])
+        outputs[('settings', 'list', 'global')] = 'mobile_data1=0\n'
+        evidence = qa.inspect_project_capture_network(device)
+        self.assertTrue(evidence['subscriptionSettingsOff'])
+        self.assertEqual(evidence['subscriptionSettingsStatus'], 'observed-off')
 
     def test_multi_project_fixture_is_local_only_and_preserves_three_originals(self):
         values = self.fixture()
@@ -926,7 +987,7 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
             argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(folder / 'out'),
                     '--trust-manifest', str(trust), '--scenario', 'project-capture']
             with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
-                    patch.object(qa, 'verify_project_capture_emulator'), patch.object(
+                    patch.object(qa, 'verify_project_capture_emulator'), patch.object(qa, 'disable_wifi_for_android_qa'), patch.object(
                         qa, 'wait_for_project_capture_network_off', return_value={'verified': False, 'noCurrentNetworks': False}):
                 with self.assertRaisesRegex(RuntimeError, 'network isolation could not be verified'):
                     qa.main()
@@ -951,6 +1012,7 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
                     '--trust-manifest', str(trust), '--scenario', 'project-capture']
             with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
                     patch.object(qa, 'verify_project_capture_emulator') as guard, \
+                    patch.object(qa, 'disable_wifi_for_android_qa'), \
                     patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
                     patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
                     patch.object(qa, 'recover_launcher_anr', return_value={}), \
@@ -984,6 +1046,7 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
                     '--trust-manifest', str(trust), '--scenario', 'project-capture']
             with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
                     patch.object(qa, 'verify_project_capture_emulator'), \
+                    patch.object(qa, 'disable_wifi_for_android_qa'), \
                     patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
                     patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
                     patch.object(qa, 'recover_launcher_anr', return_value={}), \
@@ -1020,6 +1083,7 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
                     '--trust-manifest', str(trust), '--scenario', 'project-capture']
             with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
                     patch.object(qa, 'verify_project_capture_emulator'), \
+                    patch.object(qa, 'disable_wifi_for_android_qa'), \
                     patch.object(qa, 'wait_for_project_capture_network_off', return_value={'verified': True}), \
                     patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
                     patch.object(qa, 'recover_launcher_anr', return_value={}), \
@@ -1311,53 +1375,97 @@ class HostedEmulatorRadioTest(unittest.TestCase):
                 self.assertEqual(status['dataState'], 'unknown')
                 self.assertFalse(status['dataStateUnambiguous'])
 
-    def test_only_api26_wifi_exit_137_has_one_evidenced_retry(self):
-        for sdk, outcomes, expected_count, success in [
-            ('26', ['137', 'success'], 2, True), ('26', ['137', '137'], 2, False),
-            ('35', ['137'], 1, False), ('26', ['other'], 1, False), ('26', ['disconnected'], 1, False),
-        ]:
-            with self.subTest(sdk=sdk, outcomes=outcomes), tempfile.TemporaryDirectory() as tmp:
-                device = Mock()
-                wifi_attempts = []
-                def shell(*args, **kwargs):
-                    if args == ('getprop', 'ro.build.version.sdk'):
-                        return sdk
-                    if args == ('getprop', 'sys.boot_completed'):
-                        return '1'
-                    if args[:2] == ('service', 'check'):
-                        return f'Service {args[2]}: found'
-                    if args == ('svc', 'wifi', 'disable'):
-                        outcome = outcomes[len(wifi_attempts)]
-                        wifi_attempts.append(outcome)
-                        if outcome == '137':
-                            raise RuntimeError('adb shell exited 137: no output')
-                        if outcome == 'other':
-                            raise RuntimeError('adb shell exited 1: denied')
-                        if outcome == 'disconnected':
-                            raise qa.AdbTransportError('emulator disconnected')
-                        return ''
-                    if args == ('settings', 'list', 'global'):
-                        return 'mobile_data1=0\n'
-                    if args[:3] == ('settings', 'get', 'global'):
-                        return '0\n'
-                    return ''
-                device.shell.side_effect = shell
-                gsm = {'raw': 'gsm data state: unregistered\nOK\n', 'dataState': 'unregistered', 'dataStateUnambiguous': True}
-                with patch.object(qa, 'hosted_emulator_serial', return_value='emulator-5554'), \
-                        patch.object(qa, 'hosted_emulator_console', return_value='OK\n'), \
-                        patch.object(qa, 'hosted_emulator_gsm_status', return_value=gsm), patch.object(qa.time, 'sleep'):
-                    if success:
-                        result = qa.prepare_hosted_emulator_radios(device, Path(tmp), attempts=1)
-                        self.assertEqual(result['status'], 'COMMANDS_COMPLETE')
-                    else:
-                        with self.assertRaises(RuntimeError):
-                            qa.prepare_hosted_emulator_radios(device, Path(tmp), attempts=1)
-                self.assertEqual(len(wifi_attempts), expected_count)
-                proof = json.loads((Path(tmp) / 'radio-preparation.json').read_text(encoding='utf-8'))
-                self.assertTrue(all(event.get('at') for event in proof['events']))
-                if sdk == '26' and outcomes[0] == '137':
-                    self.assertIn('wifi-disable-first-failure', [event['stage'] for event in proof['events']])
-                    self.assertTrue((Path(tmp) / 'wifi-disable-first-failure-connectivityDump.txt').exists())
+    def test_api26_wifi_root_is_limited_to_one_hosted_debug_emulator_command(self):
+        replies = {('getprop', 'ro.kernel.qemu'): '1', ('getprop', 'ro.build.type'): 'userdebug',
+                   ('getprop', 'ro.debuggable'): '1'}
+        device = Mock(prefix=['adb'])
+        device.shell.side_effect = lambda *args, **kwargs: replies.get(args, '')
+        device.run.return_value = 'device'
+        with patch.dict(qa.os.environ, self.environment, clear=True):
+            qa.disable_wifi_for_android_qa(device, '26')
+        device.shell.assert_any_call('su', '0', 'svc', 'wifi', 'disable', timeout=30)
+        for key, value in [(('getprop', 'ro.kernel.qemu'), '0'), (('getprop', 'ro.build.type'), 'user'),
+                           (('getprop', 'ro.debuggable'), '0')]:
+            device.reset_mock()
+            previous, replies[key] = replies[key], value
+            with self.subTest(key=key), patch.dict(qa.os.environ, self.environment, clear=True), self.assertRaises(RuntimeError):
+                qa.disable_wifi_for_android_qa(device, '26')
+            self.assertFalse(any(item.args[:1] == ('su',) for item in device.shell.call_args_list))
+            replies[key] = previous
+        device.reset_mock()
+        with patch.dict(qa.os.environ, {}, clear=True), self.assertRaises(RuntimeError):
+            qa.disable_wifi_for_android_qa(device, '26')
+        device.shell.assert_not_called()
+        device.reset_mock()
+        with patch.dict(qa.os.environ, {'GITHUB_WORKFLOW': 'Body Frame native device QA'}, clear=True):
+            qa.disable_wifi_for_android_qa(device)
+        device.shell.assert_called_once_with('svc', 'wifi', 'disable', timeout=30)
+
+    def test_failed_api26_su_is_recorded_once_without_unprivileged_retry(self):
+        device = Mock()
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.build.version.sdk'): return '26'
+            if args == ('getprop', 'ro.build.type'): return 'userdebug'
+            if args in [('getprop', 'ro.debuggable'), ('getprop', 'sys.boot_completed')]: return '1'
+            if args[:2] == ('service', 'check'): return f'Service {args[2]}: found'
+            if args == ('su', '0', 'svc', 'wifi', 'disable'): raise RuntimeError('su unavailable')
+            return ''
+        device.shell.side_effect = shell
+        with tempfile.TemporaryDirectory() as tmp, patch.object(qa, 'hosted_emulator_serial', return_value='emulator-5554'), \
+                patch.object(qa, 'hosted_emulator_gsm_status', return_value={'dataState': 'unknown'}):
+            with self.assertRaisesRegex(RuntimeError, 'su unavailable'):
+                qa.prepare_hosted_emulator_radios(device, Path(tmp), attempts=1)
+            proof = json.loads((Path(tmp) / 'radio-preparation.json').read_text(encoding='utf-8'))
+            self.assertIn('wifi-disable-failure', [event['stage'] for event in proof['events']])
+            self.assertTrue((Path(tmp) / 'wifi-disable-failure-connectivityDump.txt').exists())
+        self.assertEqual(sum(item.args == ('su', '0', 'svc', 'wifi', 'disable') for item in device.shell.call_args_list), 1)
+        self.assertFalse(any(item.args == ('svc', 'wifi', 'disable') for item in device.shell.call_args_list))
+
+    def test_airplane_mode_is_hosted_api35_only_and_does_not_claim_offline(self):
+        device = Mock(prefix=['adb'])
+        replies = {('getprop', 'ro.kernel.qemu'): '1', ('getprop', 'ro.build.version.sdk'): '35',
+                   ('settings', 'get', 'global', 'airplane_mode_on'): '0\n',
+                   ('cmd', 'connectivity', 'airplane-mode', 'enable'): '',
+                   ('cmd', 'connectivity', 'airplane-mode'): 'enabled\n'}
+        device.shell.side_effect = lambda *args, **kwargs: replies[args]
+        device.run.return_value = 'device'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(qa.os.environ, self.environment, clear=True):
+            proof = qa.enable_hosted_emulator_airplane_mode(device, Path(tmp))
+            self.assertEqual(proof['status'], 'COMMAND_CONFIRMED')
+            self.assertFalse(proof['networkIsolationVerified'])
+            self.assertTrue((Path(tmp) / 'airplane-mode-attempt.json').is_file())
+        replies[('getprop', 'ro.build.version.sdk')] = '26'
+        device.reset_mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(qa.os.environ, self.environment, clear=True), self.assertRaises(RuntimeError):
+            qa.enable_hosted_emulator_airplane_mode(device, Path(tmp))
+        self.assertFalse(any(item.args[:2] == ('cmd', 'connectivity') for item in device.shell.call_args_list))
+        replies[('getprop', 'ro.build.version.sdk')] = '35'
+        replies[('cmd', 'connectivity', 'airplane-mode')] = 'disabled\n'
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(qa.os.environ, self.environment, clear=True):
+            with self.assertRaisesRegex(RuntimeError, 'status was not confirmed'):
+                qa.enable_hosted_emulator_airplane_mode(device, Path(tmp))
+            proof = json.loads((Path(tmp) / 'airplane-mode-attempt.json').read_text(encoding='utf-8'))
+            self.assertEqual(proof['status'], 'FAIL')
+            self.assertFalse(proof['networkIsolationVerified'])
+        device.reset_mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(qa.os.environ, {}, clear=True), self.assertRaises(RuntimeError):
+            qa.enable_hosted_emulator_airplane_mode(device, Path(tmp))
+        device.shell.assert_not_called()
+
+    def test_project_network_verification_needs_two_consecutive_gsm_and_network_reads(self):
+        offline = {'verified': True}
+        gsm = {'raw': 'gsm data state: unregistered\nOK\n', 'dataState': 'unregistered', 'dataStateUnambiguous': True}
+        with patch.object(qa, 'inspect_project_capture_network', side_effect=[dict(offline), dict(offline)]), \
+                patch.object(qa, 'hosted_emulator_gsm_status', return_value=gsm), \
+                patch.object(qa.time, 'monotonic', side_effect=[0, 0, 1]), patch.object(qa.time, 'sleep'):
+            proof = qa.wait_for_project_capture_network_off(Mock())
+        self.assertTrue(proof['verified'])
+        self.assertEqual(proof['networkStableObservations'], 2)
+        with patch.object(qa, 'inspect_project_capture_network', side_effect=[dict(offline), {'verified': False}, dict(offline)]), \
+                patch.object(qa, 'hosted_emulator_gsm_status', return_value=gsm), \
+                patch.object(qa.time, 'monotonic', side_effect=[0, 0, 1, 2, 30]), patch.object(qa.time, 'sleep'):
+            proof = qa.wait_for_project_capture_network_off(Mock())
+        self.assertFalse(proof['verified'])
 
 
 if __name__ == '__main__':

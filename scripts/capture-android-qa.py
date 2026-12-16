@@ -816,23 +816,48 @@ def inspect_project_capture_network(device):
     settings = device.shell('settings', 'list', 'global', timeout=20)
     subscription_rows = re.findall(r'(?m)^(mobile_data\d+)=(.*)\r?$', settings)
     subscriptions = {key: value.strip() for key, value in subscription_rows}
-    active = re.search(r'(?im)^[ \t]*Active default network:[ \t]*(\S.*?)[ \t]*$', connectivity)
+    global_rows = [value.strip() for value in re.findall(r'(?m)^mobile_data=(.*)\r?$', settings)]
+    subscription_values = list(subscriptions.values())
+    subscription_valid = (len(subscriptions) == len(subscription_rows) and
+                          all(value in ('0', '1', 'null') for value in subscription_values))
+    subscription_settings_off = (None if not subscription_valid else False if '1' in subscription_values else
+                                 None if not subscription_values or 'null' in subscription_values else True)
+    mobile_setting_off = {'0': True, '1': False, 'null': None}.get(mobile)
+    mobile_settings_readable = (
+        mobile in ('0', '1', 'null') and len(global_rows) <= 1 and
+        (not global_rows or global_rows[0] == mobile) and
+        subscription_valid)
+    wifi_states = re.findall(r'(?im)^Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$', wifi_dump)
+    defaults = re.findall(r'(?im)^Active default network:[ \t]*(\S.*?)[ \t]*\r?$', connectivity)
+    current_headers = re.findall(r'(?im)^Current Networks:[ \t]*\r?$', connectivity)
+    # A complete AOSP dump ends this section at the next known top-level header.
+    # End-of-output alone cannot distinguish an empty list from a truncated dump.
     section = re.search(
-        r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)(?=^[^ \t\r\n].*:[ \t]*(?:\r?\n|$)|\Z)',
+        r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)'
+        r'(?P<next_section>^(?:Network Requests|Status for known UIDs):[ \t]*\r?\n)',
         connectivity)
     current_lines = [line.strip().lower() for line in section.group(1).splitlines() if line.strip()] if section else None
     evidence = dict(
         wifiSettingOff=wifi == '0',
-        wifiServiceDisabled=bool(re.search(r'(?i)\bwi[- ]?fi\s+(?:is\s+)?disabled\b', wifi_dump)),
-        mobileDataSettingOff=mobile == '0',
-        subscriptionSettingsOff=(len(subscriptions) == len(subscription_rows) and
-                                 all(value == '0' for value in subscriptions.values())),
-        noActiveDefaultNetwork=bool(active and active.group(1).strip().lower() in ('none', 'null', '-1', '0')),
-        currentNetworksParsed=section is not None,
+        wifiServiceDisabled=[state.lower() for state in wifi_states] == ['disabled'],
+        mobileDataSettingsReadable=mobile_settings_readable,
+        noActiveDefaultNetwork=[state.strip().lower() for state in defaults] == ['none'],
+        currentNetworksParsed=section is not None and len(current_headers) == 1,
         noCurrentNetworks=current_lines in ([], ['none'], ['none.']))
+    # Mobile data settings are preferences: they do not by themselves prove a
+    # connection or its absence. Preserve them, but reject malformed/contradictory reads.
     evidence['verified'] = all(evidence.values())
     evidence.update(wifiSettingValue=wifi, mobileDataSettingValue=mobile,
                     wifiSettingRaw=wifi_raw, mobileDataSettingRaw=mobile_raw,
+                    mobileDataSettingOff=mobile_setting_off,
+                    mobileDataSettingStatus={'0': 'off', '1': 'on', 'null': 'unknown'}.get(mobile, 'invalid'),
+                    networkObservationScope='One Wi-Fi/network-list observation; GSM and stability checked separately',
+                    currentNetworksNextSection=section.group('next_section').strip() if section else None,
+                    subscriptionSettingsOff=subscription_settings_off,
+                    subscriptionSettingsStatus=('invalid' if not subscription_valid else
+                                                'unknown' if subscription_settings_off is None else
+                                                'observed-off' if subscription_settings_off else 'observed-on'),
+                    subscriptionSettingsScope='Observed keys only; absence does not verify all subscriptions',
                     mobileDataBySubscription=subscriptions,
                     mobileDataSubscriptionRows=[{'key': key, 'value': value.strip()}
                                                 for key, value in subscription_rows])
@@ -842,11 +867,22 @@ def inspect_project_capture_network(device):
 def wait_for_project_capture_network_off(device, seconds=30):
     deadline = time.monotonic() + seconds
     evidence = dict(verified=False)
+    attempts, consecutive = [], 0
     while time.monotonic() < deadline:
         evidence = inspect_project_capture_network(device)
-        if evidence['verified']:
+        gsm = hosted_emulator_gsm_status(device)
+        evidence['gsmStatus'] = gsm
+        evidence['gsmDataUnregistered'] = (gsm.get('dataStateUnambiguous') is True and
+                                           gsm.get('dataState') in ('unregistered', 'off'))
+        evidence['verified'] = evidence['verified'] and evidence['gsmDataUnregistered']
+        attempts.append(dict(at=datetime.now(timezone.utc).isoformat(), inspection=dict(evidence)))
+        consecutive = consecutive + 1 if evidence['verified'] else 0
+        if consecutive == 2:
+            evidence.update(networkStableObservations=2, networkAttempts=attempts,
+                            networkScope='Two observations before app launch; continuous isolation not proven')
             return evidence
         time.sleep(1)
+    evidence.update(verified=False, networkStableObservations=consecutive, networkAttempts=attempts)
     return evidence
 
 
@@ -871,6 +907,32 @@ def hosted_emulator_serial(device):
     return serial
 
 
+def disable_wifi_for_android_qa(device, sdk=None):
+    """Use one scoped root command only for the approved hosted API 26 image."""
+    hosted_manual_qa = (os.environ.get('GITHUB_ACTIONS') == 'true' and
+                        os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
+                        os.environ.get('GITHUB_REPOSITORY') == 'hebi10/travelframe' and
+                        os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and
+                        os.environ.get('GITHUB_WORKFLOW') in {
+                            'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'})
+    if sdk is None and hosted_manual_qa:
+        hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal():
+            raise RuntimeError('Actual Android SDK is missing')
+    if str(sdk) == '26':
+        hosted_emulator_serial(device)
+        build_type = device.shell('getprop', 'ro.build.type', timeout=10).strip()
+        debuggable = device.shell('getprop', 'ro.debuggable', timeout=10).strip()
+        if build_type != 'userdebug' or debuggable != '1':
+            raise RuntimeError('API 26 Wi-Fi setup requires userdebug and ro.debuggable=1')
+        response = device.shell('su', '0', 'svc', 'wifi', 'disable', timeout=30)
+        if re.search(r'(?i)securityexception|permission denied|not found|not allowed|\berror\b', response):
+            raise RuntimeError('API 26 scoped Wi-Fi command reported failure: ' + response.strip())
+        return response
+    return device.shell('svc', 'wifi', 'disable', timeout=30)
+
+
 class EmulatorConsoleError(RuntimeError):
     def __init__(self, message, response):
         super().__init__(message)
@@ -891,6 +953,35 @@ def hosted_emulator_gsm_status(device):
     states = re.findall(r'(?im)^\s*gsm\s+data\s+state:\s*([a-z]+)\s*$', raw)
     return {'raw': raw, 'dataState': states[0].lower() if len(states) == 1 else 'unknown',
             'dataStateUnambiguous': len(states) == 1}
+
+
+def enable_hosted_emulator_airplane_mode(device, output):
+    """One bounded attempt on a verified hosted emulator; not proof of disconnection."""
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / 'airplane-mode-attempt.json'
+    evidence = dict(status='FAIL', at=datetime.now(timezone.utc).isoformat(),
+                    networkIsolationVerified=False)
+    try:
+        evidence['serial'] = hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal() or int(sdk) < 35:
+            raise RuntimeError('Airplane-mode attempt is restricted to Android API 35 or newer')
+        evidence['androidSdk'] = int(sdk)
+        evidence['beforeSettingRaw'] = device.shell('settings', 'get', 'global', 'airplane_mode_on', timeout=10)
+        response = device.shell('cmd', 'connectivity', 'airplane-mode', 'enable', timeout=30)
+        evidence['commandResponse'] = response
+        if re.search(r'(?i)\b(error|exception|unknown command)\b', response):
+            raise RuntimeError('Airplane-mode command reported an error')
+        evidence['afterCommandStatusRaw'] = device.shell('cmd', 'connectivity', 'airplane-mode', timeout=10)
+        if evidence['afterCommandStatusRaw'].strip().lower() != 'enabled':
+            raise RuntimeError('Airplane-mode status was not confirmed')
+        evidence['status'] = 'COMMAND_CONFIRMED'
+    except Exception as error:
+        evidence['error'] = str(error)
+        raise
+    finally:
+        path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding='utf-8')
+    return evidence
 
 
 def prepare_hosted_emulator_radios(device, output, attempts=30):
@@ -961,24 +1052,17 @@ def prepare_hosted_emulator_radios(device, output, attempts=30):
             raise RuntimeError('Actual Android SDK is missing or unsupported')
         evidence['androidSdk'] = int(sdk)
         wait_ready()
-        for index in range(2):
+        try:
+            response = disable_wifi_for_android_qa(device, sdk)
+            record('wifi-disable', attempt=1, method='su-single-command' if sdk == '26' else 'shell',
+                   outcome='success', response=response)
+        except Exception as error:
+            record('wifi-disable', attempt=1, outcome='failure', error=str(error))
             try:
-                device.shell('svc', 'wifi', 'disable', timeout=30)
-                record('wifi-disable', attempt=index + 1, outcome='success')
-                break
-            except AdbTransportError as error:
-                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
-                raise
-            except RuntimeError as error:
-                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
-                if index != 0 or int(sdk) != 26 or not re.search(r'\bexited 137:', str(error)):
-                    raise
-                diagnostic('wifi-disable-first-failure')
-                hosted_emulator_serial(device)
-                wait_ready()
-            except Exception as error:
-                record('wifi-disable', attempt=index + 1, outcome='failure', error=str(error))
-                raise
+                diagnostic('wifi-disable-failure')
+            except Exception as diagnostic_error:
+                record('wifi-disable-diagnostic-failure', error=str(diagnostic_error))
+            raise
         try:
             device.shell('svc', 'data', 'disable', timeout=30)
         except Exception as error:
@@ -1982,7 +2066,7 @@ def main():
             raise RuntimeError('Refusing to seed a physical Android device')
         verified_emulator = True
         if args.scenario == 'project-capture':
-            device.shell('svc', 'wifi', 'disable')
+            disable_wifi_for_android_qa(device)
             device.shell('svc', 'data', 'disable')
             manifest['networkEvidence'] = wait_for_project_capture_network_off(device)
             if not manifest['networkEvidence']['verified']:
@@ -1991,7 +2075,7 @@ def main():
         device.run('install', '-r', '-g', args.apk.resolve())
         manifest['hierarchyBackend']=prepare_native_hierarchy(device,args.output)
         if args.scenario != 'project-capture':
-            device.shell('svc', 'wifi', 'disable')
+            disable_wifi_for_android_qa(device)
             device.shell('svc', 'data', 'disable')
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
         device.shell('wm', 'dismiss-keyguard')

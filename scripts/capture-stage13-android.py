@@ -296,6 +296,7 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
         network_device = RecordingNetworkDevice()
         evidence["networkAttempts"] = []
         consecutive_verified = 0
+        airplane_attempted = False
         for attempt in range(20):
             network_device.attempt = attempt + 1
             network = qa.inspect_project_capture_network(network_device)
@@ -340,12 +341,21 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
                 consecutive_verified = 0
             if consecutive_verified == 2:
                 evidence.update(wifiEnabled=False, wifiServiceDisabled=True,
-                                mobileDataEnabled=False, activeDefaultNetwork="none",
+                                mobileDataSettingValue=network["mobileDataSettingValue"],
+                                mobileDataSettingStatus=network["mobileDataSettingStatus"],
+                                activeDefaultNetwork="none",
                                 noCurrentNetworks=True, verifiedBeforeAppLaunch=True,
                                 networkStableObservations=2,
                                 networkScope="Two observations before app launch; continuous isolation not proven",
                                 status="PASS")
                 break
+            if (attempt >= 2 and not airplane_attempted and evidence["androidDevice"]["sdk"] >= 35
+                    and network["wifiServiceExactDisabled"] and network["gsmDataUnregistered"]
+                    and network["uniqueDefaultNetworkHeader"] and network["uniqueCurrentNetworksHeader"]
+                    and network["currentNetworksParsed"] and network["mobileDataSettingsReadable"]
+                    and (not network["noActiveDefaultNetwork"] or not network["noCurrentNetworks"])):
+                airplane_attempted = True
+                evidence["airplaneAttempt"] = qa.enable_hosted_emulator_airplane_mode(device, output / "radio-preflight")
             if attempt < 19:
                 time.sleep(1)
         else:
@@ -439,7 +449,7 @@ def main():
         manifest["androidDevice"] = android_device_evidence(device, os.environ.get("EXPECTED_ANDROID_SDK"))
         device.run("install", "-r", "-g", args.apk.resolve())
         manifest["hierarchyBackend"] = qa.prepare_native_hierarchy(device, args.output)
-        device.shell("svc", "wifi", "disable")
+        qa.disable_wifi_for_android_qa(device)
         device.shell("svc", "data", "disable")
         device.shell("input", "keyevent", "KEYCODE_WAKEUP")
         device.shell("wm", "dismiss-keyguard")
