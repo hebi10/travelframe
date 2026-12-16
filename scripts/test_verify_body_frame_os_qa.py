@@ -6,15 +6,26 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import struct
 import tempfile
 import textwrap
 import unittest
 from unittest.mock import Mock
+import zlib
 
 ROOT = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("os_qa", ROOT / "verify_body_frame_os_qa.py")
 audit = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(audit)
+
+
+def valid_png(width=1, height=1):
+    def chunk(kind, payload):
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes(width * 3)) * height
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
 class FixedEvidenceCoverageTest(unittest.TestCase):
@@ -29,13 +40,25 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
         for profile in audit.NATIVE_PROFILES:
             directory = native / profile
             directory.mkdir()
+            width, height, density = audit.NATIVE_GEOMETRY[profile]
+            (directory / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n35\n")
             (directory / "native-video-smoke.mp4").write_bytes(mp4_bytes)
             for screen in audit.NATIVE_SCREENS:
                 row = {"profile": profile, "screen": screen, "status": "captured", "sha256": "1" * 64}
                 if screen in audit.NATIVE_ACTION_RESULTS:
-                    (directory / (screen + ".json")).write_text("{}", encoding="utf-8")
-                if screen == "video-native-export":
-                    row["sha256"] = mp4_sha
+                    row["createClicks"] = 1
+                    if screen == "video-native-export":
+                        row.update(sha256=mp4_sha, albumSaved=True, firstFrameDecoded=True, expectedPhotos=3,
+                                   expectedFrames=9, expectedDuration=0.3, guestQuotaAfter={"count": 1},
+                                   video={"photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
+                                   probe={"codec": "h264", "width": 720, "height": 960, "duration": 0.3, "frames": "9"},
+                                   intervalPixelEvidence=[{}, {}, {}])
+                    else:
+                        row.update(videosUnchanged=True, guestQuotaUnchanged=True)
+                        if screen == "video-background-cancel":
+                            row.update(encoderStartObserved=True, markerAcknowledgement={"markerObserved": True},
+                                       pidBefore="123", pidAfter="123")
+                    (directory / (screen + ".json")).write_text(json.dumps(row), encoding="utf-8")
                 native_records.append(row)
         native_manifest = {"scenario": "all", "apkSha256": apk_sha, "captured": 84, "failed": 0,
                            "captures": native_records}
@@ -47,11 +70,21 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
                 {"profile": profile, "variant": "dark-150", "screen": "onboarding-large-font", "status": "captured", "sha256": "2" * 64},
             ])
         matrix = {
-            "profiles": [{"name": name, "widthDp": width} for name, width in audit.STAGE6_PROFILES.items()],
+            "profiles": [{"name": name, "widthDp": width,
+                          "size": f"{audit.STAGE6_GEOMETRY[name][0]}x{audit.STAGE6_GEOMETRY[name][1]}",
+                          "density": audit.STAGE6_GEOMETRY[name][2]}
+                         for name, width in audit.STAGE6_PROFILES.items()],
             "variants": [{"name": name, "theme": value[0], "appFont": value[1], "systemFontScale": value[2]}
                          for name, value in audit.STAGE6_VARIANTS.items()],
             "screens": list(audit.STAGE6_SCREENS),
+            "displaySettleEvidence": {name: {"requestedPixels": [geom[0], geom[1]],
+                                               "observedPixels": [geom[0], geom[1]], "density": geom[2]}
+                                      for name, geom in audit.STAGE6_GEOMETRY.items()},
         }
+        for name, (width, height, density) in audit.STAGE6_GEOMETRY.items():
+            folder = stage6 / name
+            folder.mkdir()
+            (folder / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n35\n")
         visual_manifest = {"scenario": "visual", "apkSha256": apk_sha, "captured": 200, "failed": 0,
                            "visualDesignMatrix": matrix, "captures": visual_records}
         return native, stage6, apk_sha, native_manifest, visual_manifest
@@ -65,7 +98,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             native, stage6, sha, original, visual = self.fixture(Path(tmp))
             self.write_manifests(native, stage6, original, visual)
             screenshot = Mock()
-            self.assertEqual(audit.verify_capture_sets(native, stage6, sha, screenshot),
+            self.assertEqual(audit.verify_capture_sets(native, stage6, sha, 35, screenshot),
                              {"nativeRecords": 84, "stage6Records": 200})
             self.assertEqual(screenshot.call_count, 276)
             cases = []
@@ -84,28 +117,62 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             changed = copy.deepcopy(visual)
             changed["visualDesignMatrix"]["variants"][0]["systemFontScale"] = 1.5
             cases.append((original, changed))
+            changed = copy.deepcopy(visual)
+            changed["visualDesignMatrix"]["displaySettleEvidence"]["phone-360dp"]["density"] = 240
+            cases.append((original, changed))
+            changed = copy.deepcopy(visual)
+            changed["visualDesignMatrix"]["profiles"][0]["size"] = "824x1832"
+            cases.append((original, changed))
             for old, new in cases:
                 self.write_manifests(native, stage6, old, new)
                 with self.subTest(old=old is original, new=new is visual), self.assertRaises(ValueError):
-                    audit.verify_capture_sets(native, stage6, sha, Mock())
+                    audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+            self.write_manifests(native, stage6, original, visual)
+            action = native / "mobile" / "video-missing-original.json"
+            action.write_text("{}", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "action result"):
+                audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+            row = next(r for r in original["captures"] if r["profile"] == "mobile" and r["screen"] == "video-missing-original")
+            action.write_text(json.dumps(dict(row, status="failed")), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "action result"):
+                audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+            row["guestQuotaUnchanged"] = False
+            action.write_text(json.dumps(row), encoding="utf-8")
+            self.write_manifests(native, stage6, original, visual)
+            with self.assertRaisesRegex(ValueError, "changed stored videos or quota"):
+                audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+            row["guestQuotaUnchanged"] = True
+            action.write_text(json.dumps(row), encoding="utf-8")
+            self.write_manifests(native, stage6, original, visual)
+            (native / "mobile" / "device.txt").write_text("Override size: 720x1600\nOverride density: 240\n35\n")
+            with self.assertRaisesRegex(ValueError, "display or SDK mismatch"):
+                audit.verify_capture_sets(native, stage6, sha, 35, Mock())
 
     def test_screenshot_requires_original_png_hash_and_android_xml(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             directory = root / "mobile"
             directory.mkdir()
-            png = b"\x89PNG\r\n\x1a\n" + bytes(40)
+            png = valid_png()
             (directory / "camera.png").write_bytes(png)
             (directory / "camera.xml").write_text("<hierarchy/>", encoding="utf-8")
-            record = {"screen": "camera", "sha256": hashlib.sha256(png).hexdigest()}
-            audit.verify_screenshot(root, record, ("mobile",))
+            record = {"screen": "camera", "sha256": hashlib.sha256(png).hexdigest(), "width": 1, "height": 1}
+            audit.verify_screenshot(root, record, ("mobile",), (1, 1))
+            with self.assertRaisesRegex(ValueError, "dimensions"):
+                audit.verify_screenshot(root, record, ("mobile",), (2, 1))
             record["sha256"] = "0" * 64
             with self.assertRaisesRegex(ValueError, "hash mismatch"):
-                audit.verify_screenshot(root, record, ("mobile",))
+                audit.verify_screenshot(root, record, ("mobile",), (1, 1))
             record["sha256"] = hashlib.sha256(png).hexdigest()
             (directory / "camera.xml").write_text("<bad/>", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "hierarchy"):
-                audit.verify_screenshot(root, record, ("mobile",))
+                audit.verify_screenshot(root, record, ("mobile",), (1, 1))
+            (directory / "camera.xml").write_text("<hierarchy/>", encoding="utf-8")
+            broken = b"\x89PNG\r\n\x1a\n" + bytes(8) + struct.pack(">II", 1, 1) + bytes(20)
+            (directory / "camera.png").write_bytes(broken)
+            record["sha256"] = hashlib.sha256(broken).hexdigest()
+            with self.assertRaisesRegex(ValueError, "PNG decode failed"):
+                audit.verify_screenshot(root, record, ("mobile",), (1, 1))
 
     def test_prior_api35_requires_exact_visual_source_apk_and_mp4(self):
         source, apk = "a" * 40, "b" * 64
@@ -114,15 +181,25 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             mp4.write_bytes(b"synthetic mp4")
             mp4_sha = hashlib.sha256(mp4.read_bytes()).hexdigest()
             visual = {"result": "PASS", "captures": 704, "requiredCells": 24, "actualCells": 24, "problems": [],
-                      "profiles": [{"profile": p, "captures": 176, "sourceCommit": source, "prHeadCommit": source}
+                      "profiles": [{"profile": p, "captures": 176, "sourceCommit": source, "prHeadCommit": source,
+                                    "apkSha256": apk, "androidDevice": {"sdk": 35}}
                                    for p in audit.STAGE13_PROFILES]}
             video = {"status": "PASS", "sha256": apk, "mp4Sha256": mp4_sha}
             native = {"status": "pass", "sourceHead": source, "apkSha256": apk}
             self.assertEqual(audit.verify_source_reports(visual, video, native, mp4, source, apk)["visualCaptures"], 704)
             bad_visual = copy.deepcopy(visual)
             bad_visual["profiles"][0]["sourceCommit"] = "c" * 40
+            no_apk = copy.deepcopy(visual)
+            del no_apk["profiles"][0]["apkSha256"]
+            wrong_sdk = copy.deepcopy(visual)
+            wrong_sdk["profiles"][0]["androidDevice"]["sdk"] = 36
+            no_sdk = copy.deepcopy(visual)
+            del no_sdk["profiles"][0]["androidDevice"]
+            wrong_apk = copy.deepcopy(visual)
+            wrong_apk["profiles"][0]["apkSha256"] = "c" * 64
             bad_video = dict(video, sha256="c" * 64)
-            for v, r, n in ((bad_visual, video, native), (visual, bad_video, native),
+            for v, r, n in ((bad_visual, video, native), (no_apk, video, native), (wrong_apk, video, native),
+                            (no_sdk, video, native), (wrong_sdk, video, native), (visual, bad_video, native),
                             (visual, video, dict(native, sourceHead="c" * 40))):
                 with self.assertRaises(ValueError):
                     audit.verify_source_reports(v, r, n, mp4, source, apk)

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Host-only tests for strict C7 Android visual evidence review."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from test_verify_body_frame_os_qa import valid_png
 
 SCRIPT = Path(__file__).resolve().with_name("verify-frame-journal-c7.py")
 SPEC = importlib.util.spec_from_file_location("frame_journal_c7", SCRIPT)
@@ -14,11 +16,62 @@ SPEC.loader.exec_module(c7)
 
 
 class FrameJournalC7Test(unittest.TestCase):
+    def test_all_fixed_variant_screens_are_required_once(self):
+        cases = [{"variant": variant, "screen": screen}
+                 for variant, screens in c7.EXPECTED_BY_VARIANT.items() for screen in screens]
+        self.assertEqual(len(cases), 176)
+        self.assertEqual({name: len(screens) for name, screens in c7.EXPECTED_BY_VARIANT.items()},
+                         {"dark-100": 43, "light-100": 42, "dark-130": 25,
+                          "light-130": 25, "dark-150": 19, "light-150": 22})
+        problems = []
+        c7.inspect_capture_matrix("phone-360dp", cases, problems)
+        self.assertEqual(problems, [])
+        for variant, screen in (("dark-130", "video-library"), ("light-150", "project-stats")):
+            incomplete = [row for row in cases if row != {"variant": variant, "screen": screen}]
+            problems = []
+            c7.inspect_capture_matrix("phone-360dp", incomplete, problems)
+            self.assertTrue(any(variant in item and screen in item for item in problems))
+        for altered in (cases[:-1] + [cases[0]], cases[:-1] + [{"variant": "dark-130", "screen": "undefined"}]):
+            problems = []
+            c7.inspect_capture_matrix("phone-360dp", altered, problems)
+            self.assertTrue(problems)
+
+    def test_non_action_account_xml_must_be_a_valid_android_hierarchy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "dark-100"
+            folder.mkdir()
+            png = valid_png()
+            (folder / "account.png").write_bytes(png)
+            record = {"screen": "account", "width": 1, "height": 1, "sha256": hashlib.sha256(png).hexdigest()}
+            for content in ("", "<hierarchy", "<not-hierarchy/>"):
+                (folder / "account.xml").write_text(content, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    c7.os_qa.verify_screenshot(root, record, ("dark-100",), (1, 1))
+
+    def test_profile_rejects_wrong_observed_pixels_or_density(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "phone-360dp"
+            folder.mkdir()
+            data = {"profile": "phone-360dp", "pixelSize": "720x1600", "densityDpi": 320,
+                    "screenWidthDp": 360, "displayEvidence": {"requestedPixels": [720, 1600],
+                    "observedPixels": [720, 1600], "density": 320}, "sourceCommit": "a" * 40,
+                    "prHeadCommit": "a" * 40, "apkSha256": "b" * 64,
+                    "captureMatrix": list(c7.VARIANTS), "passed": 0, "failed": 0, "captures": []}
+            for key, value in (("density", 240), ("observedPixels", [824, 1832])):
+                original = data["displayEvidence"][key]
+                data["displayEvidence"][key] = value
+                (folder / "capture-manifest.json").write_text(json.dumps(data), encoding="utf-8")
+                problems = []
+                c7.analyze_profile(folder, problems)
+                self.assertTrue(any("display geometry" in problem for problem in problems))
+                data["displayEvidence"][key] = original
+
     def test_report_binds_all_profiles_to_expected_actual_sdk_source_and_apk(self):
         source, apk = "a" * 40, "b" * 64
 
         def result(directory, problems):
-            return {"profile": directory.name, "captures": 10,
+            return {"profile": directory.name, "captures": 176,
                     "variantCounts": {variant: 1 for variant in c7.VARIANTS},
                     "sourceCommit": source, "prHeadCommit": source, "apkSha256": apk,
                     "androidDevice": {"sdk": 26, "release": "8.0.0", "buildFingerprint": "test"}}
@@ -35,7 +88,7 @@ class FrameJournalC7Test(unittest.TestCase):
 
     def test_old_report_does_not_claim_api_35_without_device_evidence(self):
         def result(directory, problems):
-            return {"profile": directory.name, "captures": 1,
+            return {"profile": directory.name, "captures": 176,
                     "variantCounts": {variant: 1 for variant in c7.VARIANTS},
                     "sourceCommit": "a" * 40, "prHeadCommit": "a" * 40,
                     "apkSha256": "b" * 64, "androidDevice": None}

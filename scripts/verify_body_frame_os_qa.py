@@ -6,10 +6,13 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import struct
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 NATIVE_PROFILES = ("mobile", "tablet")
+NATIVE_GEOMETRY = {"mobile": (720, 1600, 320), "tablet": (1200, 1920, 240)}
 NATIVE_SCREENS = (
     "create-project", "create-project-large-font-keyboard", "create-project-large-font-submitted",
     "camera", "records", "project", "project-metrics", "project-stats", "project-settings",
@@ -28,6 +31,8 @@ NATIVE_ACTION_RESULTS = {
     "video-native-export",
 }
 STAGE6_PROFILES = {"phone-360dp": 360, "phone-412dp": 412, "tablet-600dp": 600, "tablet-750dp": 750}
+STAGE6_GEOMETRY = {"phone-360dp": (720, 1600, 320), "phone-412dp": (824, 1832, 320),
+                   "tablet-600dp": (900, 1600, 240), "tablet-750dp": (1125, 1800, 240)}
 STAGE6_VARIANTS = {
     "dark-100": ("dark", "medium", 1.0), "light-130": ("light", "large", 1.3),
     "dark-150": ("dark", "large", 1.5), "light-150": ("light", "large", 1.5),
@@ -52,7 +57,34 @@ def load_json(path):
         raise ValueError(f"Missing or invalid evidence JSON: {path}") from error
 
 
-def verify_screenshot(root, record, parts):
+def decode_png(png):
+    """Require FFmpeg to decode the complete PNG, with decoding errors fatal."""
+    try:
+        subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-err_detect", "explode", "-threads", "1",
+                        "-i", str(png), "-frames:v", "1", "-f", "null", "-"],
+                       capture_output=True, check=True, timeout=20)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"PNG decode failed: {png}") from error
+
+
+def verify_device_display(path, geometry, expected_sdk):
+    try:
+        data = path.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ValueError(f"Missing Android device display evidence: {path}") from error
+    sizes = re.findall(r"(?m)^(Physical|Override) size:[ \t]*(\d+)x(\d+)[ \t]*\r?$", data)
+    densities = re.findall(r"(?m)^(Physical|Override) density:[ \t]*(\d+)[ \t]*\r?$", data)
+    size_values = [item for item in sizes if item[0] == "Override"] or [item for item in sizes if item[0] == "Physical"]
+    density_values = [item for item in densities if item[0] == "Override"] or [item for item in densities if item[0] == "Physical"]
+    sdks = re.findall(r"(?m)^(\d+)[ \t]*\r?$", data)
+    require(len(size_values) == 1 and len(density_values) == 1 and len(sdks) == 1,
+            f"Ambiguous Android device display evidence: {path}")
+    observed = (int(size_values[0][1]), int(size_values[0][2]), int(density_values[0][1]))
+    require(observed == geometry and int(sdks[0]) == expected_sdk,
+            f"Android display or SDK mismatch: {path}")
+
+
+def verify_screenshot(root, record, parts, expected_size):
     directory = root.joinpath(*parts)
     name = record["screen"]
     png = directory / (name + ".png")
@@ -63,12 +95,16 @@ def verify_screenshot(root, record, parts):
     except (OSError, ET.ParseError) as error:
         raise ValueError(f"Missing or invalid PNG/XML for {'/'.join((*parts, name))}") from error
     require(len(data) >= 24 and data.startswith(b"\x89PNG\r\n\x1a\n"), f"Invalid PNG: {png}")
+    width, height = struct.unpack(">II", data[16:24])
+    require((width, height) == expected_size and (record.get("width"), record.get("height")) == expected_size,
+            f"PNG dimensions do not match the device profile: {png}")
     require(parsed.tag == "hierarchy", f"Invalid Android hierarchy: {xml}")
     require(isinstance(record.get("sha256"), str) and SHA256.fullmatch(record["sha256"])
             and hashlib.sha256(data).hexdigest() == record["sha256"], f"PNG hash mismatch: {png}")
+    decode_png(png)
 
 
-def verify_capture_sets(native, stage6, apk_sha, screenshot_check=verify_screenshot):
+def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=verify_screenshot):
     require(bool(SHA256.fullmatch(apk_sha or "")), "Expected APK SHA-256 is required")
     original = load_json(native / "capture-manifest.json")
     visual = load_json(stage6 / "capture-manifest.json")
@@ -84,6 +120,9 @@ def verify_capture_sets(native, stage6, apk_sha, screenshot_check=verify_screens
                     for record in data["captures"]), f"{scenario}: failed or malformed capture")
 
     records = original["captures"]
+    require(type(expected_sdk) is int and expected_sdk >= 26, "Expected Android SDK is required")
+    for profile, geometry in NATIVE_GEOMETRY.items():
+        verify_device_display(native / profile / "device.txt", geometry, expected_sdk)
     expected_native = {(profile, screen) for profile in NATIVE_PROFILES for screen in NATIVE_SCREENS}
     counts = Counter((r.get("profile"), r.get("screen")) for r in records)
     require(len(NATIVE_SCREENS) == 42 and set(counts) == expected_native
@@ -91,15 +130,36 @@ def verify_capture_sets(native, stage6, apk_sha, screenshot_check=verify_screens
     for record in records:
         profile, screen = record["profile"], record["screen"]
         if screen in NATIVE_ACTION_RESULTS:
-            require((native / profile / (screen + ".json")).is_file(), f"Missing native action result: {profile}/{screen}")
+            action = load_json(native / profile / (screen + ".json"))
+            require(action == record and action.get("status") == "captured" and action.get("createClicks") == 1,
+                    f"Native action result differs from its manifest: {profile}/{screen}")
+            if screen != "video-native-export":
+                require(action.get("videosUnchanged") is True and action.get("guestQuotaUnchanged") is True,
+                        f"Native failure/cancellation changed stored videos or quota: {profile}/{screen}")
+            if screen == "video-background-cancel":
+                require(action.get("encoderStartObserved") is True and isinstance(action.get("markerAcknowledgement"), dict)
+                        and action["markerAcknowledgement"].get("markerObserved") is True
+                        and action.get("pidBefore") and action.get("pidBefore") == action.get("pidAfter"),
+                        f"Native in-flight cancellation evidence is incomplete: {profile}")
             if screen == "video-native-export":
                 mp4 = native / profile / "native-video-smoke.mp4"
+                probe = action.get("probe", {})
+                require(isinstance(probe, dict) and isinstance(action.get("guestQuotaAfter"), dict)
+                        and isinstance(action.get("video"), dict)
+                        and action.get("albumSaved") is True and action.get("firstFrameDecoded") is True
+                        and action.get("expectedPhotos") == 3 and action.get("expectedFrames") == 9
+                        and action.get("expectedDuration") == 0.3 and action.get("guestQuotaAfter", {}).get("count") == 1
+                        and action.get("video", {}).get("photoIds") == [f"qa-demo-photo-{i}" for i in (1, 2, 3)]
+                        and probe.get("codec") == "h264" and (probe.get("width"), probe.get("height")) == (720, 960)
+                        and probe.get("duration") == 0.3 and str(probe.get("frames")) == "9"
+                        and isinstance(action.get("intervalPixelEvidence"), list) and len(action["intervalPixelEvidence"]) == 3,
+                        f"Native completed MP4 evidence is incomplete: {profile}")
                 require(mp4.is_file() and isinstance(record.get("sha256"), str)
                         and SHA256.fullmatch(record["sha256"])
                         and hashlib.sha256(mp4.read_bytes()).hexdigest() == record["sha256"],
                         f"Native MP4 hash mismatch: {profile}")
         else:
-            screenshot_check(native, record, (profile,))
+            screenshot_check(native, record, (profile,), NATIVE_GEOMETRY[profile][:2])
 
     matrix = visual.get("visualDesignMatrix")
     require(isinstance(matrix, dict), "Stage6 visual matrix is missing")
@@ -109,6 +169,14 @@ def verify_capture_sets(native, stage6, apk_sha, screenshot_check=verify_screens
     require(isinstance(profiles, list) and len(profiles) == 4
             and {p.get("name"): p.get("widthDp") for p in profiles if isinstance(p, dict)} == STAGE6_PROFILES,
             "Stage6 profiles do not match the required four widths")
+    for profile in profiles:
+        width, height, density = STAGE6_GEOMETRY[profile["name"]]
+        require(profile.get("size") == f"{width}x{height}" and profile.get("density") == density,
+                f"Stage6 declared geometry mismatch: {profile['name']}")
+        settle = matrix.get("displaySettleEvidence", {}).get(profile["name"], {})
+        require(settle.get("requestedPixels") == [width, height] and settle.get("observedPixels") == [width, height]
+                and settle.get("density") == density, f"Stage6 measured geometry mismatch: {profile['name']}")
+        verify_device_display(stage6 / profile["name"] / "device.txt", (width, height, density), expected_sdk)
     require(isinstance(variants, list) and len(variants) == 4
             and {v.get("name"): (v.get("theme"), v.get("appFont"), v.get("systemFontScale"))
                  for v in variants if isinstance(v, dict)} == STAGE6_VARIANTS,
@@ -123,7 +191,7 @@ def verify_capture_sets(native, stage6, apk_sha, screenshot_check=verify_screens
     require(len(expected_visual) == 200 and set(visual_counts) == expected_visual
             and all(count == 1 for count in visual_counts.values()), "Stage6 capture set is incomplete/duplicated")
     for record in visual["captures"]:
-        screenshot_check(stage6, record, (record["profile"], record["variant"]))
+        screenshot_check(stage6, record, (record["profile"], record["variant"]), STAGE6_GEOMETRY[record["profile"]][:2])
     return {"nativeRecords": 84, "stage6Records": 200}
 
 
@@ -137,7 +205,9 @@ def verify_source_reports(visual, video, native_video, mp4, source_sha, apk_sha)
     require(isinstance(profiles, list) and len(profiles) == 4
             and {p.get("profile") for p in profiles if isinstance(p, dict)} == set(STAGE13_PROFILES)
             and all(p.get("captures") == 176 and p.get("sourceCommit") == source_sha
-                    and p.get("prHeadCommit") == source_sha for p in profiles),
+                    and p.get("prHeadCommit") == source_sha and p.get("apkSha256") == apk_sha
+                    and isinstance(p.get("androidDevice"), dict) and p["androidDevice"].get("sdk") == 35
+                    for p in profiles),
             "Prior API35 visual profiles do not match the exact source")
     require(video.get("status") == "PASS" and video.get("sha256") == apk_sha
             and isinstance(video.get("mp4Sha256"), str) and SHA256.fullmatch(video["mp4Sha256"]),
@@ -161,6 +231,7 @@ def main():
     parser.add_argument("--video-report", type=Path)
     parser.add_argument("--video-original", type=Path)
     parser.add_argument("--source-sha")
+    parser.add_argument("--expected-sdk", type=int)
     parser.add_argument("--apk-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -169,7 +240,7 @@ def main():
     try:
         if args.mode == "capture":
             require(args.native is not None and args.stage6 is not None, "Both capture directories are required")
-            details = verify_capture_sets(args.native, args.stage6, args.apk_sha)
+            details = verify_capture_sets(args.native, args.stage6, args.apk_sha, args.expected_sdk)
         else:
             require(args.visual_report is not None and args.video_report is not None
                     and args.video_original is not None, "All prior API35 evidence paths are required")

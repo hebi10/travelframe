@@ -8,6 +8,7 @@ import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -15,6 +16,10 @@ import struct
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+
+SPEC = importlib.util.spec_from_file_location("body_frame_os_evidence", Path(__file__).with_name("verify_body_frame_os_qa.py"))
+os_qa = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(os_qa)
 
 PROFILES = ("phone-360dp", "phone-412dp", "tablet-600dp", "tablet-750dp")
 VARIANTS = ("dark-100", "light-100", "dark-130", "light-130", "dark-150", "light-150")
@@ -31,12 +36,54 @@ FULL_EXTRA = (
     "settings-reference", "legacy-studio", "legacy-advanced-settings", "capture-preview",
     "empty-projects", "new-project", "onboarding-first-run", "onboarding-welcome", "onboarding-next"
 )
+EXPECTED_100 = frozenset((*PRIMARY, *FULL_EXTRA))
+EXPECTED_130 = frozenset((
+    "account", "camera", "camera-color-panel", "camera-guide-settings", "camera-light-panel",
+    "camera-new-project", "camera-project-picker", "camera-reference-adjust", "camera-settings",
+    "camera-settings-storage", "camera-zoom-panel", "compare", "measurements", "plans", "project",
+    "project-metrics", "project-settings", "project-stats", "records", "settings", "video-create",
+    "video-home", "video-library", "video-photos", "video-quality",
+))
+EXPECTED_150 = frozenset((
+    "account", "camera", "camera-color-panel", "camera-guide-settings", "camera-new-project",
+    "camera-reference-adjust", "camera-settings", "compare", "measurements", "plans", "project",
+    "project-metrics", "project-settings", "project-stats", "records", "settings", "video-create",
+    "video-home", "video-photos",
+))
+EXPECTED_BY_VARIANT = {
+    "dark-100": EXPECTED_100 | {"camera-permission-denied"},
+    "light-100": EXPECTED_100,
+    "dark-130": EXPECTED_130,
+    "light-130": EXPECTED_130,
+    "dark-150": EXPECTED_150,
+    "light-150": EXPECTED_150 | {"new-project-light-large", "onboarding-first-run-light-large", "camera-permission-denied"},
+}
 ACTION_REQUIREMENTS = {
     "camera-color-panel": ("색감 조절값 초기화", "선택한 색감 슬롯에 현재 설정 저장"),
     "onboarding-first-run": ("시작하기", "나중에 보기"),
     "onboarding-first-run-light-large": ("시작하기", "나중에 보기"),
     "camera-permission-denied": ("기록으로 이동",)
 }
+
+
+def inspect_capture_matrix(profile, captures, problems):
+    """Check all fixed cases, not just the primary page in each variant."""
+    if not isinstance(captures, list) or any(not isinstance(row, dict) for row in captures):
+        problems.append(f"{profile}: malformed capture rows")
+        captures = [row for row in captures if isinstance(row, dict)] if isinstance(captures, list) else []
+    valid = [row for row in captures if isinstance(row.get("variant"), str) and isinstance(row.get("screen"), str)]
+    if len(valid) != len(captures):
+        problems.append(f"{profile}: capture variant or screen is invalid")
+    counts = Counter((row["variant"], row["screen"]) for row in valid)
+    expected = {(variant, screen) for variant, screens in EXPECTED_BY_VARIANT.items() for screen in screens}
+    if len(captures) != 176 or len(expected) != 176:
+        problems.append(f"{profile}: expected exactly 176 screenshot records")
+    for variant, screen in sorted(expected):
+        if counts[(variant, screen)] != 1:
+            problems.append(f"{profile}/{variant}/{screen}: expected exactly one capture, got {counts[(variant, screen)]}")
+    for variant, screen in sorted(set(counts) - expected):
+        problems.append(f"{profile}/{variant}/{screen}: undefined capture")
+    return counts, Counter(row["variant"] for row in valid)
 
 def native_action_bounds(xml, label, width, height):
     """Require a visible, enabled clickable native action within screen and safe margins."""
@@ -119,6 +166,15 @@ def analyze_profile(directory, problems):
     captures = data.get("captures", [])
     if profile not in PROFILES or profile != directory.name:
         problems.append(f"{directory.name}: wrong profile identity: {profile}")
+    geometry = os_qa.STAGE6_GEOMETRY.get(profile)
+    display = data.get("displayEvidence")
+    if geometry:
+        width, height, density = geometry
+        if (data.get("pixelSize") != f"{width}x{height}" or data.get("densityDpi") != density
+                or data.get("screenWidthDp") != os_qa.STAGE6_PROFILES[profile]
+                or not isinstance(display, dict) or display.get("requestedPixels") != [width, height]
+                or display.get("observedPixels") != [width, height] or display.get("density") != density):
+            problems.append(f"{profile}: requested or observed Android display geometry differs from profile")
     if data.get("failed", 0) != 0 or data.get("fatalError"):
         problems.append(f"{profile}: original Android capture reported failures")
     source = data.get("sourceCommit")
@@ -140,22 +196,8 @@ def analyze_profile(directory, problems):
     apk_sha = data.get("apkSha256")
     if not isinstance(apk_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", apk_sha):
         problems.append(f"{profile}: APK SHA-256 was not recorded")
-    by_key = Counter((r.get("variant"), r.get("screen")) for r in captures)
-    by_variant = Counter(r.get("variant") for r in captures)
-    if len(captures) != sum(by_variant.values()):
-        problems.append(f"{profile}: malformed capture rows")
-    for variant in VARIANTS:
-        needed = set(PRIMARY)
-        if variant.endswith("-100"):
-            needed.update(FULL_EXTRA)
-        if variant == "light-150":
-            needed.add("onboarding-first-run-light-large")
-            needed.add("camera-permission-denied")
-        if variant == "dark-100":
-            needed.add("camera-permission-denied")
-        for screen in sorted(needed):
-            if by_key[(variant, screen)] != 1:
-                problems.append(f"{profile}/{variant}/{screen}: expected exactly one capture, got {by_key[(variant, screen)]}")
+    by_key, by_variant = inspect_capture_matrix(profile, captures, problems)
+    captures = [r for r in captures if isinstance(r, dict)] if isinstance(captures, list) else []
     if data.get("passed") != len(captures) or data.get("failed") != 0:
         problems.append(f"{profile}: screenshot manifest totals are inconsistent")
 
@@ -163,7 +205,9 @@ def analyze_profile(directory, problems):
     for r in captures:
         variant, screen = r.get("variant"), r.get("screen")
         key = f"{profile}/{variant}/{screen}"
-        if variant not in VARIANTS or by_key[(variant, screen)] != 1:
+        if (not isinstance(variant, str) or not isinstance(screen, str)
+                or variant not in EXPECTED_BY_VARIANT or screen not in EXPECTED_BY_VARIANT.get(variant, ())
+                or by_key[(variant, screen)] != 1 or r.get("profile") != profile):
             problems.append(f"{key}: unexpected or duplicate capture")
             continue
         if r.get("status") != "captured" or r.get("pixelEvidenceValid") is not True:
@@ -173,6 +217,14 @@ def analyze_profile(directory, problems):
         xml = directory / variant / f"{screen}.xml"
         if not png.is_file() or not xml.is_file():
             problems.append(f"{key}: PNG or native UI XML is missing")
+            continue
+        if geometry is None:
+            problems.append(f"{key}: unknown profile geometry")
+            continue
+        try:
+            os_qa.verify_screenshot(directory, r, (variant,), geometry[:2])
+        except (OSError, ValueError, ET.ParseError) as error:
+            problems.append(f"{key}: PNG decode/hash/geometry or native XML failed: {error}")
             continue
         blob = png.read_bytes()
         if blob[:8] != b"\x89PNG\r\n\x1a\n" or len(blob) < 100:
@@ -185,6 +237,8 @@ def analyze_profile(directory, problems):
             problems.append(f"{key}: PNG SHA-256 differs from evidence JSON")
         try:
             hierarchy = xml.read_text(encoding="utf-8")
+            if ET.fromstring(hierarchy).tag != "hierarchy":
+                raise ValueError("not an Android hierarchy")
             for label in ACTION_REQUIREMENTS.get(screen, ()):
                 native_action_bounds(hierarchy, label, width, height)
         except (ValueError, ET.ParseError) as error:
@@ -248,6 +302,8 @@ def build_report(root, output, expected_sdk=None, expected_source=None, expected
     expected_cells = {(profile, variant) for profile in PROFILES for variant in VARIANTS}
     if cells != expected_cells:
         problems.append(f"Expected 24 profile/theme/font cells; observed {len(cells)}")
+    if sum(r["captures"] for r in results) != 704:
+        problems.append("Expected exactly 704 screenshots across the four profiles")
     if not results:
         problems.append("No complete C7 emulator capture manifests")
     report = {

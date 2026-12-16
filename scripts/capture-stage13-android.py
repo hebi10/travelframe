@@ -287,9 +287,16 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
         for attempt in range(20):
             network = qa.inspect_project_capture_network(network_device)
             wifi_dump = network_device.readbacks.get(("dumpsys", "wifi"), "")
-            wifi_state = re.search(r"(?im)^[ \t]*Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$", wifi_dump)
-            network["wifiServiceExactDisabled"] = bool(wifi_state and wifi_state.group(1).lower() == "disabled")
-            network["verified"] = network.get("verified") is True and network["wifiServiceExactDisabled"]
+            connectivity = network_device.readbacks.get(("dumpsys", "connectivity"), "")
+            wifi_states = re.findall(r"(?im)^Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$", wifi_dump)
+            defaults = re.findall(r"(?im)^Active default network:[ \t]*(\S.*?)[ \t]*\r?$", connectivity)
+            current_headers = re.findall(r"(?im)^Current Networks:[ \t]*\r?$", connectivity)
+            network["wifiServiceExactDisabled"] = [state.lower() for state in wifi_states] == ["disabled"]
+            network["uniqueDefaultNetworkHeader"] = len(defaults) == 1
+            network["uniqueCurrentNetworksHeader"] = len(current_headers) == 1
+            network["verified"] = (network.get("verified") is True and network["wifiServiceExactDisabled"]
+                                   and network["uniqueDefaultNetworkHeader"]
+                                   and network["uniqueCurrentNetworksHeader"])
             evidence["networkInspection"] = network
             if network.get("verified") is True:
                 evidence.update(wifiEnabled=False, wifiServiceDisabled=True,

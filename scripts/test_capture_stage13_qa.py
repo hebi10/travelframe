@@ -62,6 +62,11 @@ class Stage13CaptureTest(unittest.TestCase):
                     (("dumpsys", "connectivity"), "Active default network: none\nunknown network format\n"),
                     (("dumpsys", "wifi"), "Wi-Fi is enabled\n"),
                     (("dumpsys", "wifi"), "Wi-Fi is enabled\nWi-Fi is disabled\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is disabled\nWi-Fi is enabled\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nActive default network: 100\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: 100\nActive default network: none\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\nNetwork Requests:\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\nCurrent Networks:\nNetwork Requests:\n"),
                     (("dumpsys", "wifi"), "unknown Wi-Fi service state\n"),
                 ]
                 for index, (command, value) in enumerate(failures):
