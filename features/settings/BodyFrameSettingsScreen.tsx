@@ -429,7 +429,7 @@ export default function BodyFrameSettingsScreen() {
               styles.modalPanel,
               {
                 borderColor: palette.line,
-                backgroundColor: palette.surface
+                backgroundColor: palette.surfaceElevated
               }
             ]}
             accessibilityViewIsModal

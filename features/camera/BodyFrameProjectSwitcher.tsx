@@ -263,7 +263,7 @@ export function BodyFrameProjectSwitcher({
             onPress={() => setPickerOpen(false)}
           />
           <View
-            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16), backgroundColor: palette.surface, borderColor: palette.line }]}
+            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16), backgroundColor: palette.surfaceElevated, borderColor: palette.line }]}
             accessibilityViewIsModal
           >
             <BodyFrameSheetHandle />
@@ -389,7 +389,7 @@ export function BodyFrameProjectSwitcher({
             onPress={dismissCreateSheet}
           />
           <View
-            style={[styles.sheet, { paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 16), backgroundColor: palette.surface, borderColor: palette.line }]}
+            style={[styles.sheet, { paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 16), backgroundColor: palette.surfaceElevated, borderColor: palette.line }]}
             accessibilityViewIsModal
           >
             <BodyFrameSheetHandle />

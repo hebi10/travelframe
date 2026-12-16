@@ -1,15 +1,17 @@
 export const colors = {
-  background: "#F7F8FA",
-  chrome: "#F7F8FA",
+  background: "#F7F7F8",
+  chrome: "#F7F7F8",
   surface: "#FFFFFF",
+  surfaceElevated: "#FFFFFF",
+  controlBorder: "#7A7A86",
   surfaceStrong: "#ECEEF1",
-  text: "#181A1D",
-  muted: "#5D6269",
+  text: "#111114",
+  muted: "#52525B",
   faint: "#5D6269",
-  line: "#DDE1E5",
+  line: "#E4E4E8",
   darkLine: "#3D454E",
   inverse: "#FFFFFF",
-  ink: "#181A1D"
+  ink: "#111114"
 } as const;
 
 export const spacing = {
@@ -55,31 +57,33 @@ export const getBodyFrameStatusColors = (palette: { background: string }) =>
     : bodyFrameDarkStatusColors;
 
 export const bodyFrameDarkColors = {
-  background: "#0B0B0C",
-  chrome: "#0B0B0C",
-  surface: "#1A1A1D",
+  background: "#0E0E10",
+  chrome: "#0E0E10",
+  surface: "#1A1A1E",
+  surfaceElevated: "#232329",
+  controlBorder: "#7A7A86",
   surfaceStrong: "#292D31",
-  text: "#F5F5F5",
-  muted: "#A0A0A6",
-  faint: "#88888F",
-  line: "#323437",
+  text: "#F5F5F7",
+  muted: "#B0B0BA",
+  faint: "#9494A0",
+  line: "#2C2C34",
   darkLine: "#D5D9DE",
-  inverse: "#111111",
-  ink: "#F5F5F5"
+  inverse: "#111114",
+  ink: "#F5F5F7"
 } as const;
 
 export const getBodyFrameControlColors = (palette: {
   text: string;
   inverse: string;
   surface: string;
-  line: string;
+  controlBorder: string;
   faint: string;
 }) => ({
   primaryBackground: palette.text,
   primaryText: palette.inverse,
   secondaryBackground: palette.surface,
   secondaryText: palette.text,
-  secondaryBorder: palette.line,
+  secondaryBorder: palette.controlBorder,
   selected: palette.text,
   unselected: palette.faint
 });
@@ -87,6 +91,8 @@ export const getBodyFrameControlColors = (palette: {
 export const bodyFrameDesign = {
   horizontalPadding: 16,
   contentMaxWidth: 750,
+  listMaxWidth: 640,
+  gridMaxWidth: 680,
   sectionGap: 28,
   controlGap: 10,
   minTouchSize: 44,
