@@ -89,3 +89,18 @@ test("card and capture are sibling buttons, with a centered single result on wid
   assert.ok(screen.includes("bodyFrameDesign.gridMaxWidth"));
   assert.ok(!screen.includes('accessibilityLabel="바로 촬영"'));
 });
+
+test("unfinished measurements stay with the project that owns the photo", () => {
+  const api = {};
+  vm.runInNewContext(compile(read("lib/capture-measurement-prompt.ts")), { exports: api });
+  const first = { photo: { projectId: "A", id: "1" } };
+  const next = { photo: { projectId: "B", id: "2" } };
+  const queue = [first, next];
+  assert.equal(api.getProjectCapturePrompt(queue, "B"), next);
+  assert.equal(api.getProjectCapturePrompt(queue, null), null);
+  assert.equal(api.getProjectCapturePrompt(queue, "A"), first);
+  assert.equal(queue.length, 2);
+  assert.ok(wrapper.includes("activeProject !== null &&"));
+  assert.match(wrapper, /latestSavedPhotoId.current === photo.id/);
+  assert.ok(wrapper.includes("getProjectCapturePrompt(capturePrompts, activeProjectId)"));
+});

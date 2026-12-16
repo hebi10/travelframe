@@ -81,3 +81,11 @@ test("020 C prevents stale, archived, failed, mismatched and cancelled project o
   await run;
   assert.deepEqual(pending.calls, []);
 });
+
+test("a background refresh after imports cannot overwrite another project's selection", () => {
+  const load = source.slice(source.indexOf("const reload ="), source.indexOf("const summary ="));
+  const focus = load.indexOf("useFocusEffect(");
+  assert.ok(focus > 0);
+  assert.ok(!load.slice(0, focus).includes("setLastActiveProjectId("));
+  assert.match(load.slice(focus), /focused && storedProject && !storedProject.archived[\s\S]*?setLastActiveProjectId\(storedProject.id\)/);
+});

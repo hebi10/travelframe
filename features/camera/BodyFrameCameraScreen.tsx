@@ -21,7 +21,7 @@ import { Alert,
 import { bodyFrameDarkColors, bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
 import { BodyFrameProjectSwitcher } from "@/features/camera/BodyFrameProjectSwitcher";
 import { BodyMeasurementEditorSheet } from "@/features/records/BodyMeasurementEditorSheet";
-import { createCaptureMeasurementPromptQueue, type CaptureMeasurementPrompt } from "@/lib/capture-measurement-prompt";
+import { createCaptureMeasurementPromptQueue, getProjectCapturePrompt, type CaptureMeasurementPrompt } from "@/lib/capture-measurement-prompt";
 import CameraScreen from "@/features/camera/CameraScreen";
 import { useAuth } from "@/lib/auth-context";
 import {
@@ -88,6 +88,7 @@ export default function BodyFrameCameraScreen() {
   const [projects, setProjects] = useState<BodyProject[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const latestSavedPhotoId = useRef<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [measurementPromptPhotoId, setMeasurementPromptPhotoId] =
     useState<string | null>(null);
@@ -107,7 +108,10 @@ export default function BodyFrameCameraScreen() {
           getBodyProjectById(projectId)
         ]);
         if (!measurementSettings.enabled) return null;
-        setMeasurementPromptPhotoId(photo.id);
+        if (latestSavedPhotoId.current === photo.id &&
+            getBodyFrameCameraSessionSnapshot().projectId === projectId) {
+          setMeasurementPromptPhotoId(photo.id);
+        }
         if (!measurementSettings.promptAfterCapture) return null;
         return {
           photo,
@@ -153,7 +157,9 @@ export default function BodyFrameCameraScreen() {
       setIsScreenFocused(true);
       setSelectionStatus("loading");
       setActiveProjectId(null);
+      latestSavedPhotoId.current = null;
       setSaveMessage(null);
+      setMeasurementPromptPhotoId(null);
       clearBodyFrameCameraSession();
       void reloadProjectState(requestedId);
       return () => {
@@ -169,7 +175,13 @@ export default function BodyFrameCameraScreen() {
     [activeProjectId, projects]
   );
   const captureTargetReady = isScreenFocused && selectionStatus === "ready" &&
-    session.projectId === activeProjectId;
+    activeProject !== null && session.projectId === activeProjectId;
+
+  useEffect(() => {
+    latestSavedPhotoId.current = null;
+    setSaveMessage(null);
+    setMeasurementPromptPhotoId(null);
+  }, [activeProjectId]);
 
   useEffect(() => {
     let active = true;
@@ -265,21 +277,29 @@ export default function BodyFrameCameraScreen() {
   ]);
 
   const handleCapturedPhotoSaved = useCallback((photo: PhotoItem) => {
-    setSaveMessage(`${photo.sequence ?? 1}번째 사진을 저장했습니다.`);
-    setMeasurementPromptPhotoId(null);
-    void capturePromptQueueRef.current?.enqueue(photo).catch(() => {
-      setSaveMessage("사진은 저장했습니다. 수치 정보는 사진 상세에서 입력할 수 있습니다.");
-    });
-    if (photo.projectId && getBodyFrameCameraSessionSnapshot().projectId === photo.projectId) {
+    const isCurrentProject = () =>
+      Boolean(photo.projectId) && getBodyFrameCameraSessionSnapshot().projectId === photo.projectId;
+    if (photo.projectId && isCurrentProject()) {
+      latestSavedPhotoId.current = photo.id;
+      setSaveMessage(`${photo.sequence ?? 1}번째 사진을 저장했습니다.`);
+      setMeasurementPromptPhotoId(null);
       void reloadProjectState(photo.projectId);
     }
+    // A delayed save can finish after navigation. Queue it for its own project.
+    void capturePromptQueueRef.current?.enqueue(photo).catch(() => {
+      if (isCurrentProject() && latestSavedPhotoId.current === photo.id) {
+        setSaveMessage("사진은 저장했습니다. 수치 정보는 사진 상세에서 입력할 수 있습니다.");
+      }
+    });
   }, [reloadProjectState]);
 
   const dismissCapturePrompt = useCallback((photoId: string) => {
     capturePromptQueueRef.current?.dismiss(photoId);
   }, []);
 
-  const activeCapturePrompt = capturePrompts[0] ?? null;
+  const activeCapturePrompt = captureTargetReady
+    ? getProjectCapturePrompt(capturePrompts, activeProjectId)
+    : null;
 
   useEffect(() => {
     if (!saveMessage) {
@@ -287,6 +307,7 @@ export default function BodyFrameCameraScreen() {
     }
 
     const timeout = setTimeout(() => {
+      latestSavedPhotoId.current = null;
       setSaveMessage(null);
       setMeasurementPromptPhotoId(null);
     }, 4200);
@@ -502,7 +523,9 @@ export default function BodyFrameCameraScreen() {
           }}
           onClose={() => dismissCapturePrompt(activeCapturePrompt.photo.id)}
           onSaved={() => {
-            setSaveMessage("사진과 수치 기록을 저장했습니다.");
+            if (getBodyFrameCameraSessionSnapshot().projectId === activeCapturePrompt.photo.projectId) {
+              setSaveMessage("사진과 수치 기록을 저장했습니다.");
+            }
           }}
         />
       ) : null}

@@ -611,16 +611,18 @@ export default function BodyFrameProjectDetailScreen() {
     setRememberCaptureContext(storedCaptureContextState.enabled);
     setPoseAlignmentEnabled(storedPoseAlignmentSettings.enabled);
     setReminderSettings(storedReminderSettings);
-    if (storedProject && !storedProject.archived) {
-      await setLastActiveProjectId(storedProject.id);
-    }
+    return storedProject;
   }, [projectId]);
 
   useFocusEffect(
     useCallback(() => {
       let focused = true;
       setOpeningProjectAction(false);
-      void reload(() => focused).catch(() => {
+      void reload(() => focused).then(async (storedProject) => {
+        if (focused && storedProject && !storedProject.archived) {
+          await setLastActiveProjectId(storedProject.id);
+        }
+      }).catch(() => {
         if (!focused) return;
         setProject((current) => current ?? null);
         Alert.alert("프로젝트", "프로젝트를 불러오지 못했어요. 다시 시도해 주세요.");
