@@ -264,12 +264,7 @@ export default function BodyFrameVideoLibraryScreen() {
           </View>
         ) : (
           <View style={[styles.emptyCard, { borderColor: palette.line }]}>
-            <Image
-              source={require("../../assets/ui/illustrations/empty-videos.png")}
-              style={styles.emptyArtwork}
-              contentFit="contain"
-              accessibilityLabel="저장한 영상이 없는 상태"
-            />
+            <Feather name="film" size={36} color={palette.muted} accessible={false} />
             <Text style={[styles.emptyTitle, { color: palette.text }]}>
               저장한 영상이 없습니다.
             </Text>
@@ -302,7 +297,7 @@ const styles = StyleSheet.create({
   },
   content: {
     width: "100%",
-    maxWidth: bodyFrameDesign.contentMaxWidth,
+    maxWidth: bodyFrameDesign.listMaxWidth + bodyFrameDesign.horizontalPadding * 2,
     alignSelf: "center",
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
     gap: 12
@@ -426,10 +421,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "600"
-  },
-  emptyArtwork: {
-    width: 112,
-    height: 112
   },
   emptyCard: {
     alignItems: "center",

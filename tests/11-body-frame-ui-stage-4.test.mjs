@@ -34,7 +34,7 @@ for (const token of [
   '"latest"',
   '"first"',
   'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })',
-  'router.push("/video-create")',
+  'router.push({ pathname: "/video-create", params: { projectId: project.id } })',
   "setLastActiveProjectId"
 ]) {
   assert.ok(

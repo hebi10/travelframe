@@ -34,7 +34,7 @@ for (const snippet of [
   "contentFit=\"contain\"",
   "styles.heroCard",
   'router.push("/video-library")',
-  'router.push("/video-create")'
+  'router.push({ pathname: "/video-create", params: { projectId: target.id } })'
 ]) {
   assert.ok(home.includes(snippet), "video home visual hierarchy contract: " + snippet);
 }

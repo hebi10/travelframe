@@ -44,7 +44,7 @@ const projectActions = (save, project = { id: "B", archived: false }, stored = p
     setOpeningProjectAction: () => {},
     setLastActiveProjectId: async (id) => { calls.push(id); return save(id); },
     Alert: { alert: (_title, message) => calls.push(message) },
-    router: { push: (route) => calls.push(typeof route === "string" ? route : route.pathname + "/" + route.params.captureProjectId) }
+    router: { push: (route) => calls.push(typeof route === "string" ? route : route.pathname + "/" + (route.params.captureProjectId ?? route.params.projectId)) }
   });
   return { open, calls, request };
 };
@@ -55,7 +55,7 @@ test("020 C opens the requested project once, including simultaneous taps on vid
   assert.deepEqual(calls, ["B", "/camera/B"]);
   const video = projectActions((id) => id);
   await video.open("video");
-  assert.deepEqual(video.calls, ["B", "/video-create"]);
+  assert.deepEqual(video.calls, ["B", "/video-create/B"]);
 });
 
 test("020 C prevents stale, archived, failed, mismatched and cancelled project opens", async () => {

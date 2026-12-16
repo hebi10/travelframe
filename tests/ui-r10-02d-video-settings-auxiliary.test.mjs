@@ -22,12 +22,12 @@ test("UI-R10-02D all modified video/settings source files parse without JSX erro
 
 test("video home prioritizes selected project's uncropped photo, then build CTA and saved videos", () => {
   for (const token of [
-    "activeProjectPhotos", "activeProjectCover", "activeProjectSummary",
+    "getProjectCover(activeProject, photos)", "activeProjectCover", "activeProjectSummary",
     "getBodyProjectProgressSummary(photos, activeProject)",
     "styles.heroCoverFrame", "styles.heroCoverImage", "선택 프로젝트",
     "예상 영상", "contentFit=\"contain\"",
     "startVideo(project)", "getGuestWeeklyVideoExportUsage",
-    "{savedVideosSection}", "guestUsage.remaining", "projects.length !== 1"
+    "{savedVideosSection}", "guestUsage.remaining", "projects.length > 1"
   ]) assert.ok(home.includes(token), token);
   assert.ok(home.indexOf("styles.heroCard") < home.indexOf('accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"'));
   assert.ok(home.indexOf('accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"') <
