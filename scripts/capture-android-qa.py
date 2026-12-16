@@ -1727,7 +1727,7 @@ def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk,
             diagnostic['status'] = 'incomplete'
             return
 
-    if sdk == 26:
+    if sdk in SAME_FD_VIDEO_SDKS:
         # Fixed synthetic bytes only: this does not open or read any app file.
         probe = dict(status='checking', authorizesRead=False)
         diagnostic['adbShellProbe'] = probe
