@@ -44,6 +44,7 @@ on:
           - all
           - keyboard
           - project-capture
+          - video
       api_level:
         description: Android emulator API level (26–37)
         required: false
@@ -132,7 +133,7 @@ jobs:
               selection = JSON.parse(fs.readFileSync(path,'utf8'));
             }
             const captureScenario = selection.capture_scenario ?? 'all';
-            if (!['all','keyboard','project-capture'].includes(captureScenario)) throw new Error('Invalid capture scenario; expected all, keyboard or project-capture');
+            if (!['all','keyboard','project-capture','video'].includes(captureScenario)) throw new Error('Invalid capture scenario; expected all, keyboard, project-capture or video');
             core.setOutput('capture_scenario',captureScenario);
             const captureProfile = process.env.CAPTURE_PROFILE || 'all';
             if (!['all','mobile','tablet'].includes(captureProfile) || (captureProfile !== 'all' && captureScenario !== 'all')) throw new Error('A single profile is valid only for the all scenario');
@@ -219,12 +220,12 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
           pre-emulator-launch-script: >-
-            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile mobile; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile "$CAPTURE_PROFILE"; fi
+            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile mobile; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile phone-412dp; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile "$CAPTURE_PROFILE"; fi
           script: |
             adb shell getprop ro.build.version.sdk | tr -d '\r\n' > artifacts/native-qa/device-api-observed.txt
             test "$(cat artifacts/native-qa/device-api-observed.txt)" = "$EXPECTED_ANDROID_API" || { echo 'Android runtime SDK does not match the requested API'; exit 1; }
-            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile "$CAPTURE_PROFILE" > artifacts/native-qa/display-preflight.json; fi
-            if [ "$CAPTURE_PROFILE" != 'all' ]; then set -- --profile "$CAPTURE_PROFILE"; else set --; fi; python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa --trust-manifest artifacts/native-qa/apk-trust-manifest.json --scenario "$CAPTURE_SCENARIO" "$@"
+            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile "$CAPTURE_PROFILE" > artifacts/native-qa/display-preflight.json; fi
+            if [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video; else if [ "$CAPTURE_PROFILE" != 'all' ]; then set -- --profile "$CAPTURE_PROFILE"; else set --; fi; python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa --trust-manifest artifacts/native-qa/apk-trust-manifest.json --scenario "$CAPTURE_SCENARIO" "$@"; fi
       - name: Record emulator outcome
         if: always() && steps.selected.outcome == 'success'
         env:

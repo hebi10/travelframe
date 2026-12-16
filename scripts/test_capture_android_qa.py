@@ -121,7 +121,7 @@ class CaptureHelpersTest(unittest.TestCase):
         app = '/data/user/0/' + qa.PACKAGE
         video_dir = app + '/files/made-videos'
         device = Mock()
-        device.shell.side_effect = [video_dir, video_dir + '/123-demo.mp4']
+        device.shell.side_effect = ['35', '10123', video_dir, video_dir + '/123-demo.mp4']
         evidence = {}
         self.assertEqual(qa.private_video_path('file://' + video_dir + '/123-demo.mp4', app, device, evidence), 'files/made-videos/123-demo.mp4')
         self.assertEqual(evidence['status'], 'verified-exact')
@@ -133,12 +133,14 @@ class CaptureHelpersTest(unittest.TestCase):
         uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
         pwd_dir = '/data/data/com.haebi.photoguide/files/made-videos'
         device = Mock()
-        device.shell.side_effect = [uri_dir + '\n', uri_dir + '\n', uri_dir + '/123-demo.mp4\n']
+        device.shell.side_effect = ['35', '10123', uri_dir + '\n', uri_dir + '\n', uri_dir + '/123-demo.mp4\n']
         evidence = {}
         relative = qa.private_video_path('file://' + uri_dir + '/123-demo.mp4',
                                          '/data/data/com.haebi.photoguide', device, evidence)
         self.assertEqual(relative, 'files/made-videos/123-demo.mp4')
         self.assertEqual(device.shell.call_args_list, [
+            call('getprop', 'ro.build.version.sdk'),
+            call('run-as', qa.PACKAGE, 'id', '-u'),
             call('run-as', qa.PACKAGE, 'readlink', '-f', uri_dir),
             call('run-as', qa.PACKAGE, 'readlink', '-f', pwd_dir),
             call('run-as', qa.PACKAGE, 'readlink', '-f', pwd_dir + '/123-demo.mp4'),
@@ -165,7 +167,7 @@ class CaptureHelpersTest(unittest.TestCase):
         for outputs, expected_error in cases:
             with self.subTest(outputs=outputs):
                 device = Mock()
-                device.shell.side_effect = outputs
+                device.shell.side_effect = ['35', '10123', *outputs]
                 evidence = {}
                 with self.assertRaises(expected_error):
                     qa.private_video_path(uri, app, device, evidence)
@@ -203,7 +205,7 @@ class CaptureHelpersTest(unittest.TestCase):
         uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
         uri = 'file://' + uri_dir + '/123-demo.mp4'
         device = Mock()
-        device.shell.side_effect = [uri_dir, uri_dir, uri_dir + '/123-demo.mp4']
+        device.shell.side_effect = ['35', '10123', uri_dir, uri_dir, uri_dir + '/123-demo.mp4']
         device.run.return_value = b'synthetic-mp4-bytes'
         evidence = {}
         self.assertEqual(qa.read_private_video(device, uri, app, evidence), b'synthetic-mp4-bytes')
@@ -212,7 +214,7 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertEqual(evidence['status'], 'verified-alias')
 
         rejected = Mock()
-        rejected.shell.side_effect = [uri_dir, '/data/user/0/other/files/made-videos']
+        rejected.shell.side_effect = ['35', '10123', uri_dir, '/data/user/0/other/files/made-videos']
         evidence = {}
         with self.assertRaises(ValueError):
             qa.read_private_video(rejected, uri, app, evidence)
@@ -221,6 +223,183 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertEqual(evidence['uriCanonicalDirectory'], uri_dir)
         self.assertEqual(evidence['appCanonicalDirectory'], '/data/user/0/other/files/made-videos')
         self.assertIn('error', evidence)
+
+    def test_api26_metadata_is_diagnostic_only_and_never_runs_readlink_or_cat(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
+        uri = 'file://' + uri_dir + '/123-demo.mp4'
+        device = Mock()
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.kernel.qemu'): return '1'
+            if args == ('getprop', 'ro.build.version.sdk'): return '26'
+            if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+            if args[:4] == ('run-as', qa.PACKAGE, 'ls', '-ld'):
+                return ('-rw-------' if args[-1].endswith('.mp4') else 'drwx------') + ' 1 10123 10123 1 synthetic\n'
+            if args[:4] == ('run-as', qa.PACKAGE, 'stat', '-c'):
+                mode = '8180' if args[-1].endswith('.mp4') else '41c0'
+                return '12:345:' + mode + ':10123:1:4096\n'
+            if args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c'):
+                self.assertEqual(args[5:], ('qa-fd-diagnostic', uri_dir + '/123-demo.mp4', './files/made-videos/123-demo.mp4'))
+                self.assertEqual(kwargs.get('timeout'), 10)
+                self.assertIn('readlink /proc/self/fd/3', args[4])
+                self.assertIn('readlink /proc/self/fd/4', args[4])
+                self.assertNotIn('readlink -f', args[4])
+                self.assertNotIn('cat ', args[4])
+                return '10123\n' + uri_dir + '/123-demo.mp4\n' + uri_dir + '/123-demo.mp4\n12:345\n12:345\n'
+            raise AssertionError(f'unexpected command {args!r}')
+        device.shell.side_effect = shell
+        evidence = {}
+        with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
+            qa.read_private_video(device, uri, app, evidence)
+        self.assertEqual(evidence['status'], 'rejected')
+        self.assertEqual(evidence['androidSdk'], 26)
+        self.assertEqual(evidence['appUid'], 10123)
+        diagnostic = evidence['metadataDiagnostic']
+        self.assertEqual(diagnostic['status'], 'completed')
+        self.assertFalse(diagnostic['authorizesRead'])
+        self.assertEqual({entry['scope'] for entry in diagnostic['entries']}, {'uri', 'app', 'relative'})
+        self.assertTrue(any(entry['component'] == 'file' and entry['operation'] == 'stat' and entry['status'] == 'ok'
+                            for entry in diagnostic['entries']))
+        self.assertEqual(diagnostic['fdEvidence']['status'], 'observed')
+        self.assertFalse(diagnostic['fdEvidence']['authorizesRead'])
+        self.assertFalse(any('readlink' in call.args for call in device.shell.call_args_list))
+        device.run.assert_not_called()
+
+    def test_metadata_does_not_follow_symlinks_or_failed_parent_and_preserves_original_error(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_root = '/data/user/0/com.haebi.photoguide'
+        uri = 'file://' + uri_root + '/files/made-videos/123-demo.mp4'
+        device = Mock()
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.kernel.qemu'): return '1'
+            if args == ('getprop', 'ro.build.version.sdk'): return '35'
+            if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+            if args[:3] == ('run-as', qa.PACKAGE, 'readlink'): raise RuntimeError('original realpath failure')
+            if args[:4] == ('run-as', qa.PACKAGE, 'ls', '-ld'):
+                if args[-1] == uri_root + '/files': return 'lrwxrwxrwx 1 10123 10123 4 files -> elsewhere\n'
+                if args[-1] == app + '/files': raise RuntimeError('metadata denied')
+                return ('-rw-------' if args[-1].endswith('.mp4') else 'drwx------') + ' 1 10123 10123 1 synthetic\n'
+            if args[:4] == ('run-as', qa.PACKAGE, 'stat', '-c'): return '12:345:41c0:10123:1:4096\n'
+            raise AssertionError(f'unexpected command {args!r}')
+        device.shell.side_effect = shell
+        evidence = {}
+        with self.assertRaisesRegex(RuntimeError, 'original realpath failure'):
+            qa.read_private_video(device, uri, app, evidence)
+        self.assertEqual(evidence['status'], 'rejected')
+        entries = evidence['metadataDiagnostic']['entries']
+        self.assertTrue(any(entry['scope'] == 'uri' and entry['component'] == 'videos' and entry['status'] == 'skipped' for entry in entries))
+        self.assertTrue(any(entry['scope'] == 'app' and entry['component'] == 'files' and entry['status'] == 'error' for entry in entries))
+        checked = [call.args[-1] for call in device.shell.call_args_list if len(call.args) >= 4 and call.args[2] in ('ls', 'stat')]
+        self.assertFalse(any(path.startswith(uri_root + '/files/') for path in checked))
+        self.assertFalse(any(path.startswith(app + '/files/') for path in checked))
+        self.assertEqual(evidence['metadataDiagnostic']['fdEvidence']['status'], 'skipped')
+        self.assertFalse(any(call.args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c') for call in device.shell.call_args_list))
+        device.run.assert_not_called()
+
+    def test_fd_metadata_failure_stays_incomplete_and_never_reads_video(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri = 'file:///data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        device = Mock()
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.kernel.qemu'): return '1'
+            if args == ('getprop', 'ro.build.version.sdk'): return '26'
+            if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+            if args[:4] == ('run-as', qa.PACKAGE, 'ls', '-ld'):
+                return ('-rw-------' if args[-1].endswith('.mp4') else 'drwx------') + ' 1 10123 10123 1 synthetic\n'
+            if args[:4] == ('run-as', qa.PACKAGE, 'stat', '-c'):
+                return '12:345:' + ('8180' if args[-1].endswith('.mp4') else '41c0') + ':10123:1:4096\n'
+            if args[:4] == ('run-as', qa.PACKAGE, 'sh', '-c'):
+                raise RuntimeError('exited 73: unsafe path must not be logged')
+            raise AssertionError(f'unexpected command {args!r}')
+        device.shell.side_effect = shell
+        evidence = {}
+        with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
+            qa.read_private_video(device, uri, app, evidence)
+        diagnostic = evidence['metadataDiagnostic']
+        self.assertEqual(diagnostic['status'], 'incomplete')
+        self.assertEqual(diagnostic['fdEvidence']['status'], 'incomplete')
+        self.assertEqual(diagnostic['fdEvidence']['exitCode'], 73)
+        self.assertNotIn('unsafe path', json.dumps(diagnostic))
+        device.run.assert_not_called()
+
+    def test_metadata_diagnostic_requires_qemu_and_matching_sdk_uid_without_path_access(self):
+        uri_root = '/data/user/0/com.haebi.photoguide'
+        app = '/data/data/com.haebi.photoguide'
+        cases = [(['0'], 'skipped'), ([''], 'skipped'), (['1', '35'], 'skipped'),
+                 (['1', '26', '0'], 'skipped'), ([qa.AdbTransportError('offline')], 'interrupted')]
+        for outputs, expected in cases:
+            with self.subTest(outputs=outputs):
+                device = Mock()
+                device.shell.side_effect = outputs
+                evidence = {}
+                qa.collect_private_video_metadata(device, uri_root, app, '123-demo.mp4', 10123, 26, evidence)
+                self.assertEqual(evidence['metadataDiagnostic']['status'], expected)
+                self.assertFalse(any(call.args[2:3] in [('ls',), ('stat',), ('sh',)] for call in device.shell.call_args_list))
+                device.run.assert_not_called()
+
+    def test_fd_diagnostic_independently_rejects_untrusted_target_and_non_emulator(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_root = '/data/user/0/com.haebi.photoguide'
+        device = Mock()
+        diagnostic = {'entries': []}
+        qa.collect_private_video_fd_metadata(device, uri_root, app, '../other.mp4', 10123, 26, diagnostic)
+        self.assertEqual(diagnostic['fdEvidence']['status'], 'skipped')
+        self.assertEqual(diagnostic['status'], 'incomplete')
+        device.shell.assert_not_called()
+        device.run.assert_not_called()
+
+        device = Mock()
+        device.shell.return_value = '0'
+        diagnostic = {'entries': []}
+        qa.collect_private_video_fd_metadata(device, uri_root, app, '123-demo.mp4', 10123, 26, diagnostic)
+        self.assertEqual(diagnostic['fdEvidence']['status'], 'skipped')
+        self.assertEqual(diagnostic['status'], 'incomplete')
+        device.shell.assert_called_once_with('getprop', 'ro.kernel.qemu')
+        device.run.assert_not_called()
+
+    def test_invalid_sdk_or_app_uid_blocks_all_path_access(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri = 'file:///data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        for outputs in ([''], ['35', ''], ['26', '0'], ['garbled']):
+            with self.subTest(outputs=outputs):
+                device = Mock()
+                device.shell.side_effect = outputs
+                evidence = {}
+                with self.assertRaises(RuntimeError):
+                    qa.read_private_video(device, uri, app, evidence)
+                self.assertEqual(evidence['status'], 'rejected')
+                self.assertFalse(any('readlink' in call.args or 'stat' in call.args or 'ls' in call.args
+                                     for call in device.shell.call_args_list))
+                device.run.assert_not_called()
+
+    def test_disconnected_adb_does_not_attempt_metadata_diagnostics(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri = 'file:///data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        device = Mock()
+        device.shell.side_effect = ['35', '10123', qa.AdbTransportError('emulator disconnected')]
+        evidence = {}
+        with self.assertRaises(qa.AdbTransportError):
+            qa.read_private_video(device, uri, app, evidence)
+        self.assertEqual(evidence['metadataDiagnostic']['status'], 'skipped')
+        self.assertEqual(device.shell.call_count, 3)
+        device.run.assert_not_called()
+
+    def test_synthetic_path_diagnostic_logging_omits_unvalidated_values(self):
+        import contextlib
+        import io
+        unvalidated = {'persistedVideoUri': 'file:///data/user/0/other/private.mp4'}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            qa.print_video_path_evidence(unvalidated)
+        self.assertEqual(output.getvalue(), '')
+        unvalidated.update(pathSyntaxValidated=True, appPrivateDirectory='/data/data/com.haebi.photoguide')
+        with contextlib.redirect_stdout(output):
+            qa.print_video_path_evidence(unvalidated)
+        self.assertEqual(output.getvalue(), '')
+        validated = {'pathSyntaxValidated': True, 'appPrivateDirectory': '/data/data/com.haebi.photoguide', 'persistedVideoUri': 'file:///data/data/com.haebi.photoguide/files/made-videos/123-demo.mp4', 'status': 'rejected'}
+        with contextlib.redirect_stdout(output):
+            qa.print_video_path_evidence(validated)
+        self.assertEqual(json.loads(output.getvalue().split(': ', 1)[1]), validated)
 
     def test_native_probe_requires_expected_codec_dimensions_frames_and_duration(self):
         probe = {'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 720, 'height': 960, 'nb_read_frames': '9'}], 'format': {'duration': '0.300'}}
@@ -752,18 +931,18 @@ const actions={getWorkflowRun:async()=>{authenticatedCalls++;return {data:{repos
 run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}},{repo:{owner:'owner',repo:'repo'}}).then(()=>console.log(JSON.stringify({outputs,authenticatedCalls}))).catch(error=>console.log(JSON.stringify({error:error.message,authenticatedCalls})));
 """
         base={'apk_run_id':123,'apk_sha256':'a'*64}
-        for value,expected in [(None,'all'),('all','all'),('keyboard','keyboard'),('project-capture','project-capture'),('keyboard; echo unsafe',None),('',None),([],None)]:
+        for value,expected in [(None,'all'),('all','all'),('keyboard','keyboard'),('project-capture','project-capture'),('video','video'),('keyboard; echo unsafe',None),('',None),([],None)]:
             selection=dict(base)
             if value is not None:selection['capture_scenario']=value
             result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection=selection))],capture_output=True,text=True,check=True)
             data=json.loads(result.stdout)
             if expected is None:self.assertIn('capture scenario',data['error']);self.assertEqual(data['authenticatedCalls'],0)
             else:self.assertEqual(data['outputs']['capture_scenario'],expected);self.assertEqual(data['authenticatedCalls'],1)
-        for scenario in ['all','keyboard','project-capture','keyboard; echo unsafe']:
+        for scenario in ['all','keyboard','project-capture','video','keyboard; echo unsafe']:
             env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':scenario}
             result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection={},env=env))],capture_output=True,text=True,check=True)
             data=json.loads(result.stdout)
-            if scenario in ['all','keyboard','project-capture']:self.assertEqual(data['outputs']['capture_scenario'],scenario)
+            if scenario in ['all','keyboard','project-capture','video']:self.assertEqual(data['outputs']['capture_scenario'],scenario)
             else:self.assertEqual(data['authenticatedCalls'],0);self.assertIn('capture scenario',data['error'])
         for api_level in ['26', '27', '28', '29', '30', '31', '32', '33', '34', '35', '36', '37', '25', '38', '35;echo unsafe', '']:
             env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':'project-capture','CAPTURE_API_LEVEL':api_level}
@@ -778,8 +957,9 @@ run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}}
                 self.assertEqual(data['authenticatedCalls'], 0)
                 self.assertIn('Invalid Android API level', data['error'])
         for scenario, profile, accepted in [('all', 'all', True), ('all', 'mobile', True), ('all', 'tablet', True),
-                                             ('keyboard', 'all', True), ('project-capture', 'all', True),
+                                             ('keyboard', 'all', True), ('project-capture', 'all', True), ('video', 'all', True),
                                              ('keyboard', 'mobile', False), ('project-capture', 'tablet', False),
+                                             ('video', 'mobile', False), ('video', 'tablet', False),
                                              ('all', 'mobile;echo unsafe', False), ('all', '../mobile', False)]:
             env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':scenario,
                  'CAPTURE_API_LEVEL':'26','CAPTURE_PROFILE':profile}

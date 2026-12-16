@@ -1573,38 +1573,231 @@ def onboarding_scrolled(device):
     device.find_control('다음')  # Verify the footer is reachable without advancing the step.
 
 
+def private_video_parts(uri, app_dir):
+    roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
+    if app_dir not in roots or not isinstance(uri, str):
+        raise ValueError('Exported video must use the disposable app private directory')
+    for root in roots:
+        prefix = 'file://' + root + '/files/made-videos/'
+        if uri.startswith(prefix):
+            name = uri[len(prefix):]
+            # A raw plain filename excludes authorities, escapes and traversal.
+            if re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
+                return root, name
+            break
+    raise ValueError('Exported video URI is not a safe app-private MP4')
+
+
+def collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence):
+    """Collect bounded metadata for the synthetic fixture; never authorize a read."""
+    diagnostic = dict(status='collecting', authorizesRead=False, appUid=uid, entries=[])
+    evidence['metadataDiagnostic'] = diagnostic
+    entries = diagnostic['entries']
+    format_arg = '%d:%i:%f:%u:%h:%s'
+    try:
+        # Recheck every safety precondition here, even if called independently.
+        if private_video_parts('file://' + uri_root + '/files/made-videos/' + name, app_dir) != (uri_root, name):
+            raise ValueError('Unexpected diagnostic path')
+        if device.shell('getprop', 'ro.kernel.qemu').strip() != '1':
+            diagnostic.update(status='skipped', error='Disposable emulator could not be verified')
+            return
+        if device.shell('getprop', 'ro.build.version.sdk').strip() != str(sdk) or not isinstance(sdk, int) or sdk < 26:
+            diagnostic.update(status='skipped', error='Actual Android SDK could not be verified')
+            return
+        if (device.shell('run-as', PACKAGE, 'id', '-u').strip() != str(uid)
+                or not isinstance(uid, int) or not 10000 <= uid <= 19999):
+            diagnostic.update(status='skipped', error='Actual run-as app UID could not be verified')
+            return
+        for scope, root in (('uri', uri_root), ('app', app_dir), ('relative', '.')):
+            components = [('root', root), ('files', root + '/files'),
+                          ('videos', root + '/files/made-videos'),
+                          ('file', root + '/files/made-videos/' + name)]
+            parent_safe = True
+            for component, path in components:
+                ls_entry = dict(scope=scope, component=component, operation='ls', path=path)
+                entries.append(ls_entry)
+                if not parent_safe:
+                    ls_entry.update(status='skipped', reason='unverified or unsafe parent')
+                    continue
+                try:
+                    output = device.shell('run-as', PACKAGE, 'ls', '-ld', path)
+                    lines = output.splitlines()
+                    mode = re.match(r'^[dl-][rwxSTst-]{9}[.+]?\s+', lines[0]) if len(lines) == 1 else None
+                    if not mode:
+                        ls_entry.update(status='error', error='unrecognized ls metadata')
+                        parent_safe = False
+                        continue
+                    # A symlink target is not an allowed path to print or follow.
+                    if lines[0][0] == 'l':
+                        output = lines[0].split(' -> ', 1)[0] + ' -> [redacted]'
+                    ls_entry.update(status='ok', output=output)
+                except AdbTransportError as error:
+                    ls_entry.update(status='error', error=str(error))
+                    raise
+                except Exception as error:
+                    ls_entry.update(status='error', error=str(error))
+                    parent_safe = False
+                    continue
+                expected_type = '-' if component == 'file' else 'd'
+                if not mode or lines[0][0] != expected_type:
+                    ls_entry['reason'] = 'unverified type or symbolic link; not followed'
+                    parent_safe = False
+                    continue
+                stat_path = path if component == 'file' else path + '/.'
+                stat_entry = dict(scope=scope, component=component, operation='stat', path=stat_path)
+                entries.append(stat_entry)
+                try:
+                    output = device.shell('run-as', PACKAGE, 'stat', '-c', format_arg, stat_path).strip()
+                    if not re.fullmatch(r'[0-9]+:[0-9]+:[0-9a-fA-F]+:[0-9]+:[0-9]+:[0-9]+', output):
+                        stat_entry.update(status='error', error='unrecognized stat metadata')
+                        parent_safe = False
+                    else:
+                        stat_entry.update(status='ok', output=output)
+                except AdbTransportError as error:
+                    stat_entry.update(status='error', error=str(error))
+                    raise
+                except Exception as error:
+                    stat_entry.update(status='error', error=str(error))
+                    parent_safe = False
+        final_uid = device.shell('run-as', PACKAGE, 'id', '-u').strip()
+        diagnostic['finalUid'] = final_uid
+        if final_uid != str(uid):
+            diagnostic.update(status='interrupted', error='run-as UID changed or could not be confirmed')
+            diagnostic['fdEvidence'] = dict(status='skipped', authorizesRead=False, reason='UID not confirmed')
+        elif any(entry['status'] != 'ok' or entry.get('reason') for entry in entries):
+            diagnostic['status'] = 'incomplete'
+            diagnostic['fdEvidence'] = dict(status='skipped', authorizesRead=False, reason='metadata incomplete or unsafe')
+        else:
+            diagnostic['status'] = 'completed'
+            collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk, diagnostic)
+    except Exception as error:
+        diagnostic.update(status='interrupted', error=str(error))
+
+
+def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk, diagnostic):
+    """Open two fixture paths without reading bytes; collect FD metadata only."""
+    fd = dict(status='pending', authorizesRead=False,
+              statSemantics='Whether stat follows the proc FD link is unverified')
+    diagnostic['fdEvidence'] = fd
+    entries = diagnostic['entries']
+    try:
+        if private_video_parts('file://' + uri_root + '/files/made-videos/' + name, app_dir) != (uri_root, name):
+            raise ValueError('Unexpected diagnostic path')
+        if (device.shell('getprop', 'ro.kernel.qemu').strip() != '1'
+                or device.shell('getprop', 'ro.build.version.sdk').strip() != str(sdk)
+                or not isinstance(sdk, int) or sdk < 26
+                or device.shell('run-as', PACKAGE, 'id', '-u').strip() != str(uid)
+                or not isinstance(uid, int) or not 10000 <= uid <= 19999):
+            fd.update(status='skipped', reason='emulator, SDK or app UID not verified')
+            diagnostic['status'] = 'incomplete'
+            return
+    except Exception:
+        fd.update(status='skipped', reason='diagnostic safety precondition failed')
+        diagnostic['status'] = 'incomplete'
+        return
+    # A mismatch already provides sufficient diagnostic evidence; do not open.
+    for component in ('root', 'files', 'videos', 'file'):
+        modes = [entry for entry in entries if entry['component'] == component and entry['operation'] == 'ls']
+        rows = [entry['output'].split(':') for entry in entries
+                if entry['component'] == component and entry['operation'] == 'stat' and entry['status'] == 'ok']
+        expected_type = '-' if component == 'file' else 'd'
+        expected_mode = 0o100000 if component == 'file' else 0o040000
+        if (len(modes) != 3 or any(entry['status'] != 'ok' or entry.get('reason')
+                                  or not entry.get('output', '').startswith(expected_type) for entry in modes)
+                or len(rows) != 3 or len({(row[0], row[1]) for row in rows}) != 1
+                or any(row[3] != str(uid) or (int(row[2], 16) & 0o170000) != expected_mode
+                       or (component == 'file' and row[4] != '1') for row in rows)):
+            fd.update(status='skipped', reason='path identity or owner mismatch')
+            diagnostic['status'] = 'incomplete'
+            return
+    uri_path = uri_root + '/files/made-videos/' + name
+    relative = './files/made-videos/' + name
+    # The shell source is constant; only separately quoted positional arguments
+    # carry validated paths. Neither redirection reads or prints file content.
+    source = ("id -u || exit 70\n"
+              "exec 3<\"$1\" || exit 71\n"
+              "exec 4<\"$2\" || exit 72\n"
+              "readlink /proc/self/fd/3 3<&3 4<&4 || exit 73\n"
+              "readlink /proc/self/fd/4 3<&3 4<&4 || exit 74\n"
+              "stat -c '%d:%i' /proc/self/fd/3 3<&3 4<&4 || exit 75\n"
+              "stat -c '%d:%i' /proc/self/fd/4 3<&3 4<&4 || exit 76")
+    try:
+        output = device.shell('run-as', PACKAGE, 'sh', '-c', source,
+                              'qa-fd-diagnostic', uri_path, relative, timeout=10)
+        lines = output.splitlines()
+        allowed = {f'/data/data/{PACKAGE}/files/made-videos/{name}',
+                   f'/data/user/0/{PACKAGE}/files/made-videos/{name}'}
+        if (len(lines) != 5 or lines[0] != str(uid) or lines[1] not in allowed or lines[2] not in allowed
+                or not re.fullmatch(r'[0-9]+:[0-9]+', lines[3])
+                or not re.fullmatch(r'[0-9]+:[0-9]+', lines[4])):
+            fd.update(status='incomplete', error='Unverified FD output; raw output omitted')
+            diagnostic['status'] = 'incomplete'
+            return
+        fd.update(status='observed', uriFdTarget=lines[1], relativeFdTarget=lines[2],
+                  uriFdStat=lines[3], relativeFdStat=lines[4])
+    except Exception as error:
+        # Error output may contain a resolved external path; do not log it.
+        match = re.search(r'\bexited (\d+)\b', str(error))
+        fd.update(status='incomplete', error='FD metadata command failed')
+        if match: fd['exitCode'] = int(match.group(1))
+        diagnostic['status'] = 'incomplete'
+
+
+def print_video_path_evidence(evidence):
+    if evidence.get('pathSyntaxValidated') is not True:
+        return
+    try:
+        private_video_parts(evidence.get('persistedVideoUri'), evidence.get('appPrivateDirectory'))
+    except ValueError:
+        return
+    print('videoPathEvidence: ' + json.dumps(evidence, ensure_ascii=False), flush=True)
+
+
 def private_video_path(uri, app_dir, device, evidence):
     """Prove this synthetic export is in the app's actual private video directory."""
     roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
     allowed_directories = {root + '/files/made-videos' for root in roots}
     evidence.update(status='checking', appPrivateDirectory=app_dir, persistedVideoUri=uri)
     try:
-        if app_dir not in roots or not isinstance(uri, str):
-            raise ValueError('Exported video must use the disposable app private directory')
-        uri_directory = None
-        name = None
-        for root in roots:
-            prefix = 'file://' + root + '/files/made-videos/'
-            if uri.startswith(prefix):
-                uri_directory = root + '/files/made-videos'
-                name = uri[len(prefix):]
-                break
-        # Matching the raw URI and one plain filename also rejects authorities,
-        # queries, fragments, escapes, traversal, controls and subdirectories.
-        if uri_directory is None or not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
-            raise ValueError('Exported video URI is not a safe app-private MP4')
+        uri_root, name = private_video_parts(uri, app_dir)
+        uri_directory = uri_root + '/files/made-videos'
         app_directory = app_dir + '/files/made-videos'
-        evidence.update(uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
-        uri_real = device.shell('run-as', PACKAGE, 'readlink', '-f', uri_directory).strip()
+        evidence.update(pathSyntaxValidated=True, uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
+        sdk_text = device.shell('getprop', 'ro.build.version.sdk').strip()
+        if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk_text) or int(sdk_text) < 26:
+            raise RuntimeError('Actual Android SDK could not be verified')
+        sdk = int(sdk_text)
+        evidence['androidSdk'] = sdk
+        uid_text = device.shell('run-as', PACKAGE, 'id', '-u').strip()
+        if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
+            raise RuntimeError('Actual run-as app UID could not be verified')
+        uid = int(uid_text)
+        evidence['appUid'] = uid
+        if sdk == 26:
+            collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence)
+            raise RuntimeError('API 26 video path remains unverified; readlink is withheld after SELinux denial')
+
+        def resolve(path):
+            try:
+                return device.shell('run-as', PACKAGE, 'readlink', '-f', path).strip()
+            except AdbTransportError:
+                evidence['metadataDiagnostic'] = dict(status='skipped', authorizesRead=False,
+                                                       reason='ADB transport disconnected')
+                raise
+            except Exception:
+                collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence)
+                raise
+
+        uri_real = resolve(uri_directory)
         evidence['uriCanonicalDirectory'] = uri_real
         if uri_directory == app_directory:
             app_real = uri_real
         else:
-            app_real = device.shell('run-as', PACKAGE, 'readlink', '-f', app_directory).strip()
+            app_real = resolve(app_directory)
         evidence['appCanonicalDirectory'] = app_real
         if uri_real not in allowed_directories or uri_real != app_real:
             raise ValueError('Exported video directories are not the same app-private directory')
-        file_real = device.shell('run-as', PACKAGE, 'readlink', '-f', app_directory + '/' + name).strip()
+        file_real = resolve(app_directory + '/' + name)
         evidence['canonicalFile'] = file_real
         if file_real != app_real + '/' + name:
             raise ValueError('Exported video file resolves outside its private directory')
@@ -1968,6 +2161,8 @@ def video_smoke(device, directory, restart=True):
     (directory / 'video-native-export.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
     detail = ': ' + result.get('error', '') if result['status'] == 'failed' else ''
     print(f"{directory.name}/video-native-export: {result['status']}{detail}", flush=True)
+    if result['status'] == 'failed' and isinstance(result.get('videoPathEvidence'), dict):
+        print_video_path_evidence(result['videoPathEvidence'])
     records.append(result)
     return records
 
