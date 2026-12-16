@@ -22,6 +22,7 @@ def capture_only(path):
         'scripts/configure_android_qa_avd.py','scripts/test_configure_android_qa_avd.py',
         'scripts/combine_os_qa_captures.py','scripts/test_combine_os_qa_captures.py',
         'scripts/verify-frame-journal-c7.py','scripts/test_verify_frame_journal_c7.py',
+        'scripts/verify_ui_r00_baseline.py','scripts/test_ui_r00_baseline.py',
         'scripts/verify_body_frame_os_qa.py','scripts/test_verify_body_frame_os_qa.py',
         'scripts/verify-android-qa-apk.py','scripts/test_verify_android_qa_apk.py','scripts/android-qa-apk-selection.json',
         '.github/workflows/body-frame-device-qa.yml',

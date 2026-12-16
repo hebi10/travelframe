@@ -12,6 +12,8 @@ on:
       - 'scripts/test_capture_stage13_qa.py'
       - 'scripts/verify-frame-journal-c7.py'
       - 'scripts/test_verify_frame_journal_c7.py'
+      - 'scripts/verify_ui_r00_baseline.py'
+      - 'scripts/test_ui_r00_baseline.py'
       - 'scripts/verify-android-qa-apk.py'
       - 'scripts/test_verify_android_qa_apk.py'
       - 'scripts/verify_body_frame_os_qa.py'
@@ -45,6 +47,7 @@ on:
           - keyboard
           - project-capture
           - video
+          - visual
       api_level:
         description: Android emulator API level (26–37)
         required: false
@@ -72,6 +75,7 @@ on:
           - all
           - mobile
           - tablet
+          - tablet-750dp
 
 permissions:
   contents: read
@@ -103,6 +107,7 @@ jobs:
           python3 scripts/test_capture_stage13_qa.py
           python3 scripts/test_verify_android_qa_apk.py
           python3 scripts/test_verify_frame_journal_c7.py
+          python3 scripts/test_ui_r00_baseline.py
           python3 scripts/test_verify_body_frame_os_qa.py
           python3 scripts/test_configure_android_qa_avd.py
           python3 scripts/test_combine_os_qa_captures.py
@@ -134,10 +139,14 @@ jobs:
               selection = JSON.parse(fs.readFileSync(path,'utf8'));
             }
             const captureScenario = selection.capture_scenario ?? 'all';
-            if (!['all','keyboard','project-capture','video'].includes(captureScenario)) throw new Error('Invalid capture scenario; expected all, keyboard, project-capture or video');
+            if (!['all','keyboard','project-capture','video','visual'].includes(captureScenario)) throw new Error('Invalid capture scenario');
             core.setOutput('capture_scenario',captureScenario);
             const captureProfile = process.env.CAPTURE_PROFILE || 'all';
-            if (!['all','mobile','tablet'].includes(captureProfile) || (captureProfile !== 'all' && captureScenario !== 'all')) throw new Error('A single profile is valid only for the all scenario');
+            if (!['all','mobile','tablet','tablet-750dp'].includes(captureProfile)
+                || (captureScenario === 'visual' ? captureProfile !== 'tablet-750dp'
+                    : captureProfile === 'tablet-750dp' || (captureProfile !== 'all' && captureScenario !== 'all'))) {
+              throw new Error('Invalid single profile: select mobile/tablet for all, tablet-750dp for visual, or all for other scenarios');
+            }
             core.setOutput('capture_profile',captureProfile);
             const apiLevel = process.env.CAPTURE_API_LEVEL ?? '35';
             if (!/^(?:2[6-9]|3[0-7])$/.test(apiLevel)) throw new Error('Invalid Android API level; expected 26 through 37');
@@ -145,6 +154,7 @@ jobs:
             const sdkPackageLevel = apiLevel === '37' ? '37.0' : apiLevel;
             core.setOutput('platform_api_level',sdkPackageLevel);
             core.setOutput('system_image_api_level',sdkPackageLevel);
+            core.setOutput('system_image_target',apiLevel === '27' ? 'default' : 'google_apis');
             const runId = Number(selection.apk_run_id);
             if (!/^[a-fA-F0-9]{64}$/.test(selection.apk_sha256 || '')) throw new Error('Explicit reviewed APK SHA256 is required');
             core.setOutput('run_id',String(runId));
@@ -184,6 +194,7 @@ jobs:
         run: |
           python3 scripts/test_capture_android_qa.py
           python3 scripts/test_capture_stage13_qa.py
+          python3 scripts/test_ui_r00_baseline.py
           python3 scripts/test_verify_android_qa_apk.py
           python3 scripts/test_configure_android_qa_avd.py
       - name: Enable KVM access
@@ -196,9 +207,10 @@ jobs:
           EXPECTED_ANDROID_API: ${{ steps.selected.outputs.api_level }}
           PLATFORM_API_LEVEL: ${{ steps.selected.outputs.platform_api_level }}
           SYSTEM_IMAGE_API_LEVEL: ${{ steps.selected.outputs.system_image_api_level }}
+          SYSTEM_IMAGE_TARGET: ${{ steps.selected.outputs.system_image_target }}
         run: |
           mkdir -p artifacts/native-qa
-          printf 'expected_runtime_sdk=%s\nplatform=android-%s\nsystem_image=android-%s;google_apis;x86_64\n' "$EXPECTED_ANDROID_API" "$PLATFORM_API_LEVEL" "$SYSTEM_IMAGE_API_LEVEL" > artifacts/native-qa/emulator-request.txt
+          printf 'expected_runtime_sdk=%s\nplatform=android-%s\nrequested_system_image=system-images;android-%s;%s;x86_64\ncoverage_limit=Google Play services functionality is not established by image choice or package presence.\n' "$EXPECTED_ANDROID_API" "$PLATFORM_API_LEVEL" "$SYSTEM_IMAGE_API_LEVEL" "$SYSTEM_IMAGE_TARGET" > artifacts/native-qa/emulator-request.txt
       - name: Capture native mobile/tablet (${{ steps.selected.outputs.capture_scenario }})
         id: emulator
         uses: reactivecircus/android-emulator-runner@v2
@@ -212,7 +224,7 @@ jobs:
         with:
           api-level: ${{ steps.selected.outputs.platform_api_level }}
           system-image-api-level: ${{ steps.selected.outputs.system_image_api_level }}
-          target: google_apis
+          target: ${{ steps.selected.outputs.system_image_target }}
           arch: x86_64
           profile: pixel_2
           avd-name: qa-recapture
@@ -227,7 +239,14 @@ jobs:
             adb shell getprop ro.build.version.sdk | tr -d '\r\n' > artifacts/native-qa/device-api-observed.txt
             test "$(cat artifacts/native-qa/device-api-observed.txt)" = "$EXPECTED_ANDROID_API" || { echo 'Android runtime SDK does not match the requested API'; exit 1; }
             if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile "$CAPTURE_PROFILE" > artifacts/native-qa/display-preflight.json; fi
+            adb shell getprop ro.build.fingerprint > artifacts/native-qa/device-fingerprint.txt && grep -q '[^[:space:]]' artifacts/native-qa/device-fingerprint.txt && adb shell pm list packages com.google.android.gms > artifacts/native-qa/google-play-services-packages.txt
             if [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video; else if [ "$CAPTURE_PROFILE" != 'all' ]; then set -- --profile "$CAPTURE_PROFILE"; else set --; fi; python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa --trust-manifest artifacts/native-qa/apk-trust-manifest.json --scenario "$CAPTURE_SCENARIO" "$@"; fi
+      - name: Independently audit the selected visual profile
+        if: steps.selected.outputs.capture_scenario == 'visual'
+        env:
+          EXPECTED_ANDROID_SDK: ${{ steps.selected.outputs.api_level }}
+          EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}
+        run: python3 scripts/verify_body_frame_os_qa.py single-visual --stage6 artifacts/native-qa --profile tablet-750dp --expected-sdk "$EXPECTED_ANDROID_SDK" --apk-sha "$EXPECTED_APK_SHA256" --output artifacts/native-qa/single-visual-audit.json
       - name: Record emulator outcome
         if: always() && steps.selected.outcome == 'success'
         env:

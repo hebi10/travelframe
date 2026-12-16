@@ -18,7 +18,7 @@ PROFILES = {
     'phone-360dp': (720, 1600, 320),
     'phone-412dp': (824, 1832, 320),
     'tablet-600dp': (900, 1600, 240),
-    'tablet-750dp': (1125, 1800, 240),
+    'tablet-750dp': (1200, 1920, 256),
 }
 ALLOWED_WORKFLOWS = {'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'}
 AVD_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')

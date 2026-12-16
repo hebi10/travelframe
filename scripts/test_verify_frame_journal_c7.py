@@ -458,6 +458,47 @@ class FrameJournalC7Test(unittest.TestCase):
                 c7.analyze_profile(folder, problems)
                 self.assertTrue(any("actual Android density" in problem for problem in problems))
 
+    def test_tablet_750dp_evidence_rejects_old_or_rounded_geometry(self):
+        self.assertEqual(c7.os_qa.STAGE6_GEOMETRY["tablet-750dp"], (1200, 1920, 256))
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "tablet-750dp"
+            folder.mkdir()
+            valid = {
+                "profile": "tablet-750dp", "pixelSize": "1200x1920", "densityDpi": 256,
+                "screenWidthDp": 750, "displayEvidence": {
+                    "requestedPixels": [1200, 1920], "observedPixels": [1200, 1920], "density": 256,
+                    "densityReadback": c7.os_qa.parse_android_density("Physical density: 256\n"),
+                },
+                "sourceCommit": "a" * 40, "prHeadCommit": "a" * 40, "apkSha256": "b" * 64,
+                "captureMatrix": list(c7.VARIANTS), "passed": 0, "failed": 0, "captures": [],
+            }
+            def problems_for(data):
+                (folder / "capture-manifest.json").write_text(json.dumps(data), encoding="utf-8")
+                problems = []
+                c7.analyze_profile(folder, problems)
+                return problems
+
+            self.assertFalse(any("display geometry" in issue or "actual Android density" in issue
+                                 for issue in problems_for(valid)))
+            for key, value in (("requestedPixels", [1125, 1800]), ("observedPixels", [1126, 1800]),
+                               ("observedPixels", [1201, 1920]), ("density", 240)):
+                changed = copy.deepcopy(valid)
+                changed["displayEvidence"][key] = value
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(any("display geometry" in issue for issue in problems_for(changed)))
+            changed = copy.deepcopy(valid)
+            changed["displayEvidence"]["densityReadback"] = c7.os_qa.parse_android_density("Physical density: 240\n")
+            self.assertTrue(any("actual Android density" in issue for issue in problems_for(changed)))
+
+            (folder / "camera.xml").write_text("<hierarchy/>", encoding="utf-8")
+            for width, height in ((1125, 1800), (1126, 1800), (1201, 1920)):
+                image = valid_png(width, height)
+                (folder / "camera.png").write_bytes(image)
+                record = {"screen": "camera", "width": 1200, "height": 1920,
+                          "sha256": hashlib.sha256(image).hexdigest()}
+                with self.subTest(original_png=(width, height)), self.assertRaisesRegex(ValueError, "dimensions"):
+                    c7.os_qa.verify_screenshot(folder, record, (), (1200, 1920))
+
     def test_report_binds_all_profiles_to_expected_actual_sdk_source_and_apk(self):
         source, apk = "a" * 40, "b" * 64
 

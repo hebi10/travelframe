@@ -208,7 +208,7 @@ public final class BodyFrameQaHierarchy {
     }
 
     private static AccessibilityNodeInfo freshRoot(UiAutomation automation) throws IOException {
-        long deadline = SystemClock.uptimeMillis() + 3000;
+        long deadline = SystemClock.uptimeMillis() + 8000;
         do {
             AccessibilityNodeInfo root = automation.getRootInActiveWindow();
             if (root != null) {
@@ -218,7 +218,7 @@ public final class BodyFrameQaHierarchy {
             if (SystemClock.uptimeMillis() >= deadline) break;
             SystemClock.sleep(100);
         } while (true);
-        throw new IOException("No refreshed visible active-window root within 3 seconds");
+        throw new IOException("No refreshed visible active-window root within 8 seconds");
     }
 
     private static void appendNode(StringBuilder xml, AccessibilityNodeInfo node, int index, int depth, int[] count, Rect scrollClip, ClickTarget click, boolean ancestorsEnabled) throws IOException {

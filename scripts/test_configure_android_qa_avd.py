@@ -31,7 +31,7 @@ class ConfigureAndroidQaAvdTest(unittest.TestCase):
         'phone-360dp': (720, 1600, 320),
         'phone-412dp': (824, 1832, 320),
         'tablet-600dp': (900, 1600, 240),
-        'tablet-750dp': (1125, 1800, 240),
+        'tablet-750dp': (1200, 1920, 256),
     }
 
     def test_every_allowlisted_profile_has_its_exact_dimensions(self):
@@ -140,8 +140,8 @@ class ConfigureAndroidQaAvdTest(unittest.TestCase):
             self.assertEqual(configured, avd.configure_ini(original, 'tablet-750dp'))
             self.assertEqual((second / 'config.ini').read_bytes(), b'avd.name=other\n')
             self.assertEqual(stat.S_IMODE((first / 'config.ini').stat().st_mode), 0o640)
-            self.assertEqual(proof['configuredPixels'], [1125, 1800])
-            self.assertEqual(proof['configuredDensityDpi'], 240)
+            self.assertEqual(proof['configuredPixels'], [1200, 1920])
+            self.assertEqual(proof['configuredDensityDpi'], 256)
             self.assertIn('verified separately', proof['scope'])
             with self.assertRaises(ValueError):
                 avd.configure_avd('unknown', 'test', environ)
@@ -214,6 +214,23 @@ class VerifyAndroidQaDeviceTest(unittest.TestCase):
                 else:
                     with self.assertRaises((ValueError, RuntimeError)):
                         avd.verify_device('mobile', self.environment, self.make_runner(outputs))
+
+    def test_tablet_750dp_requires_exact_physical_pixels_density_and_original_png(self):
+        width, height, density = ConfigureAndroidQaAvdTest.expected['tablet-750dp']
+        self.assertEqual((width, height, density), (1200, 1920, 256))
+        self.assertEqual((width * 160, height * 160), (750 * density, 1200 * density))
+        self.assertEqual(width * 8, height * 5)
+        for bad_size in ((1125, 1800), (1126, 1800), (1201, 1920)):
+            with self.subTest(size=bad_size), self.assertRaises(RuntimeError):
+                avd.verify_device('tablet-750dp', self.environment,
+                                  self.make_runner(self.outputs(bad_size[0], bad_size[1], density)))
+        with self.assertRaises(RuntimeError):
+            avd.verify_device('tablet-750dp', self.environment,
+                              self.make_runner(self.outputs(width, height, 240)))
+        outputs = self.outputs(width, height, density)
+        outputs[('adb', '-s', 'emulator-5554', 'exec-out', 'screencap', '-p')] = self.png(1201, height)
+        with self.assertRaisesRegex(RuntimeError, 'Original screencap mismatch'):
+            avd.verify_device('tablet-750dp', self.environment, self.make_runner(outputs))
 
     def test_original_png_ihdr_must_match_the_profile(self):
         for image in [b'', b'\x89PNG\r\n\x1a\n', self.png(1080, 1920),

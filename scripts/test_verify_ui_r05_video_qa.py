@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the independent screenshot verifier using real FFmpeg decoding."""
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -99,7 +100,7 @@ class ScreenshotEvidenceTest(unittest.TestCase):
             video.png_verified(self.path)
 
 
-class Api26IndependentVideoAuditTest(unittest.TestCase):
+class LegacyIndependentVideoAuditTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -168,25 +169,64 @@ class Api26IndependentVideoAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "API 26"):
             self.audit(26)
 
+    def test_each_legacy_sdk_requires_matching_fd_evidence_and_unmodified_mp4(self):
+        baseline = copy.deepcopy(self.success)
+        for sdk in (26, 27, 28):
+            with self.subTest(sdk=sdk):
+                self.success = copy.deepcopy(baseline)
+                evidence = self.success["videoPathEvidence"]
+                evidence.update(status=f"verified-api{sdk}-fd", androidSdk=sdk)
+                self.write_results()
+                self.assertEqual(self.audit(sdk)["status"], "PASS")
+                valid = copy.deepcopy(self.success)
+                other_sdk = 27 if sdk == 26 else 26
+                changes = (
+                    ("missing evidence", lambda row: row.pop("videoPathEvidence")),
+                    ("wrong status", lambda row: row["videoPathEvidence"].update(status="verified-exact")),
+                    ("another SDK status", lambda row: row["videoPathEvidence"].update(status=f"verified-api{other_sdk}-fd")),
+                    ("another matching evidence SDK", lambda row: row["videoPathEvidence"].update(
+                        status=f"verified-api{other_sdk}-fd", androidSdk=other_sdk)),
+                    ("another SDK number", lambda row: row["videoPathEvidence"].update(androidSdk=35)),
+                    ("string SDK", lambda row: row["videoPathEvidence"].update(androidSdk=str(sdk))),
+                    ("missing negative probes", lambda row: row["videoPathEvidence"].pop("negativeProbes")),
+                    ("failed wrong-file probe", lambda row: row["videoPathEvidence"]["negativeProbes"].update(wrongFile=False)),
+                    ("different FD path", lambda row: row["videoPathEvidence"]["capture"].update(fd4Target="/sdcard/other.mp4")),
+                    ("remote hash mismatch", lambda row: row["videoPathEvidence"]["capture"].update(remoteSha256="0" * 64)),
+                    ("received byte count mismatch", lambda row: row["videoPathEvidence"]["capture"].update(byteCount=1)),
+                )
+                for label, change in changes:
+                    self.success = copy.deepcopy(valid)
+                    change(self.success)
+                    self.write_results()
+                    with self.subTest(sdk=sdk, case=label), self.assertRaises(ValueError):
+                        self.audit(sdk)
+                self.success = valid
+                self.write_results(action={})
+                with self.assertRaisesRegex(AssertionError, "differs from its summary"):
+                    self.audit(sdk)
+
     def test_legacy_api35_audit_remains_compatible_without_fd_evidence(self):
         del self.success["videoPathEvidence"]
         self.write_results()
+        self.assertEqual(self.audit(29)["status"], "PASS")
         self.assertEqual(self.audit(35)["status"], "PASS")
         self.assertEqual(self.audit(None)["status"], "PASS")
 
     def test_cli_forwards_expected_sdk_and_reports_missing_fd_evidence(self):
         del self.success["videoPathEvidence"]
         self.write_results()
-        output = Path(self.temporary.name) / "result"
-        args = ["verify_ui_r05_video_qa.py", "--root", str(self.root), "--apk", str(self.apk),
-                "--output", str(output), "--expected-sdk", "26"]
-        with patch.object(sys, "argv", args), patch.object(video, "png_verified", return_value={}):
-            with self.assertRaises(SystemExit) as result:
-                video.main()
-        self.assertEqual(result.exception.code, 1)
-        report = json.loads((output / "ui-r05-native-audit.json").read_text(encoding="utf-8"))
-        self.assertEqual(report["status"], "FAIL")
-        self.assertIn("API 26 FD", report["errors"][0])
+        for sdk in (26, 27, 28):
+            output = Path(self.temporary.name) / f"result-{sdk}"
+            args = ["verify_ui_r05_video_qa.py", "--root", str(self.root), "--apk", str(self.apk),
+                    "--output", str(output), "--expected-sdk", str(sdk)]
+            with self.subTest(sdk=sdk), patch.object(sys, "argv", args), \
+                    patch.object(video, "png_verified", return_value={}):
+                with self.assertRaises(SystemExit) as result:
+                    video.main()
+                self.assertEqual(result.exception.code, 1)
+                report = json.loads((output / "ui-r05-native-audit.json").read_text(encoding="utf-8"))
+                self.assertEqual(report["status"], "FAIL")
+                self.assertIn(f"API {sdk} FD", report["errors"][0])
 
 
 if __name__ == "__main__":

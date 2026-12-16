@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 import subprocess
 import struct
+import sys
 import tempfile
 import textwrap
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import zlib
 
 ROOT = Path(__file__).resolve().parent
@@ -60,7 +61,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
                                    video={"photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
                                    probe={"codec": "h264", "width": 720, "height": 960, "duration": 0.3, "frames": "9"},
                                    intervalPixelEvidence=[{}, {}, {}])
-                        if sdk == 26:
+                        if sdk in (26, 27, 28):
                             app = "/data/data/com.haebi.photoguide"
                             path = app + "/files/made-videos/123-demo.mp4"
                             alternate = "/data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4"
@@ -68,7 +69,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
                                 "id": "123-demo", "projectId": "qa-demo-project", "uri": "file://" + alternate,
                                 "photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
                                 videoPathEvidence={
-                                    "status": "verified-api26-fd", "pathSyntaxValidated": True, "androidSdk": 26,
+                                    "status": f"verified-api{sdk}-fd", "pathSyntaxValidated": True, "androidSdk": sdk,
                                     "appUid": 10077, "appStopped": True, "shellTransportVerified": True,
                                     "appPrivateDirectory": app, "persistedVideoUri": "file://" + alternate,
                                     "uriVideoDirectory": alternate.rsplit("/", 1)[0],
@@ -118,6 +119,147 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
     def write_manifests(self, native, stage6, original, visual):
         (native / "capture-manifest.json").write_text(json.dumps(original), encoding="utf-8")
         (stage6 / "capture-manifest.json").write_text(json.dumps(visual), encoding="utf-8")
+
+    def single_visual_fixture(self, root, sdk=26):
+        _native, stage6, sha, _original, visual = self.fixture(root, sdk=sdk)
+        profile = "tablet-750dp"
+        visual["selectedProfile"] = profile
+        visual["captures"] = [row for row in visual["captures"] if row["profile"] == profile]
+        visual["captured"] = 50
+        matrix = visual["visualDesignMatrix"]
+        matrix["profiles"] = [entry for entry in matrix["profiles"] if entry["name"] == profile]
+        matrix["displaySettleEvidence"] = {profile: matrix["displaySettleEvidence"][profile]}
+        matrix["screenshotsAreActualAndroid"] = True
+        (stage6 / profile / "device.txt").write_text(
+            f"Physical size: 1200x1920\nOverride size: 1200x1920\n"
+            f"Physical density: 256\nOverride density: 256\n{sdk}\n", encoding="utf-8")
+        png = valid_png(1200, 1920)
+        digest = hashlib.sha256(png).hexdigest()
+        for row in visual["captures"]:
+            row.update(width=1200, height=1920, sha256=digest)
+            folder = stage6 / profile / row["variant"]
+            folder.mkdir(exist_ok=True)
+            (folder / (row["screen"] + ".png")).write_bytes(png)
+            (folder / (row["screen"] + ".xml")).write_text("<hierarchy/>", encoding="utf-8")
+        self.write_single_visual(stage6, visual)
+        return stage6, sha, visual
+
+    def write_single_visual(self, root, manifest):
+        (root / "capture-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    def test_single_visual_checks_all_original_png_xml_and_cli_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stage6, sha, _visual = self.single_visual_fixture(root)
+            with patch.object(audit, "decode_png") as decode:
+                result = audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
+            self.assertEqual(result, {"profile": "tablet-750dp", "androidSdk": 26, "apkSha256": sha,
+                                      "stage6Records": 50, "physicalPixels": [1200, 1920], "densityDpi": 256})
+            self.assertEqual(decode.call_count, 50)
+            output = root / "report.json"
+            argv = ["verify_body_frame_os_qa.py", "single-visual", "--stage6", str(stage6),
+                    "--profile", "tablet-750dp", "--expected-sdk", "26", "--apk-sha", sha,
+                    "--output", str(output)]
+            with patch.object(sys, "argv", argv), patch.object(audit, "decode_png") as decode:
+                self.assertEqual(audit.main(), 0)
+            self.assertEqual(decode.call_count, 50)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["status"], "PASS")
+            argv[argv.index("--expected-sdk") + 1] = "27"
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(audit.main(), 1)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["status"], "FAIL")
+
+    def test_single_visual_rejects_missing_duplicate_and_mismatched_manifest_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage6, sha, visual = self.single_visual_fixture(Path(tmp))
+            cases = (
+                ("scenario", lambda value: value.update(scenario="all")),
+                ("profile", lambda value: value.update(selectedProfile="phone-360dp")),
+                ("APK", lambda value: value.update(apkSha256="c" * 64)),
+                ("count", lambda value: value.update(captured=49)),
+                ("failure", lambda value: value.update(failed=1)),
+                ("boolean failure count", lambda value: value.update(failed=False)),
+                ("fatal", lambda value: value.update(fatalError="capture failed")),
+                ("diagnostic error", lambda value: value.update(diagnosticErrors={"logcat": "failure"})),
+                ("missing screenshot", lambda value: value["captures"].pop()),
+                ("duplicate screenshot", lambda value: value["captures"].__setitem__(1, copy.deepcopy(value["captures"][0]))),
+                ("failed screenshot", lambda value: value["captures"][0].update(status="failed")),
+                ("wrong variant", lambda value: value["captures"][0].update(variant="light-100")),
+                ("wrong profile", lambda value: value["captures"][0].update(profile="phone-360dp")),
+                ("wrong physical target", lambda value: value["visualDesignMatrix"]["profiles"][0].update(size="1125x1800")),
+                ("wrong settled pixels", lambda value: value["visualDesignMatrix"]["displaySettleEvidence"]["tablet-750dp"].update(observedPixels=[1201, 1920])),
+                ("missing variant", lambda value: value["visualDesignMatrix"]["variants"].pop()),
+                ("missing screen definition", lambda value: value["visualDesignMatrix"]["screens"].pop()),
+                ("non Android screenshot", lambda value: value["visualDesignMatrix"].update(screenshotsAreActualAndroid=False)),
+            )
+            for label, change in cases:
+                changed = copy.deepcopy(visual)
+                change(changed)
+                self.write_single_visual(stage6, changed)
+                with self.subTest(case=label), self.assertRaises(ValueError):
+                    audit.verify_single_visual(stage6, "tablet-750dp", sha, 26, Mock())
+            self.write_single_visual(stage6, visual)
+            for profile, apk, sdk in (("not-a-profile", sha, 26), ("tablet-750dp", "bad", 26),
+                                      ("tablet-750dp", sha, None), ("tablet-750dp", sha, True)):
+                with self.subTest(profile=profile, apk=apk, sdk=sdk), self.assertRaises(ValueError):
+                    audit.verify_single_visual(stage6, profile, apk, sdk, Mock())
+
+    def test_single_visual_rejects_wrong_physical_effective_density_or_sdk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage6, sha, _visual = self.single_visual_fixture(Path(tmp))
+            path = stage6 / "tablet-750dp" / "device.txt"
+            original = path.read_text(encoding="utf-8")
+            variants = (
+                original.replace("Physical size: 1200x1920", "Physical size: 1126x1800"),
+                original.replace("Override size: 1200x1920", "Override size: 1201x1920"),
+                original.replace("Physical density: 256", "Physical density: 240"),
+                original.replace("Override density: 256", "Override density: 240"),
+                original.replace("Physical size: 1200x1920\n", ""),
+                original.replace("Physical density: 256\n", "Physical density: 256\nPhysical density: 256\n"),
+                original.replace("\n26\n", "\n27\n"),
+                original + "unexpected output\n",
+            )
+            for value in variants:
+                path.write_text(value, encoding="utf-8")
+                with self.subTest(device=value), self.assertRaises(ValueError):
+                    audit.verify_single_visual(stage6, "tablet-750dp", sha, 26, Mock())
+            path.write_text(original, encoding="utf-8")
+
+    def test_single_visual_rejects_missing_corrupt_and_tampered_originals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage6, sha, visual = self.single_visual_fixture(Path(tmp))
+            row = visual["captures"][0]
+            folder = stage6 / row["profile"] / row["variant"]
+            png_path, xml_path = folder / (row["screen"] + ".png"), folder / (row["screen"] + ".xml")
+            png, xml = png_path.read_bytes(), xml_path.read_text(encoding="utf-8")
+            for target in (png_path, xml_path):
+                target.unlink()
+                with self.subTest(missing=target.name), self.assertRaises(ValueError):
+                    audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
+                png_path.write_bytes(png)
+                xml_path.write_text(xml, encoding="utf-8")
+            xml_path.write_text("<layout/>", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "hierarchy"):
+                audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
+            xml_path.write_text(xml, encoding="utf-8")
+            png_path.write_bytes(png + b"tamper")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
+            wrong_size = valid_png(1201, 1920)
+            png_path.write_bytes(wrong_size)
+            row["sha256"] = hashlib.sha256(wrong_size).hexdigest()
+            self.write_single_visual(stage6, visual)
+            with self.assertRaisesRegex(ValueError, "dimensions"):
+                audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
+            invalid_payload = b"not-a-valid-zlib-png-stream"
+            chunk = b"IDAT" + invalid_payload
+            corrupt = (png[:33] + struct.pack(">I", len(invalid_payload)) + chunk
+                       + struct.pack(">I", zlib.crc32(chunk) & 0xffffffff) + png[-12:])
+            png_path.write_bytes(corrupt)
+            row["sha256"] = hashlib.sha256(corrupt).hexdigest()
+            self.write_single_visual(stage6, visual)
+            with self.assertRaisesRegex(ValueError, "PNG decode failed"):
+                audit.verify_single_visual(stage6, "tablet-750dp", sha, 26)
 
     def test_fixed_84_and_200_records_require_all_profiles_and_screens(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,6 +313,33 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             action.write_text(json.dumps(row), encoding="utf-8")
             self.write_manifests(native, stage6, original, visual)
             (native / "mobile" / "device.txt").write_text("Override size: 720x1600\nOverride density: 240\n35\n")
+            with self.assertRaisesRegex(ValueError, "display or SDK mismatch"):
+                audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+
+    def test_tablet_750dp_requires_exact_stage6_display_and_screenshot_geometry(self):
+        self.assertEqual(audit.STAGE6_GEOMETRY, {
+            "phone-360dp": (720, 1600, 320), "phone-412dp": (824, 1832, 320),
+            "tablet-600dp": (900, 1600, 240), "tablet-750dp": (1200, 1920, 256),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            native, stage6, sha, original, visual = self.fixture(Path(tmp))
+            self.write_manifests(native, stage6, original, visual)
+            check = Mock()
+            audit.verify_capture_sets(native, stage6, sha, 35, check)
+            tablet_calls = [call.args for call in check.call_args_list
+                            if call.args[2][0] == "tablet-750dp"]
+            self.assertEqual(len(tablet_calls), 50)
+            self.assertTrue(all(args[3] == (1200, 1920) for args in tablet_calls))
+            for field, value in (("requestedPixels", [1125, 1800]), ("observedPixels", [1126, 1800]),
+                                 ("observedPixels", [1201, 1920]), ("density", 240)):
+                changed = copy.deepcopy(visual)
+                changed["visualDesignMatrix"]["displaySettleEvidence"]["tablet-750dp"][field] = value
+                self.write_manifests(native, stage6, original, changed)
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, "measured geometry"):
+                    audit.verify_capture_sets(native, stage6, sha, 35, Mock())
+            self.write_manifests(native, stage6, original, visual)
+            (stage6 / "tablet-750dp" / "device.txt").write_text(
+                "Override size: 1200x1920\nOverride density: 240\n35\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "display or SDK mismatch"):
                 audit.verify_capture_sets(native, stage6, sha, 35, Mock())
 
@@ -256,6 +425,49 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             self.write_manifests(native, stage6, changed, visual)
             with self.assertRaisesRegex(ValueError, "remote or host MP4 hash mismatch"):
                 audit.verify_capture_sets(native, stage6, sha, 26, Mock())
+
+    def test_legacy_fd_is_required_for_each_externally_expected_sdk(self):
+        for sdk in (26, 27, 28):
+            with self.subTest(sdk=sdk), tempfile.TemporaryDirectory() as tmp:
+                native, stage6, sha, original, visual = self.fixture(Path(tmp), sdk=sdk)
+                self.write_manifests(native, stage6, original, visual)
+                self.assertEqual(audit.verify_capture_sets(native, stage6, sha, sdk, Mock()),
+                                 {"nativeRecords": 84, "stage6Records": 200})
+                other_sdk = 27 if sdk == 26 else 26
+                cases = (
+                    ("missing evidence", lambda row: row.pop("videoPathEvidence")),
+                    ("wrong status", lambda row: row["videoPathEvidence"].update(status="verified-exact")),
+                    ("wrong status SDK", lambda row: row["videoPathEvidence"].update(status=f"verified-api{other_sdk}-fd")),
+                    ("wrong actual SDK", lambda row: row["videoPathEvidence"].update(androidSdk=other_sdk)),
+                    ("matching but different SDK", lambda row: row["videoPathEvidence"].update(
+                        status=f"verified-api{other_sdk}-fd", androidSdk=other_sdk)),
+                    ("string SDK", lambda row: row["videoPathEvidence"].update(androidSdk=str(sdk))),
+                    ("missing probes", lambda row: row["videoPathEvidence"].pop("negativeProbes")),
+                    ("failed UID probe", lambda row: row["videoPathEvidence"]["negativeProbes"].update(wrongUid=False)),
+                    ("different FD path", lambda row: row["videoPathEvidence"]["capture"].update(fd4Target="/sdcard/other.mp4")),
+                    ("remote hash mismatch", lambda row: row["videoPathEvidence"]["capture"].update(remoteSha256="0" * 64)),
+                    ("host byte count mismatch", lambda row: row["videoPathEvidence"]["capture"].update(byteCount=1)),
+                )
+                for label, change in cases:
+                    changed = copy.deepcopy(original)
+                    row = next(r for r in changed["captures"]
+                               if r["profile"] == "mobile" and r["screen"] == "video-native-export")
+                    change(row)
+                    (native / "mobile" / "video-native-export.json").write_text(json.dumps(row), encoding="utf-8")
+                    self.write_manifests(native, stage6, changed, visual)
+                    with self.subTest(sdk=sdk, case=label), self.assertRaises(ValueError):
+                        audit.verify_capture_sets(native, stage6, sha, sdk, Mock())
+                self.write_manifests(native, stage6, original, visual)
+                (native / "mobile" / "video-native-export.json").write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "action result"):
+                    audit.verify_capture_sets(native, stage6, sha, sdk, Mock())
+
+        for sdk in (29, 35):
+            with self.subTest(sdk=sdk), tempfile.TemporaryDirectory() as tmp:
+                native, stage6, sha, original, visual = self.fixture(Path(tmp), sdk=sdk)
+                self.write_manifests(native, stage6, original, visual)
+                self.assertEqual(audit.verify_capture_sets(native, stage6, sha, sdk, Mock()),
+                                 {"nativeRecords": 84, "stage6Records": 200})
 
     def test_prior_api35_requires_exact_visual_source_apk_and_mp4(self):
         source, apk = "a" * 40, "b" * 64

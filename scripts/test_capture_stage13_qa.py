@@ -417,8 +417,11 @@ class Stage13CaptureTest(unittest.TestCase):
                     self.assertEqual(airplane.call_count, 1)
 
     def test_all_four_android_screen_widths_have_expected_profiles(self):
-        self.assertEqual(set(stage13.ALL_PROFILES), {
-            "phone-360dp", "phone-412dp", "tablet-600dp", "tablet-750dp"
+        self.assertEqual(stage13.ALL_PROFILES, {
+            "phone-360dp": ("720x1600", 320),
+            "phone-412dp": ("824x1832", 320),
+            "tablet-600dp": ("900x1600", 240),
+            "tablet-750dp": ("1200x1920", 256),
         })
         self.assertEqual([
             round(int(size.split("x")[0]) * 160 / dpi)

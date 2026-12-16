@@ -219,6 +219,8 @@ jobs:
       EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
       EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+      SYSTEM_IMAGE_API: ${{ matrix.api }}
+      SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -233,6 +235,10 @@ jobs:
           test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
           printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Record requested system image and coverage limitation
+        run: |
+          mkdir -p artifacts/capture
+          printf 'requested_system_image=system-images;android-%s;%s;x86_64\ncoverage_limit=Google Play services functionality is not established by image choice or package presence.\n' "$SYSTEM_IMAGE_API" "$SYSTEM_IMAGE_TARGET" > artifacts/capture/system-image-request.txt
       - name: Ensure inspection tools and KVM access
         run: |
           set -euo pipefail
@@ -255,7 +261,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-native-mobile
@@ -268,13 +274,16 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/native-mobile-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/capture/parts/native-mobile-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/native-mobile-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/native-mobile-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/native-mobile-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile-preflight
             && python3 scripts/capture-android-qa.py --scenario all --profile mobile --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile
       - name: Capture native tablet scenarios
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-native-tablet
@@ -288,13 +297,16 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/native-tablet-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet > artifacts/capture/parts/native-tablet-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/native-tablet-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/native-tablet-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/native-tablet-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet-preflight
             && python3 scripts/capture-android-qa.py --scenario all --profile tablet --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet
       - name: Capture stage6 phone 360dp
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-stage6-phone-360dp
@@ -308,13 +320,16 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/stage6-phone-360dp-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-360dp > artifacts/capture/parts/stage6-phone-360dp-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/stage6-phone-360dp-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/stage6-phone-360dp-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-phone-360dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile phone-360dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp
       - name: Capture stage6 phone 412dp
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-stage6-phone-412dp
@@ -328,13 +343,16 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/stage6-phone-412dp-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/capture/parts/stage6-phone-412dp-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/stage6-phone-412dp-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/stage6-phone-412dp-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-phone-412dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile phone-412dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp
       - name: Capture stage6 tablet 600dp
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-stage6-tablet-600dp
@@ -348,13 +366,16 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/stage6-tablet-600dp-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet-600dp > artifacts/capture/parts/stage6-tablet-600dp-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/stage6-tablet-600dp-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/stage6-tablet-600dp-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-tablet-600dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-600dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp
       - name: Capture stage6 tablet 750dp
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-stage6-tablet-750dp
@@ -368,6 +389,9 @@ jobs:
           script: >-
             mkdir -p artifacts/capture/parts/stage6-tablet-750dp-preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet-750dp > artifacts/capture/parts/stage6-tablet-750dp-preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/capture/parts/stage6-tablet-750dp-preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/capture/parts/stage6-tablet-750dp-preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-tablet-750dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-750dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp
       - name: Verify complete native and stage6 evidence
@@ -412,6 +436,8 @@ jobs:
       EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
       C7_HEAD_SHA: ${{ needs.prepare.outputs.source_sha }}
+      SYSTEM_IMAGE_API: ${{ matrix.api }}
+      SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -426,6 +452,10 @@ jobs:
           test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
           printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Record requested system image and coverage limitation
+        run: |
+          mkdir -p artifacts/stage13/preflight
+          printf 'requested_system_image=system-images;android-%s;%s;x86_64\ncoverage_limit=Google Play services functionality is not established by image choice or package presence.\n' "$SYSTEM_IMAGE_API" "$SYSTEM_IMAGE_TARGET" > artifacts/stage13/preflight/system-image-request.txt
       - name: Ensure inspection tools and KVM access
         run: |
           set -euo pipefail
@@ -446,7 +476,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-stage13
@@ -459,6 +489,9 @@ jobs:
           script: >-
             mkdir -p artifacts/stage13/preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile ${{ matrix.profile }} > artifacts/stage13/preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/stage13/preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/stage13/preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/stage13/preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
             && python3 scripts/capture-stage13-android.py --profile ${{ matrix.profile }} --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13
       - name: Preserve every screenshot, native XML and failure
@@ -550,6 +583,8 @@ jobs:
       EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
       EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
+      SYSTEM_IMAGE_API: ${{ matrix.api }}
+      SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -564,6 +599,10 @@ jobs:
           test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
           printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Record requested system image and coverage limitation
+        run: |
+          mkdir -p artifacts/video/preflight
+          printf 'requested_system_image=system-images;android-%s;%s;x86_64\ncoverage_limit=Google Play services functionality is not established by image choice or package presence.\n' "$SYSTEM_IMAGE_API" "$SYSTEM_IMAGE_TARGET" > artifacts/video/preflight/system-image-request.txt
       - name: Ensure inspection tools and KVM access
         run: |
           set -euo pipefail
@@ -584,7 +623,7 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
           profile: pixel_2
           avd-name: os-video
@@ -597,6 +636,9 @@ jobs:
           script: >-
             mkdir -p artifacts/video/preflight
             && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/video/preflight/display-preflight.json
+            && adb shell getprop ro.build.fingerprint > artifacts/video/preflight/device-fingerprint.txt
+            && grep -q '[^[:space:]]' artifacts/video/preflight/device-fingerprint.txt
+            && adb shell pm list packages com.google.android.gms > artifacts/video/preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
             && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/native
       - name: Preserve original MP4, PNG, XML, result and failure evidence
@@ -696,10 +738,15 @@ jobs:
               result:'FAIL', sourceSha:source, apkSha256:apkSha, nativeRunId:process.env.NATIVE_RUN_ID,
               osQaRunId:context.runId, osQaAttempt:Number(process.env.GITHUB_RUN_ATTEMPT),
               existingApi35:'The selected exact-main native QA run is the API 35 evidence.',
-              apis, profiles, problems:[],
+              apis, profiles,
+              requestedSystemImages:Object.fromEntries(apis.map(api => [api,
+                `system-images;android-${api};${api === '27' ? 'default' : 'google_apis'};x86_64`])),
+              systemImageEvidenceScope:'Requested images only; see each emulator artifact for observed fingerprint and package listing.',
+              problems:[],
               limitations:[
                 'Emulators use synthetic guest fixtures; physical ARM64 devices and real camera optics were not tested.',
                 'Real Play billing, login, cloud backup, Health Connect and TalkBack narration were not tested.',
+                'API 27 requests the default image; Google Play services functionality and Google APIs availability are not established by the image or package listing.',
                 'Gallery completion message alone does not independently prove a MediaStore entry, especially on API 26–28.'
               ]
             };

@@ -33,14 +33,15 @@ PROJECT_B = 'qa-demo-project-b'
 PROJECT_A_NAME = 'QA 데모 · 몸의 변화'
 PROJECT_B_NAME = 'QA 촬영 대상 B'
 GUEST_VIDEO_SIZE = (720, 960)
-API26_VIDEO_MAX_BYTES = 16 * 1024 * 1024
+SAME_FD_VIDEO_SDKS = (26, 27, 28)
+SAME_FD_VIDEO_MAX_BYTES = 16 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = [('mobile', '720x1600', 320), ('tablet', '1200x1920', 240)]
 DESIGN_PROFILES = [
     ('phone-360dp', '720x1600', 320),
     ('phone-412dp', '824x1832', 320),
     ('tablet-600dp', '900x1600', 240),
-    ('tablet-750dp', '1125x1800', 240),
+    ('tablet-750dp', '1200x1920', 256),
 ]
 DESIGN_VARIANTS = [
     ('dark-100', 'dark', 'medium', 1.0),
@@ -833,20 +834,30 @@ def inspect_project_capture_network(device):
         (not global_rows or global_rows[0] == mobile) and
         subscription_valid)
     wifi_states = re.findall(r'(?im)^Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$', wifi_dump)
-    defaults = re.findall(r'(?im)^Active default network:[ \t]*(\S.*?)[ \t]*\r?$', connectivity)
-    current_headers = re.findall(r'(?im)^Current Networks:[ \t]*\r?$', connectivity)
+    # Count even malformed duplicates, but accept only complete top-level headers.
+    defaults = re.findall(r'(?im)^[ \t]*Active default network:.*$', connectivity)
+    current_headers = re.findall(r'(?im)^[ \t]*Current Networks:', connectivity)
     # A complete AOSP dump ends this section at the next known top-level header.
     # End-of-output alone cannot distinguish an empty list from a truncated dump.
     section = re.search(
-        r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)'
+        r'(?ms)^Current Networks:[ \t]*\r?\n(.*?)'
         r'(?P<next_section>^(?:Network Requests|Status for known UIDs):[ \t]*\r?\n)',
         connectivity)
-    current_lines = [line.strip().lower() for line in section.group(1).splitlines() if line.strip()] if section else None
+    current_lines = None
+    if section:
+        rows = [line for line in section.group(1).splitlines() if line.strip()]
+        # Android 10/11 print a separate policy before the UID header. It is not
+        # an end marker: any additional row, including a non-default VPN, fails.
+        if (section.group('next_section').strip() == 'Status for known UIDs:' and
+                len(rows) == 1 and re.fullmatch(r'Restrict background: (?:true|false)', rows[0])):
+            rows = []
+        current_lines = [line.strip().lower() for line in rows]
     evidence = dict(
         wifiSettingOff=wifi == '0',
         wifiServiceDisabled=[state.lower() for state in wifi_states] == ['disabled'],
         mobileDataSettingsReadable=mobile_settings_readable,
-        noActiveDefaultNetwork=[state.strip().lower() for state in defaults] == ['none'],
+        noActiveDefaultNetwork=len(defaults) == 1 and bool(re.fullmatch(
+            r'Active default network:[ \t]*none[ \t]*\r?', defaults[0], re.I)),
         currentNetworksParsed=section is not None and len(current_headers) == 1,
         noCurrentNetworks=current_lines in ([], ['none'], ['none.']))
     # Mobile data settings are preferences: they do not by themselves prove a
@@ -1813,7 +1824,7 @@ def print_video_path_evidence(evidence):
     print('videoPathEvidence: ' + json.dumps(evidence, ensure_ascii=False), flush=True)
 
 
-def private_video_path(uri, app_dir, device, evidence):
+def private_video_path(uri, app_dir, device, evidence, *, expected_sdk=None):
     """Prove this synthetic export is in the app's actual private video directory."""
     roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
     allowed_directories = {root + '/files/made-videos' for root in roots}
@@ -1828,15 +1839,17 @@ def private_video_path(uri, app_dir, device, evidence):
         if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk_text) or int(sdk_text) < 26:
             raise RuntimeError('Actual Android SDK could not be verified')
         sdk = int(sdk_text)
+        if expected_sdk is not None and sdk != expected_sdk:
+            raise RuntimeError('Android SDK changed during video path verification')
         evidence['androidSdk'] = sdk
         uid_text = device.shell('run-as', PACKAGE, 'id', '-u').strip()
         if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
             raise RuntimeError('Actual run-as app UID could not be verified')
         uid = int(uid_text)
         evidence['appUid'] = uid
-        if sdk == 26:
+        if sdk in SAME_FD_VIDEO_SDKS:
             collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence)
-            raise RuntimeError('API 26 video path remains unverified; readlink is withheld after SELinux denial')
+            raise RuntimeError(f'API {sdk} video path remains unverified without a same-FD capture')
 
         def resolve(path):
             try:
@@ -1871,10 +1884,10 @@ def private_video_path(uri, app_dir, device, evidence):
         raise
 
 
-def validate_api26_video_capture(data, stderr, returncode, uid, name):
+def validate_same_fd_video_capture(data, stderr, returncode, uid, name):
     if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name)
             or not isinstance(data, bytes) or not isinstance(stderr, bytes) or returncode != 0):
-        raise RuntimeError('API 26 video transfer did not complete safely')
+        raise RuntimeError('Same-FD video transfer did not complete safely')
     try:
         if b'\r' in stderr or not stderr.endswith(b'\n'):
             raise ValueError('Invalid marker framing')
@@ -1892,7 +1905,7 @@ def validate_api26_video_capture(data, stderr, returncode, uid, name):
         if (not all(re.fullmatch(r'[0-9]+', item) for item in (dev, inode, owner, links, size))
                 or not re.fullmatch(r'8[0-9a-fA-F]{3}', mode)
                 or owner != str(uid) or links != '1' or int(inode) <= 0
-                or not 0 < int(size) <= API26_VIDEO_MAX_BYTES
+                or not 0 < int(size) <= SAME_FD_VIDEO_MAX_BYTES
                 or not re.fullmatch(r'[0-9 :.+-]+', modified)
                 or not re.fullmatch(r'[0-9 :.+-]+', changed)):
             raise ValueError('Unsafe video metadata')
@@ -1906,7 +1919,7 @@ def validate_api26_video_capture(data, stderr, returncode, uid, name):
                     byteCount=len(data), sha256=remote_hash, remoteSha256=remote_hash,
                     fd3Target=path3, fd4Target=path4, modified=modified, changed=changed)
     except (UnicodeError, ValueError, OverflowError) as error:
-        raise RuntimeError('API 26 video transfer evidence is invalid') from error
+        raise RuntimeError('Same-FD video transfer evidence is invalid') from error
 
 
 def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
@@ -1920,7 +1933,7 @@ def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
         while pending:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError('API 26 video transfer timed out')
+                raise TimeoutError('Same-FD video transfer timed out')
             ready, _, _ = select.select(list(pending), [], [], min(remaining, 1))
             for stream in ready:
                 chunk = os.read(stream.fileno(), min(65536, limits[stream] - len(buffers[stream]) + 1))
@@ -1929,10 +1942,10 @@ def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
                     continue
                 buffers[stream].extend(chunk)
                 if len(buffers[stream]) > limits[stream]:
-                    raise RuntimeError('API 26 video transfer exceeded its output bound')
+                    raise RuntimeError('Same-FD video transfer exceeded its output bound')
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise TimeoutError('API 26 video transfer timed out')
+            raise TimeoutError('Same-FD video transfer timed out')
         code = process.wait(timeout=remaining)
         return bytes(buffers[process.stdout]), bytes(buffers[process.stderr]), code
     finally:
@@ -1943,42 +1956,43 @@ def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
         process.stderr.close()
 
 
-def read_api26_private_video(device, uri, app_dir, video, evidence):
+def read_same_fd_private_video(device, uri, app_dir, video, evidence, sdk):
     uri_root, name = private_video_parts(uri, app_dir)
     evidence.update(status='checking', pathSyntaxValidated=True, appPrivateDirectory=app_dir,
                     persistedVideoUri=uri, uriVideoDirectory=uri_root + '/files/made-videos',
                     appVideoDirectory=app_dir + '/files/made-videos')
     try:
         serial = hosted_emulator_serial(device)
-        if device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip() != '26':
-            raise RuntimeError('API 26 video capture requires the exact Android SDK')
+        if (type(sdk) is not int or sdk not in SAME_FD_VIDEO_SDKS
+                or device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip() != str(sdk)):
+            raise RuntimeError('Same-FD video capture requires the exact Android SDK')
         fixture = getattr(device, 'qa_synthetic_video_fixture', None)
         expected = dict(appDirectory=app_dir, projectId=PROJECT,
                         photoIds=[f'qa-demo-photo-{index}' for index in range(1, 4)])
         if (fixture != expected or not isinstance(video, dict) or video.get('projectId') != PROJECT
                 or video.get('photoIds') != expected['photoIds'] or not isinstance(video.get('id'), str)
                 or name != video['id'] + '.mp4' or os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') == '1'):
-            raise RuntimeError('API 26 video capture requires the exact synthetic fixture and video ID')
+            raise RuntimeError('Same-FD video capture requires the exact synthetic fixture and video ID')
         uid_text = device.shell('run-as', PACKAGE, 'id', '-u', timeout=10).strip()
         if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
-            raise RuntimeError('API 26 video capture cannot verify the app UID')
+            raise RuntimeError('Same-FD video capture cannot verify the app UID')
         uid = int(uid_text)
         if device.shell('run-as', PACKAGE, 'pwd', timeout=10).strip() != app_dir:
-            raise RuntimeError('API 26 video capture cannot verify the app directory')
+            raise RuntimeError('Same-FD video capture cannot verify the app directory')
         prefix = ['adb', '-s', serial, 'shell', '-T']
         probe_source = r"printf 'BF\000\012\015\377'; printf 'BF_QA_STDERR\n' >&2; exit 37"
         probe_out, probe_err, probe_code = capture_adb_output_limited(
             [*prefix, shlex.join(['sh', '-c', probe_source])], 64, 256, 10)
         if (probe_code != 37 or probe_out != b'BF\x00\n\r\xff' or probe_err != b'BF_QA_STDERR\n'):
-            raise RuntimeError('API 26 binary shell transport is unverified')
+            raise RuntimeError('Same-FD binary shell transport is unverified')
         evidence['shellTransportVerified'] = True
         if device.shell('am', 'force-stop', PACKAGE, timeout=10).strip():
-            raise RuntimeError('API 26 app force-stop reported unexpected output')
+            raise RuntimeError('Same-FD app force-stop reported unexpected output')
 
         def require_stopped():
             out, err, code = capture_adb_output_limited([*prefix, shlex.join(['pidof', PACKAGE])], 1024, 1024, 10)
             if code != 1 or out != b'' or err != b'':
-                raise RuntimeError('API 26 app process absence could not be verified')
+                raise RuntimeError('Same-FD app process absence could not be verified')
 
         require_stopped()
         uri_path = uri_root + '/files/made-videos/' + name
@@ -2052,7 +2066,7 @@ printf 'BF_VIDEO_END|%s|%s|%s|%s\n' "$meta3_after" "$path3_after" "$path4_after"
         def command_for(relative_path, expected_uid, mode):
             return shlex.join(['run-as', PACKAGE, 'sh', '-c', source, 'qa-video-fd-capture',
                                uri_path, relative_path, expected_uid, uri_root, app_dir, name,
-                               str(API26_VIDEO_MAX_BYTES), mode])
+                               str(SAME_FD_VIDEO_MAX_BYTES), mode])
 
         wrong_uid = str(uid + 1 if uid < 19999 else uid - 1)
         evidence['negativeProbes'] = dict(wrongUid=False, wrongFile=False)
@@ -2064,18 +2078,18 @@ printf 'BF_VIDEO_END|%s|%s|%s|%s\n' "$meta3_after" "$path3_after" "$path4_after"
             out, err, code = capture_adb_output_limited(
                 [*prefix, command_for(relative_path, expected_uid, mode)], 0, 1024, 10)
             if code != 1 or out != b'' or err != marker:
-                raise RuntimeError('API 26 negative probe failed to block the unsafe read')
+                raise RuntimeError('Same-FD negative probe failed to block the unsafe read')
             evidence['negativeProbes'][key] = True
 
         command = command_for(relative, uid_text, 'capture')
-        data, stderr, returncode = capture_adb_output_limited([*prefix, command], API26_VIDEO_MAX_BYTES, 8192, 30)
+        data, stderr, returncode = capture_adb_output_limited([*prefix, command], SAME_FD_VIDEO_MAX_BYTES, 8192, 30)
         if returncode:
             reason = re.search(rb'(?:^|\n)BF_VIDEO_ERROR:([a-z0-9_]+)\n', stderr)
             if reason:
                 evidence['captureFailure'] = reason[1].decode('ascii')
-        verified = validate_api26_video_capture(data, stderr, returncode, uid, name)
+        verified = validate_same_fd_video_capture(data, stderr, returncode, uid, name)
         require_stopped()
-        evidence.update(status='verified-api26-fd', androidSdk=26, appUid=uid, appStopped=True,
+        evidence.update(status=f'verified-api{sdk}-fd', androidSdk=sdk, appUid=uid, appStopped=True,
                         capture=verified)
         return data
     except Exception as error:
@@ -2086,12 +2100,14 @@ printf 'BF_VIDEO_END|%s|%s|%s|%s\n' "$meta3_after" "$path3_after" "$path4_after"
 def read_private_video(device, uri, app_dir, evidence, video=None):
     try:
         private_video_parts(uri, app_dir)
-        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
-        if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk) or int(sdk) < 26:
+        sdk_text = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if (not re.fullmatch(r'[1-9][0-9]{0,2}', sdk_text) or int(sdk_text) < 26
+                or os.environ.get('EXPECTED_ANDROID_SDK', sdk_text) != sdk_text):
             raise RuntimeError('Actual Android SDK could not be verified')
-        if sdk == '26':
-            return read_api26_private_video(device, uri, app_dir, video, evidence)
-        relative = private_video_path(uri, app_dir, device, evidence)
+        sdk = int(sdk_text)
+        if sdk in SAME_FD_VIDEO_SDKS:
+            return read_same_fd_private_video(device, uri, app_dir, video, evidence, sdk)
+        relative = private_video_path(uri, app_dir, device, evidence, expected_sdk=sdk)
         return device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
     except Exception as error:
         evidence.update(status='rejected', error=str(error))
