@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import struct
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -13,6 +14,151 @@ SCRIPT = Path(__file__).resolve().with_name("capture-stage13-android.py")
 SPEC = importlib.util.spec_from_file_location("body_frame_stage13_test_target", SCRIPT)
 stage13 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(stage13)
+
+
+class FakeProjectMetricsDevice:
+    """A scrollable project tab and a distinct history screen, without Android I/O."""
+    def __init__(self, directory, bottom="valid", navigate=True, selected=True):
+        self.capture_directory = directory
+        self.search_diagnostics = []
+        self.state = "project"
+        self.bottom = bottom
+        self.navigate = navigate
+        self.selected = selected
+        self.swipes = []
+        self.activations = []
+        self.opens = []
+        self.image = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", 720, 1600) + bytes(20)
+
+    def open(self, route, restart=True):
+        self.opens.append(route)
+        self.state = "project"
+
+    def tap(self, label, **kwargs):
+        if label != "수치":
+            raise AssertionError("Unexpected project tab")
+        self.state = "upper"
+
+    def dump(self):
+        if self.state == "history":
+            return '<hierarchy><node content-desc="프로젝트로 돌아가기"/><node text="수치 기록"/><node text="QA 데모"/></hierarchy>'
+        if self.state == "project":
+            return '<hierarchy><node text="QA 데모"/><node content-desc="수치"/></hierarchy>'
+        selected = "true" if self.selected else "false"
+        upper = (f'<node content-desc="수치" clickable="true" enabled="true" selected="{selected}"/>'
+                 '<node text="QA 데모 · 몸의 변화"/><node text="수치 기록"/>')
+        if self.state == "upper":
+            return '<hierarchy>' + upper + '</hierarchy>'
+        if self.bottom == "missing":
+            return '<hierarchy><node text="몸무게"/></hierarchy>'
+        bounds = "[32,1510][688,1550]" if self.bottom == "clipped" else "[32,1000][688,1120]"
+        enabled = "false" if self.bottom == "disabled" else "true"
+        return ('<hierarchy><node text="몸무게"/><node package="com.haebi.photoguide" class="android.widget.Button" '
+                f'content-desc="전체 수치 기록 보기, icon" clickable="true" enabled="{enabled}" visible-to-user="true" '
+                f'bounds="{bounds}" raw-bounds="{bounds}"><node text="전체 수치 기록 보기"/></node></hierarchy>')
+
+    def ready(self, expected, **kwargs):
+        xml = self.dump()
+        strings = stage13.qa.ui_strings(xml)
+        if not all(any(item in text for text in strings) for item in expected):
+            raise RuntimeError("Expected screen absent")
+        return xml
+
+    def scroll_down(self, reverse=False):
+        self.swipes.append(reverse)
+        if self.state != "upper":
+            return False
+        self.state = "lower"
+        self.last_scroll_gesture = {"startY": 1300, "endY": 400}
+        return True
+
+    def viewport(self):
+        return (0, 48, 720, 1552)
+
+    def activate(self, label, **kwargs):
+        self.activations.append(label)
+        if self.navigate:
+            self.state = "history"
+        return {"nativeActionCount": 1, "label": label, "preactionAttributes": {
+            "activation-policy": "strict-full-visible", "click-target-bounds": "[32,1000][688,1120]"}}
+
+    def shell(self, *args, **kwargs):
+        if args == ("wm", "density"):
+            return "Physical density: 320\n"
+        if args == ("wm", "size"):
+            return "Physical size: 720x1600\n"
+        if args[:3] == ("dumpsys", "activity", "activities"):
+            return "topResumedActivity=com.haebi.photoguide/.MainActivity"
+        raise AssertionError(f"Unexpected shell call: {args}")
+
+    def run(self, *args, **kwargs):
+        if args == ("exec-out", "screencap", "-p"):
+            return self.image
+        raise AssertionError(f"Unexpected adb call: {args}")
+
+
+class ProjectMetricsEvidenceTest(unittest.TestCase):
+    def test_upper_scroll_button_history_and_restored_primary_are_all_retained(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            device = FakeProjectMetricsDevice(directory)
+            record_case = next(case for case in stage13.CASES if case[0] == "project-metrics")
+            preview = bytes([0]) * 1024 + bytes([220]) * 2048
+            with patch.object(stage13.density_evidence, "decode_png"), \
+                    patch.object(stage13.subprocess, "run", return_value=SimpleNamespace(stdout=preview)):
+                record = stage13.verified_capture(device, directory, record_case[0], record_case[2],
+                                                  record_case[3], record_case[4])
+            self.assertEqual(record["status"], "captured")
+            self.assertTrue(record["pixelEvidenceValid"])
+            self.assertEqual(record["expected"], ["QA 데모", "수치 기록"])
+            evidence = record["actionEvidence"]
+            self.assertEqual(evidence["button"]["bounds"], [32, 1000, 688, 1120])
+            self.assertEqual(evidence["button"]["viewport"], [0, 48, 720, 1552])
+            self.assertEqual(evidence["button"]["minTouchPixels"], 96)
+            self.assertEqual(device.swipes, [False])
+            self.assertEqual(device.activations, ["전체 수치 기록 보기, icon"])
+            self.assertEqual(device.opens, [f"project/{stage13.P}", f"project/{stage13.P}"])
+            self.assertEqual(device.state, "upper")
+            for stage in ("upper", "button", "history"):
+                frame = evidence[stage]["frame"] if stage == "button" else evidence[stage]
+                png = directory / frame["png"]
+                xml = directory / frame["xml"]
+                self.assertEqual(png.read_bytes(), device.image)
+                self.assertEqual(frame["pngSha256"], hashlib.sha256(png.read_bytes()).hexdigest())
+                self.assertEqual(frame["xmlSha256"], hashlib.sha256(xml.read_bytes()).hexdigest())
+            self.assertIn("수치 기록", (directory / evidence["upper"]["xml"]).read_text(encoding="utf-8"))
+            self.assertIn("전체 수치 기록 보기", (directory / evidence["button"]["frame"]["xml"]).read_text(encoding="utf-8"))
+            self.assertIn("프로젝트로 돌아가기", (directory / evidence["history"]["xml"]).read_text(encoding="utf-8"))
+            self.assertTrue((directory / "project-metrics.png").is_file())
+            self.assertTrue((directory / "project-metrics.xml").is_file())
+
+    def test_missing_clipped_or_disabled_button_never_claims_success(self):
+        for state in ("missing", "clipped", "disabled"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as temporary:
+                device = FakeProjectMetricsDevice(Path(temporary), bottom=state)
+                with patch.object(stage13.density_evidence, "decode_png"), self.assertRaises(RuntimeError):
+                    stage13.open_project_metrics(device)
+                self.assertEqual(device.activations, [])
+
+    def test_unselected_tab_or_no_history_navigation_fails(self):
+        for selected, navigate in ((False, True), (True, False)):
+            with self.subTest(selected=selected, navigate=navigate), tempfile.TemporaryDirectory() as temporary:
+                device = FakeProjectMetricsDevice(Path(temporary), selected=selected, navigate=navigate)
+                with patch.object(stage13.density_evidence, "decode_png"), self.assertRaises(RuntimeError):
+                    stage13.open_project_metrics(device)
+
+    def test_moved_or_unacknowledged_native_action_fails(self):
+        replies = [{"nativeActionCount": 0, "preactionAttributes": {}},
+                   {"nativeActionCount": 1, "preactionAttributes": {
+                       "activation-policy": "strict-full-visible", "click-target-bounds": "[32,1100][688,1220]"}},
+                   {"nativeActionCount": 1, "preactionAttributes": {
+                       "activation-policy": "native-semantic-after-show", "click-target-bounds": "[32,1000][688,1120]"}}]
+        for reply in replies:
+            with self.subTest(reply=reply), tempfile.TemporaryDirectory() as temporary:
+                device = FakeProjectMetricsDevice(Path(temporary))
+                with patch.object(stage13.density_evidence, "decode_png"), \
+                        patch.object(device, "activate", return_value=reply), self.assertRaises(RuntimeError):
+                    stage13.open_project_metrics(device)
 
 
 class Stage13CaptureTest(unittest.TestCase):

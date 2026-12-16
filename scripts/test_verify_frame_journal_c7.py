@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Host-only tests for strict C7 Android visual evidence review."""
 import importlib.util
+import copy
 import hashlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import xml.etree.ElementTree as ET
 from test_verify_body_frame_os_qa import valid_png
 
 SCRIPT = Path(__file__).resolve().with_name("verify-frame-journal-c7.py")
@@ -16,6 +18,213 @@ SPEC.loader.exec_module(c7)
 
 
 class FrameJournalC7Test(unittest.TestCase):
+    def metrics_fixture(self, root, profile="phone-360dp", variant="dark-150", png=None):
+        width, height, density = c7.os_qa.STAGE6_GEOMETRY[profile]
+        directory = root / profile
+        variant_dir = directory / variant
+        diagnostics = variant_dir / "diagnostics" / "project-metrics"
+        action_dir = variant_dir / "diagnostics" / "hierarchy-dumps"
+        diagnostics.mkdir(parents=True, exist_ok=True)
+        action_dir.mkdir(parents=True, exist_ok=True)
+        png = valid_png(width, height) if png is None else png
+        text_values = lambda xml: [value for node in ET.fromstring(xml).iter("node")
+                                   for key in ("text", "content-desc") if (value := node.get(key, ""))]
+        selected = ('<node package="com.haebi.photoguide" content-desc="수치" '
+                    'clickable="true" enabled="true" visible-to-user="true" selected="true"/>')
+        upper_xml = '<hierarchy>' + selected + '<node text="QA 데모 · 몸의 변화"/><node text="수치 기록"/></hierarchy>'
+        history_xml = ('<hierarchy><node content-desc="프로젝트로 돌아가기"/><node text="수치 기록"/>'
+                       '<node text="QA 데모 · 몸의 변화"/></hierarchy>')
+        minimum = (48 * density + 159) // 160
+        bounds = [48, height // 2, width - 48, height // 2 + minimum + 16]
+        rectangle = f"[{bounds[0]},{bounds[1]}][{bounds[2]},{bounds[3]}]"
+        label = "전체 수치 기록 보기"
+        button_xml = (f'<hierarchy><node package="com.haebi.photoguide" content-desc="{label}" '
+                      f'clickable="true" enabled="true" visible-to-user="true" '
+                      f'bounds="{rectangle}" raw-bounds="{rectangle}">'
+                      f'<node text="{label}"/></node></hierarchy>')
+        foreground = 'topResumedActivity=ActivityRecord{u0 com.haebi.photoguide/.MainActivity}'
+
+        def frame(name, xml, second):
+            image_path, xml_path = diagnostics / f"{name}.png", diagnostics / f"{name}.xml"
+            image_path.write_bytes(png)
+            xml_path.write_text(xml, encoding="utf-8")
+            return {"png": image_path.relative_to(variant_dir).as_posix(),
+                    "xml": xml_path.relative_to(variant_dir).as_posix(),
+                    "pngSha256": hashlib.sha256(png).hexdigest(),
+                    "xmlSha256": hashlib.sha256(xml.encode()).hexdigest(),
+                    "width": width, "height": height, "visibleText": text_values(xml),
+                    "foreground": foreground, "capturedAt": f"2026-12-16T08:00:0{second}+00:00"}
+
+        attributes = {"action": "accessibility-click", "requested-click-label": label,
+                      "click-target-bounds": rectangle, "activation-policy": "strict-full-visible",
+                      "click-window-package": "com.haebi.photoguide", "click-action-count": "1",
+                      "preclick-screenshot-at-ms": "1797408001000"}
+        action_xml = ET.tostring(ET.Element("hierarchy", attributes), encoding="unicode")
+        action_xml_path = action_dir / "action-0005.xml"
+        action_png = action_dir / "action-0005.preclick.png"
+        action_xml_path.write_text(action_xml, encoding="utf-8")
+        action_png.write_bytes(png)
+        proof = {"sequence": 5, "backend": "native-no-idle", "requestedClickLabel": label,
+                 "acknowledged": True, "nativeActionCount": 1, "nativeClickActionCount": 1,
+                 "nativeShowOnScreenActionCount": 0, "rootAttributes": attributes,
+                 "xmlSha256": hashlib.sha256(action_xml.encode()).hexdigest(),
+                 "preactionXml": action_xml_path.relative_to(variant_dir).as_posix(),
+                 "preclickScreenshot": {"png": action_png.relative_to(variant_dir).as_posix(),
+                                        "sha256": hashlib.sha256(png).hexdigest(),
+                                        "width": width, "height": height,
+                                        "activationPolicy": "strict-full-visible",
+                                        "capturedAtMs": 1797408001000}}
+        button = {"label": label, "bounds": bounds, "viewport": [0, 24, width, height - 24],
+                  "point": [(bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2],
+                  "minTouchPixels": minimum, "scrollGestures": [], "frame": frame("button", button_xml, 1)}
+        action = {"upper": frame("upper", upper_xml, 0), "button": button,
+                  "activation": {"method": "AccessibilityNodeInfo.ACTION_CLICK", "label": label,
+                                 "nativeActionCount": 1, "nativeClickActionCount": 1,
+                                 "nativeShowOnScreenActionCount": 0, "preactionAttributes": attributes,
+                                 "hierarchyAction": proof},
+                  "history": frame("history", history_xml, 2), "restoredProjectMetrics": True}
+        (variant_dir / "project-metrics.png").write_bytes(png)
+        (variant_dir / "project-metrics.xml").write_text(upper_xml, encoding="utf-8")
+        record = {"profile": profile, "variant": variant, "screen": "project-metrics",
+                  "status": "captured", "pixelEvidenceValid": True, "width": width, "height": height,
+                  "sha256": hashlib.sha256(png).hexdigest(), "actionEvidence": action}
+        self.write_metrics_record(directory, record)
+        return directory, record, upper_xml, text_values
+
+    @staticmethod
+    def write_metrics_record(directory, record):
+        (directory / record["variant"] / "project-metrics.json").write_text(
+            json.dumps(record, ensure_ascii=False), encoding="utf-8")
+
+    def test_metrics_evidence_is_required_for_every_profile_and_variant(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            root = Path(tmp)
+            for profile in c7.PROFILES:
+                width, height, density = c7.os_qa.STAGE6_GEOMETRY[profile]
+                png = valid_png(width, height)
+                for variant in c7.VARIANTS:
+                    with self.subTest(profile=profile, variant=variant):
+                        directory, record, _, _ = self.metrics_fixture(root, profile, variant, png)
+                        c7.verify_project_metrics_evidence(directory, record, (width, height, density))
+                        bad = copy.deepcopy(record)
+                        del bad["actionEvidence"]["history"]
+                        self.write_metrics_record(directory, bad)
+                        with self.assertRaises(ValueError):
+                            c7.verify_project_metrics_evidence(directory, bad, (width, height, density))
+
+    def test_metrics_rejects_missing_or_inconsistent_action_proof(self):
+        def drop_upper(row): del row["actionEvidence"]["upper"]
+        def wrong_path(row): row["actionEvidence"]["button"]["frame"]["png"] = "../button.png"
+        def wrong_hash(row): row["actionEvidence"]["history"]["xmlSha256"] = "0" * 64
+        def bad_viewport(row): row["actionEvidence"]["button"]["viewport"] = [0, 0, 1, 1]
+        def bad_point(row): row["actionEvidence"]["button"]["point"] = [0, 0]
+        def small_target(row): row["actionEvidence"]["button"]["bounds"] = [48, 800, 90, 840]
+        def missing_click(row): row["actionEvidence"]["activation"]["nativeActionCount"] = 0
+        def wrong_click_bounds(row): row["actionEvidence"]["activation"]["preactionAttributes"]["click-target-bounds"] = "[0,0][1,1]"
+        def not_restored(row): row["actionEvidence"]["restoredProjectMetrics"] = False
+        def bad_proof_hash(row): row["actionEvidence"]["activation"]["hierarchyAction"]["xmlSha256"] = "0" * 64
+        def bad_gesture(row): row["actionEvidence"]["button"]["scrollGestures"] = [{"x": 9999}]
+        def reversed_time(row): row["actionEvidence"]["history"]["capturedAt"] = "2026-12-16T07:59:59+00:00"
+        for change in (drop_upper, wrong_path, wrong_hash, bad_viewport, bad_point, small_target,
+                       missing_click, wrong_click_bounds, not_restored, bad_proof_hash, bad_gesture, reversed_time):
+            with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(c7.os_qa, "decode_png"):
+                directory, record, _, _ = self.metrics_fixture(Path(tmp))
+                change(record)
+                self.write_metrics_record(directory, record)
+                with self.assertRaises(ValueError):
+                    c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    def test_metrics_rejects_real_sub_48dp_bounds_even_when_metadata_agrees(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            directory, record, _, strings = self.metrics_fixture(Path(tmp))
+            button = record["actionEvidence"]["button"]
+            frame = button["frame"]
+            old = "[48,800][672,912]"
+            small = "[48,800][128,880]"
+            path = directory / record["variant"] / frame["xml"]
+            altered = path.read_text(encoding="utf-8").replace(old, small)
+            path.write_text(altered, encoding="utf-8")
+            frame["xmlSha256"] = hashlib.sha256(altered.encode()).hexdigest()
+            frame["visibleText"] = strings(altered)
+            button["bounds"] = [48, 800, 128, 880]
+            button["point"] = [88, 840]
+            activation = record["actionEvidence"]["activation"]
+            activation["preactionAttributes"]["click-target-bounds"] = small
+            proof = activation["hierarchyAction"]
+            action_xml = ET.tostring(ET.Element("hierarchy", activation["preactionAttributes"]), encoding="unicode")
+            (directory / record["variant"] / proof["preactionXml"]).write_text(action_xml, encoding="utf-8")
+            proof["xmlSha256"] = hashlib.sha256(action_xml.encode()).hexdigest()
+            self.write_metrics_record(directory, record)
+            with self.assertRaisesRegex(ValueError, "too small"):
+                c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    def test_metrics_rejects_xml_tampering_even_with_matching_hash(self):
+        for frame_name, original, replacement in (
+            ("upper", 'selected="true"', 'selected="false"'),
+            ("button", 'enabled="true"', 'enabled="false"'),
+            ("history", "프로젝트로 돌아가기", "닫기"),
+        ):
+            with self.subTest(frame=frame_name), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(c7.os_qa, "decode_png"):
+                directory, record, _, strings = self.metrics_fixture(Path(tmp))
+                action = record["actionEvidence"]
+                frame = action["button"]["frame"] if frame_name == "button" else action[frame_name]
+                path = directory / record["variant"] / frame["xml"]
+                altered = path.read_text(encoding="utf-8").replace(original, replacement)
+                path.write_text(altered, encoding="utf-8")
+                frame["xmlSha256"] = hashlib.sha256(altered.encode()).hexdigest()
+                frame["visibleText"] = strings(altered)
+                self.write_metrics_record(directory, record)
+                with self.assertRaises(ValueError):
+                    c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    def test_metrics_rejects_case_manifest_disagreement_and_corrupt_png(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            directory, record, _, _ = self.metrics_fixture(Path(tmp))
+            case_path = directory / record["variant"] / "project-metrics.json"
+            case_path.write_text('{}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            directory, record, _, _ = self.metrics_fixture(Path(tmp))
+            missing = record["actionEvidence"]["button"]["frame"]["xml"]
+            (directory / record["variant"] / missing).unlink()
+            with self.assertRaises(ValueError):
+                c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            directory, record, _, _ = self.metrics_fixture(Path(tmp))
+            missing = record["actionEvidence"]["activation"]["hierarchyAction"]["preclickScreenshot"]["png"]
+            (directory / record["variant"] / missing).unlink()
+            with self.assertRaises(ValueError):
+                c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory, record, _, _ = self.metrics_fixture(Path(tmp))
+            frame = record["actionEvidence"]["upper"]
+            path = directory / record["variant"] / frame["png"]
+            corrupt = path.read_bytes()[:24]
+            path.write_bytes(corrupt)
+            frame["pngSha256"] = hashlib.sha256(corrupt).hexdigest()
+            self.write_metrics_record(directory, record)
+            with self.assertRaises(ValueError):
+                c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    def test_profile_reports_missing_project_metrics_navigation_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            directory, record, _, _ = self.metrics_fixture(Path(tmp))
+            del record["actionEvidence"]["history"]
+            self.write_metrics_record(directory, record)
+            manifest = {"profile": "phone-360dp", "pixelSize": "720x1600", "densityDpi": 320,
+                        "screenWidthDp": 360, "displayEvidence": {"requestedPixels": [720, 1600],
+                        "observedPixels": [720, 1600], "density": 320,
+                        "densityReadback": c7.os_qa.parse_android_density("Physical density: 320\n")},
+                        "sourceCommit": "a" * 40, "prHeadCommit": "a" * 40, "apkSha256": "b" * 64,
+                        "captureMatrix": list(c7.VARIANTS), "passed": 1, "failed": 0, "captures": [record]}
+            (directory / "capture-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            problems = []
+            c7.analyze_profile(directory, problems)
+            self.assertTrue(any("project metrics action evidence failed" in problem for problem in problems))
+
     def test_all_fixed_variant_screens_are_required_once(self):
         cases = [{"variant": variant, "screen": screen}
                  for variant, screens in c7.EXPECTED_BY_VARIANT.items() for screen in screens]
