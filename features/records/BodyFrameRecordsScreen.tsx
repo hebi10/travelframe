@@ -346,11 +346,12 @@ export default function BodyFrameRecordsScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 20, 28),
+            paddingTop: Math.max(20, 28 - insets.top),
             paddingHorizontal: (outerWidth - contentWidth) / 2,
             paddingBottom: insets.bottom + 36
           }

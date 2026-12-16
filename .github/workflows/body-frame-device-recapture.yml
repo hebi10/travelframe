@@ -100,6 +100,7 @@ jobs:
       - name: Verify capture helpers
         run: |
           python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
           python3 scripts/test_verify_android_qa_apk.py
           python3 scripts/test_verify_frame_journal_c7.py
           python3 scripts/test_verify_body_frame_os_qa.py
@@ -182,6 +183,7 @@ jobs:
       - name: Verify capture helpers
         run: |
           python3 scripts/test_capture_android_qa.py
+          python3 scripts/test_capture_stage13_qa.py
           python3 scripts/test_verify_android_qa_apk.py
           python3 scripts/test_configure_android_qa_avd.py
       - name: Enable KVM access

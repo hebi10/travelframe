@@ -1,10 +1,8 @@
 import { useCallback, useRef } from "react";
 import { useFocusEffect } from "expo-router";
 import type { LayoutChangeEvent, ScrollView } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 export function useInitialSectionScroll(section: string | undefined) {
-  const { top } = useSafeAreaInsets();
   const scrollRef = useRef<ScrollView>(null);
   const offsets = useRef(new Map<string, number>());
   const moved = useRef(false);
@@ -15,10 +13,10 @@ export function useInitialSectionScroll(section: string | undefined) {
       frame.current = null;
       const offset = offsets.current.get(section);
       if (offset === undefined || !scrollRef.current) return;
-      scrollRef.current.scrollTo({ y: Math.max(0, offset - top - 12), animated: false });
+      scrollRef.current.scrollTo({ y: Math.max(0, offset - 12), animated: false });
       moved.current = true;
     });
-  }, [section, top]);
+  }, [section]);
 
   useFocusEffect(useCallback(() => {
     moved.current = false;

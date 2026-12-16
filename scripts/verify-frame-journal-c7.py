@@ -64,6 +64,8 @@ ACTION_REQUIREMENTS = {
     "onboarding-first-run-light-large": ("시작하기", "나중에 보기"),
     "camera-permission-denied": ("기록으로 이동",)
 }
+PACKAGE = "com.haebi.photoguide"
+METRICS_HISTORY_ACTION = "전체 수치 기록 보기"
 
 
 def inspect_capture_matrix(profile, captures, problems):
@@ -108,6 +110,230 @@ def native_action_bounds(xml, label, width, height):
         if 0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height - 24:
             return [x1, y1, x2, y2]
     raise ValueError(f"Enabled on-screen control not found: {label}")
+
+
+def metrics_hierarchy_text(root):
+    return [value for node in root.iter("node") for key in ("text", "content-desc")
+            if (value := node.get(key, ""))]
+
+
+def metrics_visible_text(root):
+    return [value for node in root.iter("node")
+            if node.get("package") == PACKAGE and node.get("visible-to-user") == "true"
+            for key in ("text", "content-desc") if (value := node.get(key, ""))]
+
+
+def require_metrics_tab(root):
+    strings = metrics_visible_text(root)
+    matches = [node for node in root.iter("node")
+               if node.get("content-desc") == "수치" and node.get("package") == PACKAGE
+               and node.get("selected") == "true" and node.get("enabled") == "true"
+               and node.get("clickable") == "true" and node.get("visible-to-user") == "true"]
+    os_qa.require(len(matches) == 1 and any("QA 데모" in text for text in strings)
+                  and any("수치 기록" in text for text in strings),
+                  "Project metrics tab is not visibly selected")
+
+
+def verify_project_metrics_pixels(path):
+    """Apply the Stage13 32x32 RGB check to each independently retained frame."""
+    try:
+        pixels = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+             "-vf", "scale=32:32,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "pipe:1"],
+            capture_output=True, check=True, timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Unable to inspect project metrics screenshot pixels: {path}") from error
+    # Checking within each channel also rejects a solid coloured image, whose
+    # RGB channels can otherwise have a large range despite having one colour.
+    os_qa.require(len(pixels) == 32 * 32 * 3
+                  and max(max(pixels[offset::3]) - min(pixels[offset::3]) for offset in range(3)) >= 18,
+                  f"Project metrics screenshot pixels are blank or uniform: {path}")
+
+
+def verify_project_metrics_frame(directory, variant, name, frame, size):
+    """Read the three fixed ancillary PNG/XML pairs and bind their metadata."""
+    os_qa.require(isinstance(frame, dict), f"Missing project metrics {name} frame")
+    base = f"diagnostics/project-metrics/{name}"
+    os_qa.require(frame.get("png") == base + ".png" and frame.get("xml") == base + ".xml",
+                  f"Unexpected project metrics {name} evidence path")
+    record = {"screen": name, "width": frame.get("width"), "height": frame.get("height"),
+              "sha256": frame.get("pngSha256")}
+    os_qa.verify_screenshot(directory, record, (variant, "diagnostics", "project-metrics"), size)
+    verify_project_metrics_pixels(directory / variant / (base + ".png"))
+    xml_path = directory / variant / (base + ".xml")
+    try:
+        xml_bytes = xml_path.read_bytes()
+        root = ET.fromstring(xml_bytes)
+        captured_at = datetime.fromisoformat(frame.get("capturedAt", ""))
+    except (OSError, TypeError, ValueError, ET.ParseError) as error:
+        raise ValueError(f"Invalid project metrics {name} XML or timestamp") from error
+    os_qa.require(root.tag == "hierarchy" and isinstance(frame.get("xmlSha256"), str)
+                  and os_qa.SHA256.fullmatch(frame["xmlSha256"])
+                  and hashlib.sha256(xml_bytes).hexdigest() == frame["xmlSha256"],
+                  f"Project metrics {name} XML hash mismatch")
+    os_qa.require(frame.get("visibleText") == metrics_hierarchy_text(root),
+                  f"Project metrics {name} visible text differs from XML")
+    foreground = frame.get("foreground")
+    os_qa.require(isinstance(foreground, str) and any(
+        ("ResumedActivity" in line or "topResumedActivity" in line) and PACKAGE + "/" in line
+        for line in foreground.splitlines()), f"Project metrics {name} app is not foreground")
+    os_qa.require(captured_at.tzinfo is not None and captured_at.utcoffset() is not None,
+                  f"Project metrics {name} timestamp has no timezone")
+    return root, captured_at
+
+
+def verify_project_metrics_evidence(directory, record, geometry):
+    """Independently validate upper screen, history control and its actual destination."""
+    os_qa.require(isinstance(record, dict) and isinstance(geometry, (tuple, list)) and len(geometry) == 3,
+                  "Invalid project metrics verification input")
+    width, height, density = geometry
+    os_qa.require(all(type(value) is int and value > 0 for value in geometry),
+                  "Invalid project metrics display geometry")
+    variant = record.get("variant")
+    os_qa.require(variant in EXPECTED_BY_VARIANT and record.get("screen") == "project-metrics",
+                  "Unexpected project metrics case")
+    case = os_qa.load_json(directory / variant / "project-metrics.json")
+    os_qa.require(case == record, "Project metrics case differs from its capture manifest")
+    evidence = record.get("actionEvidence")
+    os_qa.require(isinstance(evidence, dict) and evidence.get("restoredProjectMetrics") is True,
+                  "Project metrics action or restored screen is missing")
+    button = evidence.get("button")
+    os_qa.require(isinstance(button, dict), "Project metrics history button evidence is missing")
+    upper, upper_at = verify_project_metrics_frame(directory, variant, "upper", evidence.get("upper"), (width, height))
+    action_xml, button_at = verify_project_metrics_frame(directory, variant, "button", button.get("frame"), (width, height))
+    history, history_at = verify_project_metrics_frame(directory, variant, "history", evidence.get("history"), (width, height))
+    os_qa.require(upper_at <= button_at <= history_at, "Project metrics evidence is out of order")
+    require_metrics_tab(upper)
+    try:
+        restored = ET.parse(directory / variant / "project-metrics.xml").getroot()
+    except (OSError, ET.ParseError) as error:
+        raise ValueError("Restored project metrics XML is missing or invalid") from error
+    os_qa.require(restored.tag == "hierarchy", "Restored project metrics hierarchy is invalid")
+    require_metrics_tab(restored)
+    history_text = metrics_visible_text(history)
+    os_qa.require(all(any(label in text for text in history_text) for label in ("수치 기록", "QA 데모")),
+                  "Project measurement history destination is missing")
+    back_matches = [node for node in history.iter("node")
+                    if node.get("clickable") == "true"
+                    and (node.get("content-desc") or node.get("text") or "") == "프로젝트로 돌아가기"]
+    os_qa.require(len(back_matches) == 1, "Project measurement history back action is missing or ambiguous")
+    back = back_matches[0]
+    back_rect = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", back.get("bounds", ""))
+    os_qa.require(back.get("package") == PACKAGE and back.get("enabled") == "true"
+                  and back.get("visible-to-user") == "true" and back_rect is not None,
+                  "Project measurement history back action is inactive or invisible")
+    bx1, by1, bx2, by2 = map(int, back_rect.groups())
+    os_qa.require(0 <= bx1 < bx2 <= width and 0 <= by1 < by2 <= height,
+                  "Project measurement history back action is outside the screen")
+
+    label = button.get("label")
+    os_qa.require(isinstance(label, str) and
+                  (label == METRICS_HISTORY_ACTION or label.startswith(METRICS_HISTORY_ACTION + ", ")),
+                  "Project metrics history action label is invalid")
+    matches = [node for node in action_xml.iter("node")
+               if node.get("clickable") == "true" and (node.get("content-desc") or node.get("text") or "") == label]
+    os_qa.require(len(matches) == 1, "Project metrics history action is missing or ambiguous")
+    target = matches[0]
+    os_qa.require(target.get("package") == PACKAGE and target.get("enabled") == "true"
+                  and target.get("visible-to-user") == "true"
+                  and target.get("raw-bounds") == target.get("bounds"),
+                  "Project metrics history action is disabled or clipped")
+    rectangle = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", target.get("bounds", ""))
+    os_qa.require(rectangle is not None, "Project metrics history action bounds are invalid")
+    bounds = list(map(int, rectangle.groups()))
+    viewport = button.get("viewport")
+    minimum = (48 * density + 159) // 160
+    os_qa.require(isinstance(viewport, list) and len(viewport) == 4
+                  and all(type(value) is int for value in viewport), "Project metrics viewport is invalid")
+    left, top, right, bottom = viewport
+    x1, y1, x2, y2 = bounds
+    os_qa.require(0 <= left < right <= width and 0 <= top < bottom <= height
+                  and left <= x1 < x2 <= right and top <= y1 < y2 <= bottom
+                  and x2 - x1 >= minimum and y2 - y1 >= minimum
+                  and button.get("bounds") == bounds and button.get("minTouchPixels") == minimum
+                  and button.get("point") == [(x1 + x2) // 2, (y1 + y2) // 2],
+                  "Project metrics history action is outside its viewport or too small")
+    gestures = button.get("scrollGestures")
+    os_qa.require(isinstance(gestures, list) and len(gestures) <= 8,
+                  "Project metrics scroll evidence is invalid")
+    for gesture in gestures:
+        os_qa.require(isinstance(gesture, dict) and isinstance(gesture.get("scrollBounds"), list)
+                      and len(gesture["scrollBounds"]) == 4
+                      and all(type(value) is int for value in gesture["scrollBounds"]),
+                      "Project metrics scroll bounds are invalid")
+        gx1, gy1, gx2, gy2 = gesture["scrollBounds"]
+        x, start, end = (gesture.get("x"), gesture.get("startY"), gesture.get("endY"))
+        os_qa.require(all(type(value) is int for value in (x, start, end))
+                      and 0 <= gx1 < gx2 <= width and 0 <= gy1 < gy2 <= height
+                      and gx1 <= x <= gx2 and gy1 <= end < start <= gy2
+                      and gesture.get("durationMs") == 350, "Project metrics scroll gesture is invalid")
+
+    activation = evidence.get("activation")
+    os_qa.require(isinstance(activation, dict) and activation.get("method") == "AccessibilityNodeInfo.ACTION_CLICK"
+                  and activation.get("label") == label and type(activation.get("nativeActionCount")) is int
+                  and activation["nativeActionCount"] == 1 and activation.get("nativeClickActionCount") == 1,
+                  "Project metrics history activation is missing")
+    attributes = activation.get("preactionAttributes")
+    os_qa.require(isinstance(attributes, dict) and attributes.get("action") == "accessibility-click"
+                  and attributes.get("requested-click-label") == label
+                  and attributes.get("click-target-bounds") == target.get("bounds")
+                  and attributes.get("activation-policy") == "strict-full-visible"
+                  and attributes.get("click-window-package") == PACKAGE
+                  and attributes.get("click-action-count") == "1",
+                  "Project metrics click acknowledgement is inconsistent")
+    proof = activation.get("hierarchyAction")
+    os_qa.require(isinstance(proof, dict) and type(proof.get("sequence")) is int and proof["sequence"] > 0
+                  and proof.get("backend") == "native-no-idle" and proof.get("acknowledged") is True
+                  and proof.get("nativeActionCount") == 1 and proof.get("nativeClickActionCount") == 1
+                  and proof.get("requestedClickLabel") == label and proof.get("rootAttributes") == attributes,
+                  "Project metrics native hierarchy acknowledgement is invalid")
+    sequence = proof["sequence"]
+    action_base = f"diagnostics/hierarchy-dumps/action-{sequence:04}"
+    os_qa.require(proof.get("preactionXml") == action_base + ".xml", "Project metrics action XML path is invalid")
+    try:
+        preaction_bytes = (directory / variant / (action_base + ".xml")).read_bytes()
+        preaction = ET.fromstring(preaction_bytes)
+    except (OSError, ET.ParseError) as error:
+        raise ValueError("Project metrics native action XML is missing or invalid") from error
+    os_qa.require(preaction.tag == "hierarchy" and preaction.attrib == attributes
+                  and isinstance(proof.get("xmlSha256"), str) and os_qa.SHA256.fullmatch(proof["xmlSha256"])
+                  and hashlib.sha256(preaction_bytes).hexdigest() == proof["xmlSha256"],
+                  "Project metrics native action XML hash or attributes differ")
+    preaction_matches = [node for node in preaction.iter("node")
+                         if node.get("clickable") == "true"
+                         and (node.get("content-desc") or node.get("text") or "") == label]
+    os_qa.require(len(preaction_matches) == 1,
+                  "Project metrics native action target is missing or ambiguous")
+    preaction_target = preaction_matches[0]
+    os_qa.require(preaction_target.get("package") == PACKAGE and preaction_target.get("enabled") == "true"
+                  and preaction_target.get("visible-to-user") == "true"
+                  and preaction_target.get("raw-bounds") == preaction_target.get("bounds") == target.get("bounds")
+                  and preaction_target.get("bounds") == attributes.get("click-target-bounds"),
+                  "Project metrics native action target differs from the verified button")
+    screenshot = proof.get("preclickScreenshot")
+    os_qa.require(isinstance(screenshot, dict) and screenshot.get("png") == action_base + ".preclick.png"
+                  and screenshot.get("activationPolicy") == "strict-full-visible"
+                  and type(screenshot.get("capturedAtMs")) is int and screenshot["capturedAtMs"] > 0
+                  and attributes.get("preclick-screenshot-at-ms") == str(screenshot["capturedAtMs"]),
+                  "Project metrics preclick screenshot metadata is invalid")
+    screenshot_record = {"screen": f"action-{sequence:04}.preclick", "width": screenshot.get("width"),
+                         "height": screenshot.get("height"), "sha256": screenshot.get("sha256")}
+    # The preclick PNG has no separate XML: its native action XML is validated above.
+    try:
+        image_path = directory / variant / (action_base + ".preclick.png")
+        image = image_path.read_bytes()
+    except OSError as error:
+        raise ValueError("Project metrics preclick PNG is missing") from error
+    os_qa.require(len(image) >= 24 and image.startswith(b"\x89PNG\r\n\x1a\n")
+                  and struct.unpack(">II", image[16:24]) == (width, height)
+                  and (screenshot_record["width"], screenshot_record["height"]) == (width, height)
+                  and isinstance(screenshot_record["sha256"], str)
+                  and os_qa.SHA256.fullmatch(screenshot_record["sha256"])
+                  and hashlib.sha256(image).hexdigest() == screenshot_record["sha256"],
+                  "Project metrics preclick PNG hash or dimensions differ")
+    os_qa.decode_png(image_path)
+    verify_project_metrics_pixels(image_path)
 
 def project_create_button_text_height_dp(xml, density_dpi, label="프로젝트 만들기"):
     """Reject the C7 regression where a project button wraps at 150% font size."""
@@ -252,6 +478,11 @@ def analyze_profile(directory, problems):
                 native_action_bounds(hierarchy, label, width, height)
         except (ValueError, ET.ParseError) as error:
             problems.append(f"{key}: action bounds/XML failed: {error}")
+        if screen == "project-metrics":
+            try:
+                verify_project_metrics_evidence(directory, r, geometry)
+            except (OSError, ValueError, ET.ParseError) as error:
+                problems.append(f"{key}: project metrics action evidence failed: {error}")
         if variant.endswith("-150") and screen in ("camera-new-project", "records"):
             label = "프로젝트 만들기" if screen == "camera-new-project" else "새 프로젝트"
             try:

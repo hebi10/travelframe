@@ -53,7 +53,8 @@ for (const removed of [
 for (const token of [
   "useSafeAreaInsets",
   "paddingTop: Math.max(insets.top + 12, 20)",
-  "paddingBottom: insets.bottom + 36",
+  "marginBottom: insets.bottom",
+  "paddingBottom: 36",
   'accessibilityLabel="영상 화면으로 돌아가기"',
   "onPress={() => router.back()}",
   "영상 관리",

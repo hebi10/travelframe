@@ -258,12 +258,13 @@ export default function BodyMeasurementHistoryScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top, marginBottom: insets.bottom }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 12, 20),
-            paddingBottom: insets.bottom + 36
+            paddingTop: Math.max(12, 20 - insets.top),
+            paddingBottom: 36
           }
         ]}
       >

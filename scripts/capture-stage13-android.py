@@ -89,6 +89,130 @@ def open_camera_light_panel(device):
     open_camera_settings(device)
     device.open_control("라이트 설정 열기", ["조명", "끄기", "켜기"])
 
+def project_metrics_selected(xml):
+    """Require the project metrics tab itself, not similarly named text elsewhere."""
+    root = qa.ET.fromstring(xml)
+    matches = [node for node in root.iter("node") if node.get("content-desc") == "수치"
+               and node.get("clickable") == "true" and node.get("enabled") == "true"
+               and node.get("selected") == "true"]
+    if len(matches) != 1:
+        raise RuntimeError("Project metrics tab was not uniquely selected")
+
+
+def project_metrics_button(xml, viewport, minimum):
+    """Find one enabled, fully visible history action with a safe touch target."""
+    target = "전체 수치 기록 보기"
+    root = qa.ET.fromstring(xml)
+    parents = {child: parent for parent in root.iter() for child in parent}
+    candidates = []
+    seen = set()
+    for node in root.iter("node"):
+        desc = node.get("content-desc", "")
+        if node.get("text", "") != target and desc != target and not desc.startswith(target + ", "):
+            continue
+        ancestor = node
+        while ancestor.tag == "node" and ancestor.get("clickable") != "true":
+            if ancestor.get("enabled") == "false":
+                break
+            ancestor = parents.get(ancestor, root)
+        if ancestor.tag != "node" or ancestor.get("clickable") != "true" or id(ancestor) in seen:
+            continue
+        seen.add(id(ancestor))
+        if (ancestor.get("package") != qa.PACKAGE or ancestor.get("enabled") != "true"
+                or ancestor.get("visible-to-user") != "true"):
+            continue
+        visible = ancestor.get("bounds", "")
+        if ancestor.get("raw-bounds") != visible:
+            continue
+        match = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", visible)
+        if not match:
+            continue
+        x1, y1, x2, y2 = map(int, match.groups())
+        left, top, right, bottom = viewport
+        if not (left <= x1 < x2 <= right and top <= y1 < y2 <= bottom
+                and x2 - x1 >= minimum and y2 - y1 >= minimum):
+            continue
+        label = ancestor.get("content-desc") or ancestor.get("text") or ""
+        if label != target and not label.startswith(target + ", "):
+            continue
+        candidates.append({"label": label, "bounds": [x1, y1, x2, y2], "viewport": list(viewport),
+                           "point": [(x1 + x2) // 2, (y1 + y2) // 2], "minTouchPixels": minimum})
+    if len(candidates) > 1:
+        raise RuntimeError("Multiple visible project measurement history actions")
+    return candidates[0] if candidates else None
+
+
+def save_project_metrics_frame(device, name, xml):
+    """Retain the actual hierarchy and original pixels as ancillary evidence."""
+    directory = getattr(device, "capture_directory", None)
+    if directory is None or qa.ET.fromstring(xml).tag != "hierarchy":
+        raise RuntimeError("Project metrics evidence directory or Android hierarchy is missing")
+    directory = Path(directory)
+    folder = directory / "diagnostics" / "project-metrics"
+    folder.mkdir(parents=True, exist_ok=True)
+    image = device.run("exec-out", "screencap", "-p", binary=True)
+    sizes = re.findall(r"(\d+)x(\d+)", device.shell("wm", "size"))
+    if (not isinstance(image, bytes) or len(image) < 33 or image[:8] != b"\x89PNG\r\n\x1a\n"
+            or image[12:16] != b"IHDR" or not sizes):
+        raise RuntimeError("Project metrics evidence is not a native PNG")
+    width, height = struct.unpack(">II", image[16:24])
+    if (width, height) != tuple(map(int, sizes[-1])):
+        raise RuntimeError("Project metrics evidence PNG dimensions differ from the device")
+    foreground = device.shell("dumpsys", "activity", "activities")
+    resumed = "\n".join(line for line in foreground.splitlines()
+                        if "ResumedActivity" in line or "topResumedActivity" in line)
+    if qa.PACKAGE not in resumed:
+        raise RuntimeError("Project metrics evidence does not show the app foreground")
+    png, hierarchy = folder / f"{name}.png", folder / f"{name}.xml"
+    png.write_bytes(image)
+    xml_bytes = xml.encode("utf-8")
+    hierarchy.write_bytes(xml_bytes)
+    density_evidence.decode_png(png)
+    return {"png": png.relative_to(directory).as_posix(), "xml": hierarchy.relative_to(directory).as_posix(),
+            "pngSha256": hashlib.sha256(image).hexdigest(), "xmlSha256": hashlib.sha256(xml_bytes).hexdigest(),
+            "width": width, "height": height, "visibleText": qa.ui_strings(xml),
+            "foreground": resumed, "capturedAt": datetime.now(timezone.utc).isoformat()}
+
+
+def open_project_metrics(device):
+    """Verify upper content, find and activate history, then restore the project tab."""
+    device.ready(["QA 데모"])
+    device.tap("수치")
+    initial = device.ready(["QA 데모", "수치 기록"])
+    project_metrics_selected(initial)
+    upper = save_project_metrics_frame(device, "upper", initial)
+    density = density_evidence.parse_android_density(device.shell("wm", "density"))["observedDpi"]
+    minimum = (48 * density + 159) // 160
+    gestures = []
+    for attempt in range(9):
+        xml = device.dump()
+        button = project_metrics_button(xml, device.viewport(), minimum)
+        if button:
+            break
+        if attempt == 8 or not device.scroll_down():
+            raise RuntimeError("Project measurement history action could not be fully reached by scrolling")
+        gestures.append(getattr(device, "last_scroll_gesture", None))
+    button["frame"] = save_project_metrics_frame(device, "button", xml)
+    button["scrollGestures"] = gestures
+    activation = device.activate(button["label"], prequery=False)
+    attributes = activation.get("preactionAttributes") if isinstance(activation, dict) else None
+    if (not isinstance(activation, dict) or activation.get("nativeActionCount") != 1
+            or not isinstance(attributes, dict) or attributes.get("activation-policy") != "strict-full-visible"):
+        raise RuntimeError("Project measurement history action was not acknowledged exactly once")
+    native_bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", attributes.get("click-target-bounds", ""))
+    if not native_bounds or list(map(int, native_bounds.groups())) != button["bounds"]:
+        raise RuntimeError("Project measurement history action moved after its safe-bound verification")
+    history_xml = device.ready(["프로젝트로 돌아가기", "수치 기록", "QA 데모"])
+    history = save_project_metrics_frame(device, "history", history_xml)
+    device.open(f"project/{P}")
+    device.ready(["QA 데모"])
+    device.tap("수치")
+    restored = device.ready(["QA 데모", "수치 기록"])
+    project_metrics_selected(restored)
+    return {"upper": upper, "button": button, "activation": activation, "history": history,
+            "restoredProjectMetrics": True}
+
+
 def capture_camera_permission_denied(device, directory):
     """Capture an actual Android permission-denied state; restore emulator permission afterward."""
     device.shell("am", "force-stop", qa.PACKAGE)
@@ -135,7 +259,7 @@ CASES = [
      ["조명", "끄기", "켜기"], open_camera_light_panel),
     ("records", "기록·프로젝트 목록", "studio", ["QA 데모", "내 프로젝트"], None),
     ("project", "프로젝트 상세·기록", f"project/{P}", ["QA 데모", "프로젝트 설정 열기"], None),
-    ("project-metrics", "프로젝트 상세·수치 탭", f"project/{P}", ["QA 데모", "수치 기록", "전체 수치 기록 보기"], (["QA 데모"], "수치")),
+    ("project-metrics", "프로젝트 상세·수치 탭", f"project/{P}", ["QA 데모", "수치 기록"], open_project_metrics),
     ("project-stats", "프로젝트 상세·통계 탭", f"project/{P}", ["QA 데모", "기록 달성률", "촬영 알림"], (["QA 데모"], "통계")),
     ("project-settings", "프로젝트 설정 시트", f"project/{P}", ["프로젝트 설정", "변경 저장", "이름"], (["프로젝트 설정 열기"], "프로젝트 설정 열기")),
     ("project-reminder", "촬영 알림 시트", f"project/{P}", ["촬영 알림 설정 닫기", "촬영 알림", "요일"], qa.open_project_reminder),
