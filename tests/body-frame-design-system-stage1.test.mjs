@@ -64,7 +64,7 @@ const section = read("components/section-block.tsx");
 const appText = read("components/app-text.tsx");
 
 for (const [name, source] of [
-  ["sheet", sheet], ["tabs", tabs], ["glyph", glyph], ["guide", guide], ["welcome", welcome]
+  ["sheet", sheet], ["tabs", tabs], ["guide", guide], ["welcome", welcome]
 ]) {
   assert.ok(source.includes("getBodyFrameControlColors(palette)"), name + " must use shared action colors");
   assert.ok(!source.includes("bodyFrameAccent"), name + " must not use success green as default action color");
@@ -73,6 +73,16 @@ assert.ok(sheet.includes("minHeight: bodyFrameDesign.primaryButtonHeight"));
 assert.ok(sheet.includes("minHeight: bodyFrameDesign.minTouchSize") ||
           sheet.includes("width: bodyFrameDesign.minTouchSize"));
 assert.ok(glyph.includes("size={bodyFrameDesign.iconSize}"));
+const root = read("app/_layout.tsx");
+for (const layout of [root, tabs]) assert.ok(layout.includes("getNavigationPalette(usePathname(),"));
+assert.equal((tabs.match(/color=\{color\}/g) ?? []).length, 5, "all glyphs inherit the label tint");
+assert.ok(!glyph.includes("useAppAppearance"), "icons cannot independently resolve the global theme");
+assert.ok(root.includes('navigationPalette.chrome === bodyFrameDarkColors.chrome ? "light" : "dark"'));
+for (const scheme of [theme.colors, theme.bodyFrameDarkColors]) {
+  for (const path of ["/camera", "/studio", "/trip-clip", "/plans", "/settings", "/camera", "/project/1"]) {
+    assert.equal(theme.getNavigationPalette(path, scheme), path === "/camera" ? theme.bodyFrameDarkColors : scheme);
+  }
+}
 assert.ok(tabs.includes("minHeight: bodyFrameDesign.minTouchSize"));
 assert.ok(tabs.includes('href: null'), "account route must stay hidden from tabs");
 assert.equal((tabs.match(/tabBarIcon:/g) ?? []).length, 5, "four existing tabs and plans must remain");

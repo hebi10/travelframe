@@ -72,6 +72,11 @@ export const bodyFrameDarkColors = {
   ink: "#F5F5F7"
 } as const;
 
+export const getNavigationPalette = (
+  pathname: string,
+  appPalette: Record<keyof typeof colors, string>
+) => pathname === "/camera" ? bodyFrameDarkColors : appPalette;
+
 export const getBodyFrameControlColors = (palette: {
   text: string;
   inverse: string;

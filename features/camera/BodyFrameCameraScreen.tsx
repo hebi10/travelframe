@@ -17,7 +17,7 @@ import { Alert,
   View
 } from "react-native";
 
-import { bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
+import { bodyFrameDarkColors, bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
 import { BodyFrameProjectSwitcher } from "@/features/camera/BodyFrameProjectSwitcher";
 import { BodyMeasurementEditorSheet } from "@/features/records/BodyMeasurementEditorSheet";
 import { createCaptureMeasurementPromptQueue, type CaptureMeasurementPrompt } from "@/lib/capture-measurement-prompt";
@@ -473,7 +473,7 @@ export default function BodyFrameCameraScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: "#0B0B0C"
+    backgroundColor: bodyFrameDarkColors.background
   },
   captureStatusRow: {
     width: "100%",
@@ -493,24 +493,24 @@ const styles = StyleSheet.create({
   },
   captureSavedText: {
     flexShrink: 1,
-    color: "#F5F5F5",
+    color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.caption,
     lineHeight: 18,
     fontWeight: "600",
     textAlign: "center"
   },
   captureStatusAction: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
     borderWidth: bodyFrameDesign.borderWidth,
-    borderColor: "rgba(255,255,255,0.42)",
+    borderColor: bodyFrameDarkColors.controlBorder,
     borderRadius: bodyFrameDesign.buttonRadius,
-    backgroundColor: "#1A1A1D"
+    backgroundColor: bodyFrameDarkColors.surface
   },
   captureStatusActionText: {
-    color: "#F5F5F5",
+    color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.caption,
     fontWeight: "600"
   }

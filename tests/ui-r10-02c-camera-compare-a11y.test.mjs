@@ -66,6 +66,22 @@ test("UI-R10-02C comparison shows dates before modes without changing photo owne
   assert.doesNotMatch(compare, /onMoveShouldSetPanResponder:\s*\(\) => true/);
 });
 
+test("020-B comparison line and grip share the photo split on dark and light images", () => {
+  const slider = compare.slice(compare.indexOf('accessibilityRole="adjustable"'), compare.indexOf("styles.sideBySide"));
+  assert.ok(slider.includes("layout.width - 2 * bodyFrameDesign.borderWidth"));
+  assert.ok(slider.includes("styles.clippedBefore, { width: dividerX }"));
+  assert.ok(slider.includes("styles.divider, { left: dividerX - 2 }"));
+  assert.ok(slider.includes("styles.dividerCore"));
+  assert.ok(slider.includes("dividerX - 24"));
+  assert.match(compare, /divider: \{[^}]*width: 4,[^}]*alignItems: "center"[^}]*backgroundColor: "#171717"/);
+  assert.match(compare, /dividerCore: \{[^}]*width: 2,[^}]*backgroundColor: "#FFFFFF"/);
+  assert.match(compare, /dividerHandle: \{[^}]*width: 48,[^}]*height: 48,[^}]*borderWidth: 1,[^}]*borderColor: "#171717"/);
+  const canvas = compare.slice(compare.indexOf("const renderCanvas"), compare.indexOf("const exportComparison"));
+  assert.ok(canvas.length > 0 && !canvas.includes("styles.divider"));
+  assert.ok(compare.includes("comparisonMode === option.id ? controlColor : palette.controlBorder"));
+  assert.ok(compare.includes("selected ? controlColor : palette.controlBorder"));
+});
+
 test("UI-R10-02C keeps flat styling and does not introduce media mutations", () => {
   for (const text of [cameraStyles, compare]) {
     assert.doesNotMatch(text, /shadowOpacity|shadowColor|elevation:\s*\d+|LinearGradient/);
