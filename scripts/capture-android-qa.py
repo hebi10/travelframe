@@ -1613,11 +1613,26 @@ def actual_ime_visibility(window_displays,input_method):
             state=re.search(r'(?:mVisible|visible)=(true|false)',line)
             if state:sources.append(state[1]=='true')
     if sources:return dict(visible=any(sources),source='WindowManager.InsetsSource.ime',sourceStates=sources)
-    values=re.findall(r'\bmImeWindowVis=(0x[0-9a-fA-F]+|\d+)',input_method)
-    bits={int(value,16 if value.lower().startswith('0x') else 10) for value in values}
-    if len(bits)==1:
-        status=next(iter(bits))
-        return dict(visible=bool(status&0x2),source='InputMethodManagerService.mImeWindowVis',statusBits=status)
+    matches=list(re.finditer(r'\bmImeWindowVis=([^\s]*)',input_method))
+    bits=[];symbolic=False
+    for match in matches:
+        value=match.group(1)
+        # A truncated or separated bitfield must not be mistaken for a complete token.
+        if re.match(r'[ \t]*\|',input_method[match.end():]):
+            return dict(visible=None,source='unknown-actual-ime-visibility')
+        if re.fullmatch(r'(?:0[xX][0-9a-fA-F]+|\d+)',value):
+            bits.append(int(value,16 if value.lower().startswith('0x') else 10))
+            continue
+        tokens=value.split('|')
+        if not tokens or len(set(tokens))!=len(tokens) or any(token not in ('Active','Visible') for token in tokens):
+            return dict(visible=None,source='unknown-actual-ime-visibility')
+        symbolic=True
+        bits.append((1 if 'Active' in tokens else 0)|(2 if 'Visible' in tokens else 0))
+    if bits and len(set(bits))==1 and (not symbolic or len(bits)==1):
+        status=bits[0]
+        evidence=dict(visible=bool(status&0x2),source='InputMethodManagerService.mImeWindowVis',statusBits=status)
+        if symbolic:evidence['statusEncoding']='symbolic'
+        return evidence
     return dict(visible=None,source='unknown-actual-ime-visibility')
 
 
@@ -1875,6 +1890,9 @@ def video_smoke(device, directory, restart=True):
         if len(videos) != 1 or videos[0].get('photoIds') != [f'qa-demo-photo-{index}' for index in range(1, 4)]:
             raise RuntimeError('Native export did not persist exactly one video with all three fixture photo identities')
         video = videos[0]
+        # Keep the synthetic fixture's paths when the containment check fails.
+        # The raw URI is evidence only; it never authorizes a filesystem read.
+        result['videoPathEvidence'] = dict(appPrivateDirectory=app_dir, persistedVideoUri=video.get('uri'))
         records.append(capture(device, directory, 'video-detail', 'video/' + video['id'], ['QA 데모']))
         device.shell('am', 'force-stop', PACKAGE)
         relative = private_video_path(video['uri'], app_dir)

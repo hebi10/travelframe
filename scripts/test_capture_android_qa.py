@@ -1142,6 +1142,26 @@ class ImeVisibilityTest(unittest.TestCase):
         self.assertIs(qa.actual_ime_visibility('', 'mInputShown=true mImeWindowVis=0x1')['visible'],False)
         self.assertIs(qa.actual_ime_visibility('', 'mInputShown=false mImeWindowVis=0x3')['visible'],True)
 
+    def test_android8_symbolic_ime_bits_distinguish_active_from_visible(self):
+        for value, visible, bits in [('Active', False, 1), ('Visible', True, 2),
+                                     ('Active|Visible', True, 3), ('Visible|Active', True, 3)]:
+            with self.subTest(value=value):
+                evidence=qa.actual_ime_visibility('', ' mImeWindowVis='+value+'\n mInputShown=false\n')
+                self.assertIs(evidence['visible'],visible)
+                self.assertEqual(evidence['statusBits'],bits)
+                self.assertEqual(evidence['source'],'InputMethodManagerService.mImeWindowVis')
+                self.assertEqual(evidence['statusEncoding'],'symbolic')
+
+    def test_symbolic_ime_values_fail_closed_on_unknown_truncated_or_conflicting_bits(self):
+        for value in ['', 'NotVisible', 'Invisible', 'Active|Invisible', 'Active|Active',
+                      'Active|', '|Visible', 'Active|Visible|', 'Active | Visible', '0x3|Unknown',
+                      'Active|Visible mImeWindowVis=Active', 'Visible mImeWindowVis=Visible',
+                      'Active|Visible mImeWindowVis=0x3', '0x3 mImeWindowVis=0x1',
+                      '0x3 mImeWindowVis=bogus']:
+            with self.subTest(value=value):
+                self.assertIsNone(qa.actual_ime_visibility('', 'mImeWindowVis='+value+'\n')['visible'])
+        self.assertIs(qa.actual_ime_visibility('', 'mImeWindowVis=0x3 mImeWindowVis=3')['visible'],True)
+
     def test_absent_actual_fields_never_turn_requested_false_into_hidden_proof(self):
         self.assertIsNone(qa.actual_ime_visibility('', 'mInputShown=false')['visible'])
 
@@ -1161,6 +1181,45 @@ class ImeVisibilityTest(unittest.TestCase):
         device=qa.Device();device.shell=Mock(return_value='mInputShown=false')
         with self.assertRaises(RuntimeError):qa.ensure_keyboard_hidden(device)
         self.assertFalse(any(call.args==('input','keyevent','KEYCODE_BACK') for call in device.shell.call_args_list))
+
+    def test_symbolic_unknown_or_contradictory_never_authorizes_back(self):
+        for value in ('', 'NotVisible', 'Active|Visible|Unknown', 'Active|Visible mImeWindowVis=Active'):
+            device=qa.Device()
+            device.shell=Mock(side_effect=lambda *args,**kwargs: 'mImeWindowVis='+value+'\n' if args==('dumpsys','input_method') else '')
+            with self.subTest(value=value),self.assertRaisesRegex(RuntimeError,'visibility is unknown'):
+                qa.ensure_keyboard_hidden(device)
+            self.assertFalse(any(item.args==('input','keyevent','KEYCODE_BACK') for item in device.shell.call_args_list))
+
+    def test_symbolic_visible_then_active_confirms_hide_after_one_back(self):
+        state={'visible':True};device=qa.Device()
+        def shell(*args,**kwargs):
+            if args==('input','keyevent','KEYCODE_BACK'):state['visible']=False;return ''
+            if args==('dumpsys','input_method'):
+                return 'mImeWindowVis='+('Active|Visible' if state['visible'] else 'Active')+'\n'
+            return ''
+        device.shell=Mock(side_effect=shell)
+        evidence=qa.ensure_keyboard_hidden(device)
+        self.assertTrue(evidence['hiddenConfirmed'])
+        self.assertTrue(evidence['keyboardWasShown'])
+        self.assertEqual(sum(item.args==('input','keyevent','KEYCODE_BACK') for item in device.shell.call_args_list),1)
+
+    def test_symbolic_active_without_visible_confirms_hidden_without_back(self):
+        device=qa.Device();device.shell=Mock(side_effect=lambda *args,**kwargs:
+            'mImeWindowVis=Active\n' if args==('dumpsys','input_method') else '')
+        evidence=qa.ensure_keyboard_hidden(device)
+        self.assertTrue(evidence['hiddenConfirmed'])
+        self.assertFalse(evidence['keyboardWasShown'])
+        self.assertFalse(any(item.args==('input','keyevent','KEYCODE_BACK') for item in device.shell.call_args_list))
+
+    def test_android8_symbolic_visible_allows_direct_submit_without_physical_back(self):
+        device=qa.Device();device.shell=Mock(side_effect=lambda *args,**kwargs:
+            'mImeWindowVis=Active|Visible\n' if args==('dumpsys','input_method') else '')
+        device.activate=Mock(return_value={'nativeActionCount':1});device.ready=Mock()
+        device.storage=Mock(return_value={'body-frame.projects.v1':json.dumps([{'id':'created','name':'QA_keyboard_large_font'}])})
+        evidence=qa.creation_submit(device)
+        self.assertTrue(evidence['keyboardVisibleBeforeActivation'])
+        device.activate.assert_called_once_with('프로젝트 만들기',prequery=False)
+        self.assertFalse(any(item.args[:2]==('input','keyevent') for item in device.shell.call_args_list))
 
 
 class FreshHierarchyTest(unittest.TestCase):
