@@ -118,10 +118,108 @@ class CaptureHelpersTest(unittest.TestCase):
 
     def test_private_video_extraction_refuses_remote_other_package_and_traversal(self):
         app = '/data/user/0/' + qa.PACKAGE
-        self.assertEqual(qa.private_video_path('file://' + app + '/files/made-videos/123-demo.mp4', app), 'files/made-videos/123-demo.mp4')
+        video_dir = app + '/files/made-videos'
+        device = Mock()
+        device.shell.side_effect = [video_dir, video_dir + '/123-demo.mp4']
+        evidence = {}
+        self.assertEqual(qa.private_video_path('file://' + video_dir + '/123-demo.mp4', app, device, evidence), 'files/made-videos/123-demo.mp4')
+        self.assertEqual(evidence['status'], 'verified-exact')
         for uri in ['https://example.com/a.mp4', 'file:///data/user/0/other/files/made-videos/a.mp4', 'file://' + app + '/files/made-videos/%2e%2e/a.mp4']:
             with self.assertRaises(ValueError):
-                qa.private_video_path(uri, app)
+                qa.private_video_path(uri, app, Mock(), {})
+
+    def test_private_video_alias_is_allowed_only_after_device_resolves_both_directories(self):
+        uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
+        pwd_dir = '/data/data/com.haebi.photoguide/files/made-videos'
+        device = Mock()
+        device.shell.side_effect = [uri_dir + '\n', uri_dir + '\n', uri_dir + '/123-demo.mp4\n']
+        evidence = {}
+        relative = qa.private_video_path('file://' + uri_dir + '/123-demo.mp4',
+                                         '/data/data/com.haebi.photoguide', device, evidence)
+        self.assertEqual(relative, 'files/made-videos/123-demo.mp4')
+        self.assertEqual(device.shell.call_args_list, [
+            call('run-as', qa.PACKAGE, 'readlink', '-f', uri_dir),
+            call('run-as', qa.PACKAGE, 'readlink', '-f', pwd_dir),
+            call('run-as', qa.PACKAGE, 'readlink', '-f', pwd_dir + '/123-demo.mp4'),
+        ])
+        self.assertEqual(evidence['uriCanonicalDirectory'], uri_dir)
+        self.assertEqual(evidence['appCanonicalDirectory'], uri_dir)
+        self.assertEqual(evidence['canonicalFile'], uri_dir + '/123-demo.mp4')
+        self.assertEqual(evidence['status'], 'verified-alias')
+
+    def test_private_video_alias_rejects_unequal_outside_or_failed_device_resolution(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
+        uri = 'file://' + uri_dir + '/123-demo.mp4'
+        other = '/data/user/0/other/files/made-videos'
+        cases = [
+            ([uri_dir, other], ValueError),
+            ([other, other], ValueError),
+            ([uri_dir, ''], ValueError),
+            ([uri_dir, uri_dir, '/data/user/0/other/video.mp4'], ValueError),
+            ([uri_dir, uri_dir, uri_dir + '/other.mp4'], ValueError),
+            ([uri_dir, qa.AdbTransportError('emulator disconnected')], qa.AdbTransportError),
+            ([RuntimeError('readlink failed')], RuntimeError),
+        ]
+        for outputs, expected_error in cases:
+            with self.subTest(outputs=outputs):
+                device = Mock()
+                device.shell.side_effect = outputs
+                evidence = {}
+                with self.assertRaises(expected_error):
+                    qa.private_video_path(uri, app, device, evidence)
+                self.assertEqual(evidence['status'], 'rejected')
+                device.run.assert_not_called()
+
+    def test_private_video_alias_rejects_unsafe_uris_and_app_roots_before_device_access(self):
+        app = '/data/data/com.haebi.photoguide'
+        root = '/data/user/0/com.haebi.photoguide/files/made-videos/'
+        unsafe = [
+            'https://example.com/video.mp4', 'file://host' + root + 'video.mp4',
+            'file://' + root + 'video.mp4?x=1', 'file://' + root + 'video.mp4?',
+            'file://' + root + 'video.mp4#fragment', 'file://' + root + 'video.mp4#',
+            'file://' + root + '../video.mp4', 'file://' + root + '%2e%2e/video.mp4',
+            'file://' + root + 'nested/video.mp4', 'file://' + root + 'video.mp4/extra',
+            'file:///data/user/0/com.haebi.photoguide.other/files/made-videos/video.mp4',
+            'file:///data/user/0/other/files/made-videos/video.mp4',
+            'file://' + root + 'video.mp4\n',
+        ]
+        for uri in unsafe:
+            with self.subTest(uri=uri):
+                device = Mock()
+                with self.assertRaises(ValueError):
+                    qa.private_video_path(uri, app, device, {})
+                device.shell.assert_not_called()
+                device.run.assert_not_called()
+        device = Mock()
+        with self.assertRaises(ValueError):
+            qa.private_video_path('file:///data/data/other/files/made-videos/video.mp4',
+                                  '/data/data/other', device, {})
+        device.shell.assert_not_called()
+
+    def test_video_bytes_are_read_only_after_private_alias_and_file_are_verified(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
+        uri = 'file://' + uri_dir + '/123-demo.mp4'
+        device = Mock()
+        device.shell.side_effect = [uri_dir, uri_dir, uri_dir + '/123-demo.mp4']
+        device.run.return_value = b'synthetic-mp4-bytes'
+        evidence = {}
+        self.assertEqual(qa.read_private_video(device, uri, app, evidence), b'synthetic-mp4-bytes')
+        device.run.assert_called_once_with('exec-out', 'run-as', qa.PACKAGE, 'cat',
+                                          'files/made-videos/123-demo.mp4', binary=True)
+        self.assertEqual(evidence['status'], 'verified-alias')
+
+        rejected = Mock()
+        rejected.shell.side_effect = [uri_dir, '/data/user/0/other/files/made-videos']
+        evidence = {}
+        with self.assertRaises(ValueError):
+            qa.read_private_video(rejected, uri, app, evidence)
+        rejected.run.assert_not_called()
+        self.assertEqual(evidence['status'], 'rejected')
+        self.assertEqual(evidence['uriCanonicalDirectory'], uri_dir)
+        self.assertEqual(evidence['appCanonicalDirectory'], '/data/user/0/other/files/made-videos')
+        self.assertIn('error', evidence)
 
     def test_native_probe_requires_expected_codec_dimensions_frames_and_duration(self):
         probe = {'streams': [{'codec_type': 'video', 'codec_name': 'h264', 'width': 720, 'height': 960, 'nb_read_frames': '9'}], 'format': {'duration': '0.300'}}
@@ -367,7 +465,7 @@ class CaptureScenarioTest(unittest.TestCase):
         device.shell.assert_called_once_with('getprop', 'ro.kernel.qemu', timeout=10)
         device.run.assert_called_once_with('install', '-r', '-g', apk)
 
-    def run_scenario(self, scenario=None):
+    def run_scenario(self, scenario=None, profile=None, fail_screen=None):
         import json
         device=Mock()
         device.shell.side_effect=lambda *args,**kwargs:'1' if args==('getprop','ro.kernel.qemu') else ''
@@ -376,14 +474,29 @@ class CaptureScenarioTest(unittest.TestCase):
         calls=[]
         def capture(_device,directory,name,route,expected,action=None,open_route=True):
             calls.append((directory.name,name,action,open_route))
+            if name == fail_screen:
+                return dict(profile=directory.name, screen=name, status='failed', error='synthetic native failure')
             return dict(profile=directory.name,screen=name,status='captured')
+        def video_failures(_device, directory):
+            return [dict(profile=directory.name, screen=name, status='captured') for name in (
+                'video-missing-original-result', 'video-missing-original',
+                'video-corrupt-original-result', 'video-corrupt-original',
+                'video-background-cancel-result', 'video-background-cancel')]
+        def video_success(_device, directory, restart=True):
+            return [dict(profile=directory.name, screen=name, status='captured') for name in (
+                'video-export-completion', 'video-library-populated', 'video-detail', 'video-native-export')]
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);apk=root/'reviewed.apk';apk.write_bytes(b'APK test')
             trust=root/'trust.json';trust.write_text(json.dumps({'clientMatch':True,'apkSha256':'exact-reviewed-hash'}))
             argv=['capture-android-qa.py','--apk',str(apk),'--output',str(root/'captures'),'--trust-manifest',str(trust)]
             if scenario is not None:argv+=['--scenario',scenario]
-            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}),patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',return_value=[]) as failures,patch.object(qa,'video_smoke',return_value=[]) as videos:
-                qa.main()
+            if profile is not None:argv+=['--profile',profile]
+            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}),patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',side_effect=video_failures) as failures,patch.object(qa,'video_smoke',side_effect=video_success) as videos:
+                if fail_screen is not None:
+                    with self.assertRaisesRegex(SystemExit, '1 requested native captures failed'):
+                        qa.main()
+                else:
+                    qa.main()
                 manifest=json.loads((root/'captures/capture-manifest.json').read_text())
                 files=sorted(str(path.relative_to(root/'captures')) for path in (root/'captures').rglob('*') if path.is_file())
             return manifest,calls,device,fixtures.call_count,failures.call_count,videos.call_count,files
@@ -415,6 +528,141 @@ class CaptureScenarioTest(unittest.TestCase):
         self.assertIn('separate preflight evidence', default[0]['network'])
         self.assertIn('continuous isolation not verified', default[0]['network'])
         self.assertNotIn('mobile data disabled', default[0]['network'])
+
+    def test_all_single_profile_keeps_the_same_capture_flow_and_manifest(self):
+        full = self.run_scenario('all')
+        self.assertNotIn('selectedProfile', full[0])
+        self.assertEqual((full[0]['captured'], full[0]['failed']), (84, 0))
+        for profile, excluded in [('mobile', 'tablet'), ('tablet', 'mobile')]:
+            with self.subTest(profile=profile):
+                partial = self.run_scenario('all', profile)
+                manifest, calls, device, fixtures, failures, videos, files = partial
+                self.assertEqual(calls, [entry for entry in full[1] if entry[0] == profile])
+                self.assertEqual(manifest['captures'], [row for row in full[0]['captures'] if row['profile'] == profile])
+                self.assertEqual(manifest['selectedProfile'], profile)
+                self.assertEqual(manifest['apkSha256'], qa.hashlib.sha256(b'APK test').hexdigest())
+                self.assertEqual((manifest['captured'], manifest['failed']), (42, 0))
+                self.assertEqual((fixtures, failures, videos), (6, 1, 1))
+                self.assertIn(f'{profile}/device.txt', files)
+                self.assertNotIn(f'{excluded}/device.txt', files)
+                self.assertEqual(sum(entry[1] == 'create-project-large-font-submitted' for entry in calls), 1)
+                self.assertEqual(sum(entry[1] == 'camera' for entry in calls), 1)
+        self.assertEqual(self.run_scenario(profile='mobile')[1], self.run_scenario('all', 'mobile')[1])
+
+    def test_all_single_profile_keeps_failed_screen_in_manifest(self):
+        manifest, calls, _, _, _, _, _ = self.run_scenario('all', 'mobile', fail_screen='camera')
+        self.assertEqual(manifest['selectedProfile'], 'mobile')
+        self.assertEqual((manifest['captured'], manifest['failed']), (41, 1))
+        failed = [row for row in manifest['captures'] if row['status'] == 'failed']
+        self.assertEqual(failed, [dict(profile='mobile', screen='camera', status='failed', error='synthetic native failure')])
+
+    def test_single_profile_keeps_fatal_error_and_apk_hash(self):
+        device = Mock()
+        device.shell.return_value = '1'
+        device.run.return_value = ''
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apk = root / 'reviewed.apk'
+            apk.write_bytes(b'APK test')
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(root / 'captures'),
+                    '--scenario', 'all', '--profile', 'mobile']
+            with patch('sys.argv', argv), patch.object(qa, 'Device', return_value=device), \
+                    patch.object(qa, 'fixture_jpeg', return_value=b'JPEG'), \
+                    patch.object(qa, 'prepare_native_hierarchy', side_effect=RuntimeError('fixture setup failed')):
+                with self.assertRaisesRegex(RuntimeError, 'fixture setup failed'):
+                    qa.main()
+            manifest = json.loads((root / 'captures' / 'capture-manifest.json').read_text())
+        self.assertEqual(manifest['selectedProfile'], 'mobile')
+        self.assertEqual(manifest['apkSha256'], qa.hashlib.sha256(b'APK test').hexdigest())
+        self.assertEqual(manifest['fatalError'], 'fixture setup failed')
+        self.assertEqual((manifest['captured'], manifest['failed'], manifest['captures']), (0, 0, []))
+
+    def run_visual_scenario(self, profile=None, fail_screen=False):
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kwargs: '1' if args == ('getprop', 'ro.kernel.qemu') else ''
+        device.run.return_value = ''
+        device.dump.return_value = '<hierarchy />'
+        calls = []
+
+        def capture(_device, directory, name, route, expected, action=None, open_route=True):
+            current_profile, variant = directory.parent.name, directory.name
+            calls.append((current_profile, variant, name, route, tuple(expected), action, open_route))
+            if fail_screen and (current_profile, variant, name) == ('phone-412dp', 'light-130', 'camera'):
+                return dict(profile=variant, screen=name, status='failed', error='synthetic screen failure')
+            return dict(profile=variant, screen=name, status='captured')
+
+        def settled(_device, size, density):
+            pixels = [int(value) for value in size.split('x')]
+            return {'requestedPixels': pixels, 'observedPixels': pixels, 'density': density}
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apk = root / 'reviewed.apk'
+            apk.write_bytes(b'visual APK')
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(root / 'captures'), '--scenario', 'visual']
+            if profile is not None:
+                argv += ['--profile', profile]
+            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}), patch('sys.argv', argv), \
+                    patch.object(qa, 'Device', return_value=device), patch.object(qa, 'capture', side_effect=capture), \
+                    patch.object(qa, 'wait_for_visual_profile', side_effect=settled), \
+                    patch.object(qa, 'prepare_native_hierarchy', return_value={'backend': 'native-no-idle'}), \
+                    patch.object(qa.time, 'sleep'):
+                if fail_screen:
+                    with self.assertRaisesRegex(SystemExit, '1 requested native captures failed'):
+                        qa.main()
+                else:
+                    qa.main()
+                manifest = json.loads((root / 'captures' / 'capture-manifest.json').read_text())
+                files = sorted(str(path.relative_to(root / 'captures')) for path in (root / 'captures').rglob('*') if path.is_file())
+        return manifest, calls, device, files
+
+    def test_visual_single_profile_keeps_all_variants_and_screens(self):
+        full, full_calls, _, _ = self.run_visual_scenario()
+        self.assertEqual((full['captured'], full['failed']), (200, 0))
+        self.assertNotIn('selectedProfile', full)
+        self.assertEqual(len(full['visualDesignMatrix']['profiles']), 4)
+        for profile in ('phone-360dp', 'phone-412dp', 'tablet-600dp', 'tablet-750dp'):
+            with self.subTest(profile=profile):
+                manifest, calls, device, files = self.run_visual_scenario(profile)
+                matrix = manifest['visualDesignMatrix']
+                self.assertEqual(manifest['selectedProfile'], profile)
+                self.assertEqual(manifest['apkSha256'], qa.hashlib.sha256(b'visual APK').hexdigest())
+                self.assertEqual((manifest['captured'], manifest['failed']), (50, 0))
+                self.assertEqual(calls, [entry for entry in full_calls if entry[0] == profile])
+                self.assertEqual(manifest['captures'], [row for row in full['captures'] if row['profile'] == profile])
+                self.assertEqual([row['name'] for row in matrix['profiles']], [profile])
+                self.assertEqual(set(matrix['displaySettleEvidence']), {profile})
+                self.assertEqual(matrix['variants'], full['visualDesignMatrix']['variants'])
+                self.assertEqual(matrix['screens'], full['visualDesignMatrix']['screens'])
+                self.assertIn(f'{profile}/device.txt', files)
+                self.assertFalse(any(path.endswith('/device.txt') and path != f'{profile}/device.txt' for path in files))
+
+    def test_visual_single_profile_keeps_failed_screen_in_manifest(self):
+        manifest, calls, _, _ = self.run_visual_scenario('phone-412dp', fail_screen=True)
+        self.assertEqual(manifest['selectedProfile'], 'phone-412dp')
+        self.assertEqual((manifest['captured'], manifest['failed'], len(calls)), (49, 1, 50))
+        failed = [row for row in manifest['captures'] if row['status'] == 'failed']
+        self.assertEqual(len(failed), 1)
+        self.assertEqual((failed[0]['profile'], failed[0]['variant'], failed[0]['screen'], failed[0]['error']),
+                         ('phone-412dp', 'light-130', 'camera', 'synthetic screen failure'))
+
+    def test_invalid_profile_or_scenario_combination_fails_before_side_effects(self):
+        import contextlib
+        import io
+        combinations = [('all', 'phone-360dp'), ('visual', 'mobile'), ('keyboard', 'mobile'),
+                        ('project-capture', 'mobile'), ('all', 'unknown')]
+        for scenario, profile in combinations:
+            with self.subTest(scenario=scenario, profile=profile), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / 'must-not-exist'
+                argv = ['capture-android-qa.py', '--apk', 'missing.apk', '--output', str(output),
+                        '--scenario', scenario, '--profile', profile]
+                with contextlib.redirect_stderr(io.StringIO()), patch('sys.argv', argv), \
+                        patch.object(qa, 'Device') as device, patch.object(qa, 'fixture_jpeg') as fixtures:
+                    with self.assertRaises(SystemExit):
+                        qa.main()
+                device.assert_not_called()
+                fixtures.assert_not_called()
+                self.assertFalse(output.exists())
 
     def test_unknown_scenario_is_rejected_before_device_or_fixture_access(self):
         import contextlib

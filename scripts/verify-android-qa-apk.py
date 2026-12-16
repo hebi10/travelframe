@@ -18,6 +18,8 @@ def capture_only(path):
         'scripts/capture-android-qa.py','scripts/test_capture_android_qa.py',
         'scripts/capture-stage13-android.py','scripts/test_capture_stage13_qa.py',
         'scripts/run_ui_r05_native_video.py',
+        'scripts/configure_android_qa_avd.py','scripts/test_configure_android_qa_avd.py',
+        'scripts/combine_os_qa_captures.py','scripts/test_combine_os_qa_captures.py',
         'scripts/verify-frame-journal-c7.py','scripts/test_verify_frame_journal_c7.py',
         'scripts/verify_body_frame_os_qa.py','scripts/test_verify_body_frame_os_qa.py',
         'scripts/verify-android-qa-apk.py','scripts/test_verify_android_qa_apk.py','scripts/android-qa-apk-selection.json',

@@ -23,7 +23,7 @@ import tempfile
 import time
 import uuid
 import zipfile
-from urllib.parse import urlencode, unquote, urlparse
+from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 PACKAGE = 'com.haebi.photoguide'
@@ -1573,18 +1573,53 @@ def onboarding_scrolled(device):
     device.find_control('다음')  # Verify the footer is reachable without advancing the step.
 
 
-def private_video_path(uri, app_dir):
-    parsed = urlparse(uri)
-    if parsed.scheme != 'file' or parsed.netloc:
-        raise ValueError('Exported video must be an app-private local file')
-    path = unquote(parsed.path)
-    prefix = app_dir.rstrip('/') + '/files/made-videos/'
-    if not path.startswith(prefix):
-        raise ValueError('Exported video is outside the disposable app video directory')
-    name = path[len(prefix):]
-    if not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
-        raise ValueError('Unexpected exported video filename')
-    return 'files/made-videos/' + name
+def private_video_path(uri, app_dir, device, evidence):
+    """Prove this synthetic export is in the app's actual private video directory."""
+    roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
+    allowed_directories = {root + '/files/made-videos' for root in roots}
+    evidence.update(status='checking', appPrivateDirectory=app_dir, persistedVideoUri=uri)
+    try:
+        if app_dir not in roots or not isinstance(uri, str):
+            raise ValueError('Exported video must use the disposable app private directory')
+        uri_directory = None
+        name = None
+        for root in roots:
+            prefix = 'file://' + root + '/files/made-videos/'
+            if uri.startswith(prefix):
+                uri_directory = root + '/files/made-videos'
+                name = uri[len(prefix):]
+                break
+        # Matching the raw URI and one plain filename also rejects authorities,
+        # queries, fragments, escapes, traversal, controls and subdirectories.
+        if uri_directory is None or not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
+            raise ValueError('Exported video URI is not a safe app-private MP4')
+        app_directory = app_dir + '/files/made-videos'
+        evidence.update(uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
+        uri_real = device.shell('run-as', PACKAGE, 'readlink', '-f', uri_directory).strip()
+        evidence['uriCanonicalDirectory'] = uri_real
+        if uri_directory == app_directory:
+            app_real = uri_real
+        else:
+            app_real = device.shell('run-as', PACKAGE, 'readlink', '-f', app_directory).strip()
+        evidence['appCanonicalDirectory'] = app_real
+        if uri_real not in allowed_directories or uri_real != app_real:
+            raise ValueError('Exported video directories are not the same app-private directory')
+        file_real = device.shell('run-as', PACKAGE, 'readlink', '-f', app_directory + '/' + name).strip()
+        evidence['canonicalFile'] = file_real
+        if file_real != app_real + '/' + name:
+            raise ValueError('Exported video file resolves outside its private directory')
+        relative = 'files/made-videos/' + name
+        evidence.update(status='verified-exact' if uri_directory == app_directory else 'verified-alias',
+                        relativePath=relative)
+        return relative
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
+
+
+def read_private_video(device, uri, app_dir, evidence):
+    relative = private_video_path(uri, app_dir, device, evidence)
+    return device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
 
 
 def validate_video_probe(probe):
@@ -1895,8 +1930,7 @@ def video_smoke(device, directory, restart=True):
         result['videoPathEvidence'] = dict(appPrivateDirectory=app_dir, persistedVideoUri=video.get('uri'))
         records.append(capture(device, directory, 'video-detail', 'video/' + video['id'], ['QA 데모']))
         device.shell('am', 'force-stop', PACKAGE)
-        relative = private_video_path(video['uri'], app_dir)
-        data = device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
+        data = read_private_video(device, video['uri'], app_dir, result['videoPathEvidence'])
         if len(data) < 32 or b'ftyp' not in data[:32]:
             raise RuntimeError('Persisted export is not an MP4 file')
         path = directory / 'native-video-smoke.mp4'
@@ -1954,8 +1988,9 @@ def wait_for_visual_profile(device, size, density, timeout_seconds=25):
         time.sleep(.5)
 
 
-def capture_design_matrix(device, output, records, manifest):
-    """Capture actual Android UI on disposable synthetic guest fixtures at four dp widths."""
+def capture_design_matrix(device, output, records, manifest, profiles=None):
+    """Capture actual Android UI for the selected disposable-emulator widths."""
+    profiles = DESIGN_PROFILES if profiles is None else profiles
     screens = [
         ('camera', 'camera', ['프로젝트 선택', '사진 촬영'], None),
         ('records', 'studio', ['QA 데모', '내 프로젝트'], None),
@@ -1975,7 +2010,7 @@ def capture_design_matrix(device, output, records, manifest):
     manifest['visualDesignMatrix'] = {
         'profiles': [{'name': p, 'size': size, 'density': dpi,
                       'widthDp': round(int(size.split('x')[0]) * 160 / dpi)}
-                     for p, size, dpi in DESIGN_PROFILES],
+                     for p, size, dpi in profiles],
         'variants': [{'name': name, 'theme': theme, 'appFont': font, 'systemFontScale': scale}
                      for name, theme, font, scale in DESIGN_VARIANTS],
         'screens': [name for name, _, _, _ in screens],
@@ -1984,7 +2019,7 @@ def capture_design_matrix(device, output, records, manifest):
         'notTested': ['TalkBack spoken order', 'real login and Play Billing',
                       'Health Connect', 'signed Play installation', 'private user media'],
     }
-    for profile, size, density in DESIGN_PROFILES:
+    for profile, size, density in profiles:
         device.shell('am', 'force-stop', PACKAGE)
         device.shell('wm', 'size', size)
         device.shell('wm', 'density', density)
@@ -2048,7 +2083,16 @@ def main():
     parser.add_argument('--serial')
     parser.add_argument('--trust-manifest',type=Path)
     parser.add_argument('--scenario', choices=('all','keyboard','visual','project-capture'), default='all')
+    parser.add_argument('--profile', choices=tuple(p[0] for p in (*PROFILES, *DESIGN_PROFILES)),
+                        help='Capture one profile for all or visual; omit for the full scenario')
     args = parser.parse_args()
+    if args.profile is not None and args.scenario not in ('all', 'visual'):
+        parser.error('--profile is supported only for the all and visual scenarios')
+    scenario_profiles = DESIGN_PROFILES if args.scenario == 'visual' else PROFILES
+    selected_profiles = ([item for item in scenario_profiles if item[0] == args.profile]
+                         if args.profile is not None else scenario_profiles)
+    if not selected_profiles:
+        parser.error(f'profile {args.profile!r} is not valid for scenario {args.scenario!r}')
     args.output.mkdir(parents=True, exist_ok=True)
     if args.scenario == 'all':
         fixtures=args.output/'synthetic-fixtures';fixtures.mkdir(exist_ok=True)
@@ -2064,6 +2108,8 @@ def main():
                     network='Network state not independently verified by this capture; refer to separate preflight evidence if available; continuous isolation not verified',
                     limits=['No signed-in/cloud/billing operations', 'No actual Health Connect import',
                             'Photo editor requires login: guest capture shows the real login-required alert'], captures=records)
+    if args.profile is not None:
+        manifest['selectedProfile'] = args.profile
     if args.scenario == 'project-capture':
         manifest['projectCaptureVerification'] = dict(
             outcome='not_started', appStorageVerified=False, queueCompletionVerified=False,
@@ -2129,9 +2175,9 @@ def main():
             (directory / 'device.txt').write_text(device.shell('wm', 'size') +
                 device.shell('wm', 'density') + device.shell('getprop', 'ro.build.version.sdk'))
         elif args.scenario == 'visual':
-            capture_design_matrix(device, args.output, records, manifest)
+            capture_design_matrix(device, args.output, records, manifest, selected_profiles)
         else:
-            for profile, size, density in PROFILES:
+            for profile, size, density in selected_profiles:
                 device.shell('am', 'force-stop', PACKAGE)
                 device.shell('wm', 'size', size)
                 device.shell('wm', 'density', density)

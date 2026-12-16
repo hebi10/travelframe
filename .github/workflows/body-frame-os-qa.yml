@@ -209,7 +209,7 @@ jobs:
     name: os-capture-${{ matrix.api }}
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -247,44 +247,142 @@ jobs:
         run: |
           python3 scripts/test_capture_android_qa.py
           python3 scripts/test_capture_stage13_qa.py
-      - name: Capture existing complete device scenarios
+          python3 scripts/test_configure_android_qa_avd.py
+          python3 scripts/test_combine_os_qa_captures.py
+      # Older Android images can capture the physical framebuffer instead of
+      # wm's logical override. Boot each profile at its own actual resolution.
+      - name: Capture native mobile scenarios
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          avd-name: os-native-mobile
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-native-mobile --profile mobile
           script: >-
-            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/native-preflight
-            && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/native
-      - name: Capture existing stage6 visual matrix on a fresh emulator
+            mkdir -p artifacts/capture/parts/native-mobile-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/capture/parts/native-mobile-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile-preflight
+            && python3 scripts/capture-android-qa.py --scenario all --profile mobile --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile
+      - name: Capture native tablet scenarios
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          avd-name: os-native-tablet
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
-          avd-name: os-stage6
           force-avd-creation: true
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-native-tablet --profile tablet
           script: >-
-            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/stage6-preflight
-            && python3 scripts/capture-android-qa.py --scenario visual --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/stage6
+            mkdir -p artifacts/capture/parts/native-tablet-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet > artifacts/capture/parts/native-tablet-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet-preflight
+            && python3 scripts/capture-android-qa.py --scenario all --profile tablet --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet
+      - name: Capture stage6 phone 360dp
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: os-stage6-phone-360dp
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage6-phone-360dp --profile phone-360dp
+          script: >-
+            mkdir -p artifacts/capture/parts/stage6-phone-360dp-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-360dp > artifacts/capture/parts/stage6-phone-360dp-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp-preflight
+            && python3 scripts/capture-android-qa.py --scenario visual --profile phone-360dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp
+      - name: Capture stage6 phone 412dp
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: os-stage6-phone-412dp
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage6-phone-412dp --profile phone-412dp
+          script: >-
+            mkdir -p artifacts/capture/parts/stage6-phone-412dp-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/capture/parts/stage6-phone-412dp-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp-preflight
+            && python3 scripts/capture-android-qa.py --scenario visual --profile phone-412dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp
+      - name: Capture stage6 tablet 600dp
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: os-stage6-tablet-600dp
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage6-tablet-600dp --profile tablet-600dp
+          script: >-
+            mkdir -p artifacts/capture/parts/stage6-tablet-600dp-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet-600dp > artifacts/capture/parts/stage6-tablet-600dp-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp-preflight
+            && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-600dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp
+      - name: Capture stage6 tablet 750dp
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          avd-name: os-stage6-tablet-750dp
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage6-tablet-750dp --profile tablet-750dp
+          script: >-
+            mkdir -p artifacts/capture/parts/stage6-tablet-750dp-preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile tablet-750dp > artifacts/capture/parts/stage6-tablet-750dp-preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp-preflight
+            && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-750dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp
       - name: Verify complete native and stage6 evidence
         run: |
           set -euo pipefail
-          for scope in native stage6; do
-            jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .noCurrentNetworks == true and .networkStableObservations == 2 and (.mobileDataSettingStatus == "off" or .mobileDataSettingStatus == "on" or .mobileDataSettingStatus == "unknown") and (.networkAttempts | length >= 2 and all(.[-2:][]; .inspection | .verified == true and .wifiSettingOff == true and .wifiServiceDisabled == true and .wifiServiceExactDisabled == true and .gsmDataUnregistered == true and .mobileDataSettingsReadable == true and .noActiveDefaultNetwork == true and .noCurrentNetworks == true and .currentNetworksParsed == true and .uniqueDefaultNetworkHeader == true and .uniqueCurrentNetworksHeader == true and .defaultNetworkExactlyNone == true))' "artifacts/capture/$scope-preflight/emulator-preflight.json" >/dev/null
+          for scope in native-mobile native-tablet stage6-phone-360dp stage6-phone-412dp stage6-tablet-600dp stage6-tablet-750dp; do
+            case "$scope" in
+              native-mobile) profile=mobile ;;
+              native-tablet) profile=tablet ;;
+              stage6-*) profile="${scope#stage6-}" ;;
+            esac
+            jq -e --arg profile "$profile" --argjson sdk "$EXPECTED_ANDROID_SDK" '.status == "PASS" and .profile == $profile and .androidSdk == $sdk and .qemu == true and .deviceCount == 1 and .physicalPixels == .effectivePixels and .physicalDensityDpi == .effectiveDensityDpi and .originalScreencap.width == .physicalPixels[0] and .originalScreencap.height == .physicalPixels[1]' "artifacts/capture/parts/$scope-preflight/display-preflight.json" >/dev/null
+            jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .noCurrentNetworks == true and .networkStableObservations == 2 and (.mobileDataSettingStatus == "off" or .mobileDataSettingStatus == "on" or .mobileDataSettingStatus == "unknown") and (.networkAttempts | length >= 2 and all(.[-2:][]; .inspection | .verified == true and .wifiSettingOff == true and .wifiServiceDisabled == true and .wifiServiceExactDisabled == true and .gsmDataUnregistered == true and .mobileDataSettingsReadable == true and .noActiveDefaultNetwork == true and .noCurrentNetworks == true and .currentNetworksParsed == true and .uniqueDefaultNetworkHeader == true and .uniqueCurrentNetworksHeader == true and .defaultNetworkExactlyNone == true))' "artifacts/capture/parts/$scope-preflight/emulator-preflight.json" >/dev/null
           done
+          python3 scripts/combine_os_qa_captures.py --parts artifacts/capture/parts --output artifacts/capture --apk-sha "$EXPECTED_APK_SHA256"
           python3 scripts/check-stage6-visual-artifacts.py --output artifacts/capture/stage6
           jq -e --arg sha "$EXPECTED_APK_SHA256" '.apkSha256 == $sha and .failed == 0 and .fatalKind == null' artifacts/capture/native/capture-manifest.json >/dev/null
           jq -e --arg sha "$EXPECTED_APK_SHA256" '.apkSha256 == $sha and .failed == 0 and .fatalKind == null' artifacts/capture/stage6/capture-manifest.json >/dev/null
@@ -343,6 +441,7 @@ jobs:
           python3 scripts/test_capture_android_qa.py
           python3 scripts/test_capture_stage13_qa.py
           python3 scripts/test_verify_frame_journal_c7.py
+          python3 scripts/test_configure_android_qa_avd.py
       - name: Capture all stage13 screens for this OS and profile
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -350,13 +449,17 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          avd-name: os-stage13
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage13 --profile ${{ matrix.profile }}
           script: >-
-            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
+            mkdir -p artifacts/stage13/preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile ${{ matrix.profile }} > artifacts/stage13/preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
             && python3 scripts/capture-stage13-android.py --profile ${{ matrix.profile }} --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13
       - name: Preserve every screenshot, native XML and failure
         if: always()
@@ -418,6 +521,7 @@ jobs:
           fi
           mkdir -p artifacts/c7-captures
           for profile in phone-360dp phone-412dp tablet-600dp tablet-750dp; do
+            jq -e --arg profile "$profile" --argjson sdk "$EXPECTED_ANDROID_SDK" '.status == "PASS" and .profile == $profile and .androidSdk == $sdk and .qemu == true and .deviceCount == 1 and .physicalPixels == .effectivePixels and .physicalDensityDpi == .effectiveDensityDpi and .originalScreencap.width == .physicalPixels[0] and .originalScreencap.height == .physicalPixels[1]' "artifacts/stage13-raw/$profile/preflight/display-preflight.json" >/dev/null
             jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .noCurrentNetworks == true and .networkStableObservations == 2 and (.mobileDataSettingStatus == "off" or .mobileDataSettingStatus == "on" or .mobileDataSettingStatus == "unknown") and (.networkAttempts | length >= 2 and all(.[-2:][]; .inspection | .verified == true and .wifiSettingOff == true and .wifiServiceDisabled == true and .wifiServiceExactDisabled == true and .gsmDataUnregistered == true and .mobileDataSettingsReadable == true and .noActiveDefaultNetwork == true and .noCurrentNetworks == true and .currentNetworksParsed == true and .uniqueDefaultNetworkHeader == true and .uniqueCurrentNetworksHeader == true and .defaultNetworkExactlyNone == true))' "artifacts/stage13-raw/$profile/preflight/emulator-preflight.json" >/dev/null
             cp -a "artifacts/stage13-raw/$profile/$profile" "artifacts/c7-captures/$profile"
           done
@@ -474,6 +578,7 @@ jobs:
         run: |
           python3 scripts/test_capture_android_qa.py
           python3 scripts/test_capture_stage13_qa.py
+          python3 scripts/test_configure_android_qa_avd.py
       - name: Run complete native MP4 export, failures and cancellation
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -481,13 +586,17 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
+          avd-name: os-video
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-video --profile phone-412dp
           script: >-
-            python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
+            mkdir -p artifacts/video/preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/video/preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
             && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/native
       - name: Preserve original MP4, PNG, XML, result and failure evidence
         if: always()
@@ -531,6 +640,7 @@ jobs:
           test "$GITHUB_SHA" = "$EXPECTED_MAIN_SHA"
           test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"
           printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+          jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" '.status == "PASS" and .profile == "phone-412dp" and .androidSdk == $sdk and .qemu == true and .deviceCount == 1 and .physicalPixels == .effectivePixels and .physicalDensityDpi == .effectiveDensityDpi and .originalScreencap.width == .physicalPixels[0] and .originalScreencap.height == .physicalPixels[1]' artifacts/video-original/preflight/display-preflight.json >/dev/null
           jq -e --argjson sdk "$EXPECTED_ANDROID_SDK" --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.status == "PASS" and .androidDevice.sdk == $sdk and .sourceCommit == $source and .apkSha256 == $sha and .verifiedBeforeAppLaunch == true and .activeDefaultNetwork == "none" and .wifiEnabled == false and .wifiServiceDisabled == true and .noCurrentNetworks == true and .networkStableObservations == 2 and (.mobileDataSettingStatus == "off" or .mobileDataSettingStatus == "on" or .mobileDataSettingStatus == "unknown") and (.networkAttempts | length >= 2 and all(.[-2:][]; .inspection | .verified == true and .wifiSettingOff == true and .wifiServiceDisabled == true and .wifiServiceExactDisabled == true and .gsmDataUnregistered == true and .mobileDataSettingsReadable == true and .noActiveDefaultNetwork == true and .noCurrentNetworks == true and .currentNetworksParsed == true and .uniqueDefaultNetworkHeader == true and .uniqueCurrentNetworksHeader == true and .defaultNetworkExactlyNone == true))' artifacts/video-original/preflight/emulator-preflight.json >/dev/null
           jq -e --arg source "$EXPECTED_MAIN_SHA" --arg sha "$EXPECTED_APK_SHA256" '.sourceHead == $source and .apkSha256 == $sha and .status == "pass"' artifacts/video-original/native/ui-r05-native-qa.json >/dev/null
           if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then

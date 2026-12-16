@@ -16,6 +16,29 @@ class TrustPathsTest(unittest.TestCase):
         for path in ['app/edit.tsx','components/photo.tsx','features/camera/CameraScreen.tsx','lib/body-frame-video.ts','plugins/native.js','assets/font.ttf','package-lock.json','package.json','app.json','scripts/apply-patches.mjs','scripts/prebuild-android-ci.mjs','scripts/capture-stage13-production.py','scripts/run_ui_r05_native_video_other.py','.github/workflows/release.yml','metro.config.js','android/build.gradle','app/tests/native.tsx','tests-not-client/file.js','unknown.txt']:
             self.assertFalse(trust.capture_only(path),path)
 
+    def test_only_exact_new_qa_helper_paths_are_excluded_from_client_inputs(self):
+        allowed = ['scripts/configure_android_qa_avd.py', 'scripts/test_configure_android_qa_avd.py',
+                   'scripts/combine_os_qa_captures.py', 'scripts/test_combine_os_qa_captures.py']
+        rejected = ['scripts/configure_android_qa_avd_extra.py', 'scripts/configure_android_qa_avd.py.bak',
+                    'scripts/test_configure_android_qa_avd_extra.py', 'scripts/combine_os_qa_captures_prod.py',
+                    'scripts/test_combine_os_qa_captures.py.old', 'scripts/nested/combine_os_qa_captures.py',
+                    'scripts/unrelated_new_script.py', 'app/configure_android_qa_avd.py',
+                    'app/combine_os_qa_captures.py', 'app/new-screen.tsx']
+        for path in allowed:
+            with self.subTest(path=path):
+                self.assertTrue(trust.capture_only(path))
+                before = f'100644 blob old\t{path}\0' + '100644 blob client\tapp/main.tsx\0'
+                after = before.replace('blob old', 'blob updated')
+                with patch.object(trust, 'git', side_effect=[before, after]):
+                    self.assertEqual(trust.client_fingerprint('before'), trust.client_fingerprint('after'))
+        for path in rejected:
+            with self.subTest(path=path):
+                self.assertFalse(trust.capture_only(path))
+                before = f'100644 blob old\t{path}\0'
+                after = before.replace('blob old', 'blob updated')
+                with patch.object(trust, 'git', side_effect=[before, after]):
+                    self.assertNotEqual(trust.client_fingerprint('before'), trust.client_fingerprint('after'))
+
     def test_client_fingerprint_ignores_server_but_detects_client_blob_changes(self):
         baseline='100644 blob aaa\tlib/video.ts\0'+'100644 blob bbb\tfunctions/index.js\0'
         server_change=baseline.replace('bbb','ccc')
