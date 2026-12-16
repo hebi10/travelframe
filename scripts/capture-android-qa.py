@@ -1966,7 +1966,8 @@ def video_smoke(device, directory, restart=True):
         else:
             result['captureSkippedReason']='App not foreground after inspection; original failure retained'
     (directory / 'video-native-export.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
-    print(f"{directory.name}/video-native-export: {result['status']}", flush=True)
+    detail = ': ' + result.get('error', '') if result['status'] == 'failed' else ''
+    print(f"{directory.name}/video-native-export: {result['status']}{detail}", flush=True)
     records.append(result)
     return records
 
@@ -2181,6 +2182,7 @@ def main():
                 device.shell('am', 'force-stop', PACKAGE)
                 device.shell('wm', 'size', size)
                 device.shell('wm', 'density', density)
+                wait_for_visual_profile(device, size, density)
                 time.sleep(3)
                 directory = args.output / profile
                 directory.mkdir(exist_ok=True)

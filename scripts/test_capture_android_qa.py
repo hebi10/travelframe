@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import sqlite3
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -485,18 +486,23 @@ class CaptureScenarioTest(unittest.TestCase):
         def video_success(_device, directory, restart=True):
             return [dict(profile=directory.name, screen=name, status='captured') for name in (
                 'video-export-completion', 'video-library-populated', 'video-detail', 'video-native-export')]
+        def settled(_device, size, density):
+            pixels = [int(value) for value in size.split('x')]
+            return dict(requestedPixels=pixels, observedPixels=pixels, density=density)
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);apk=root/'reviewed.apk';apk.write_bytes(b'APK test')
             trust=root/'trust.json';trust.write_text(json.dumps({'clientMatch':True,'apkSha256':'exact-reviewed-hash'}))
             argv=['capture-android-qa.py','--apk',str(apk),'--output',str(root/'captures'),'--trust-manifest',str(trust)]
             if scenario is not None:argv+=['--scenario',scenario]
             if profile is not None:argv+=['--profile',profile]
-            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}),patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',side_effect=video_failures) as failures,patch.object(qa,'video_smoke',side_effect=video_success) as videos:
+            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}),patch('sys.argv',argv),patch.object(qa,'Device',return_value=device),patch.object(qa,'capture',side_effect=capture),patch.object(qa,'prepare_native_hierarchy',return_value={'backend':'native-no-idle'}) as hierarchy,patch.object(qa,'fixture_jpeg',return_value=b'JPEG') as fixtures,patch.object(qa,'wait_for_visual_profile',side_effect=settled) as settle,patch.object(qa.time,'sleep'),patch.object(qa,'video_failure_and_background_smoke',side_effect=video_failures) as failures,patch.object(qa,'video_smoke',side_effect=video_success) as videos:
                 if fail_screen is not None:
                     with self.assertRaisesRegex(SystemExit, '1 requested native captures failed'):
                         qa.main()
                 else:
                     qa.main()
+                expected_profiles = [item for item in qa.PROFILES if profile is None or item[0] == profile]
+                self.assertEqual(settle.call_args_list, [call(device, size, density) for _, size, density in expected_profiles])
                 manifest=json.loads((root/'captures/capture-manifest.json').read_text())
                 files=sorted(str(path.relative_to(root/'captures')) for path in (root/'captures').rglob('*') if path.is_file())
             return manifest,calls,device,fixtures.call_count,failures.call_count,videos.call_count,files
@@ -555,6 +561,66 @@ class CaptureScenarioTest(unittest.TestCase):
         self.assertEqual((manifest['captured'], manifest['failed']), (41, 1))
         failed = [row for row in manifest['captures'] if row['status'] == 'failed']
         self.assertEqual(failed, [dict(profile='mobile', screen='camera', status='failed', error='synthetic native failure')])
+
+    def test_native_geometry_mismatch_fails_before_any_profile_capture(self):
+        screenshot = b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('>II', 1080, 1920)
+        for scenario, profile in [('all', None), ('all', 'mobile'), ('keyboard', None)]:
+            with self.subTest(scenario=scenario, profile=profile), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                apk = root / 'reviewed.apk'
+                apk.write_bytes(b'APK test')
+                device = Mock()
+                device.shell.side_effect = lambda *args, **kwargs: '1' if args == ('getprop', 'ro.kernel.qemu') else ''
+                device.run.side_effect = lambda *args, **kwargs: screenshot if args[:3] == ('exec-out', 'screencap', '-p') else ''
+                argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(root / 'captures'),
+                        '--scenario', scenario]
+                if profile is not None:
+                    argv += ['--profile', profile]
+                with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}), patch('sys.argv', argv), \
+                        patch.object(qa, 'Device', return_value=device), \
+                        patch.object(qa, 'fixture_jpeg', return_value=b'JPEG'), \
+                        patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
+                        patch.object(qa, 'recover_launcher_anr', return_value={}), \
+                        patch.object(qa, 'capture') as capture, \
+                        patch.object(qa.time, 'monotonic', side_effect=[0, 26]), patch.object(qa.time, 'sleep'):
+                    with self.assertRaisesRegex(RuntimeError, 'Display viewport did not settle'):
+                        qa.main()
+                manifest = json.loads((root / 'captures' / 'capture-manifest.json').read_text())
+                self.assertIn('captured=(1080, 1920)', manifest['fatalError'])
+                self.assertEqual((manifest['captured'], manifest['failed'], manifest['captures']), (0, 0, []))
+                capture.assert_not_called()
+                device.seed.assert_not_called()
+                device.shell.assert_any_call('wm', 'size', '720x1600')
+                device.shell.assert_any_call('wm', 'density', 320)
+                device.run.assert_any_call('exec-out', 'screencap', '-p', binary=True)
+
+    def test_second_native_profile_mismatch_retains_first_as_partial_failure(self):
+        images = iter([b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('>II', 720, 1600),
+                       b'\x89PNG\r\n\x1a\n' + bytes(8) + struct.pack('>II', 1080, 1920)])
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kwargs: '1' if args == ('getprop', 'ro.kernel.qemu') else ''
+        device.run.side_effect = lambda *args, **kwargs: next(images) if args[:3] == ('exec-out', 'screencap', '-p') else ''
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            apk = root / 'reviewed.apk'
+            apk.write_bytes(b'APK test')
+            argv = ['capture-android-qa.py', '--apk', str(apk), '--output', str(root / 'captures'),
+                    '--scenario', 'keyboard']
+            def capture(_device, directory, name, *args, **kwargs):
+                return dict(profile=directory.name, screen=name, status='captured')
+            with patch.dict(qa.os.environ, {'GITHUB_ACTIONS': 'false'}), patch('sys.argv', argv), \
+                    patch.object(qa, 'Device', return_value=device), patch.object(qa, 'capture', side_effect=capture), \
+                    patch.object(qa, 'prepare_native_hierarchy', return_value={}), \
+                    patch.object(qa, 'recover_launcher_anr', return_value={}), \
+                    patch.object(qa.time, 'monotonic', side_effect=[0, 1, 27]), patch.object(qa.time, 'sleep'):
+                with self.assertRaisesRegex(RuntimeError, 'Display viewport did not settle'):
+                    qa.main()
+            manifest = json.loads((root / 'captures' / 'capture-manifest.json').read_text())
+            self.assertEqual(manifest['captured'], 2)
+            self.assertTrue(all(item['profile'] == 'mobile' for item in manifest['captures']))
+            self.assertIn('requested=(1200, 1920)', manifest['fatalError'])
+            self.assertEqual([item.args for item in device.seed.call_args_list], [(False, 'large')])
+            self.assertFalse((root / 'captures' / 'tablet').exists())
 
     def test_single_profile_keeps_fatal_error_and_apk_hash(self):
         device = Mock()

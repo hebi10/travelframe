@@ -20,6 +20,8 @@ on:
       - 'scripts/test_configure_android_qa_avd.py'
       - 'scripts/combine_os_qa_captures.py'
       - 'scripts/test_combine_os_qa_captures.py'
+      - 'scripts/verify_ui_r05_video_qa.py'
+      - 'scripts/test_verify_ui_r05_video_qa.py'
       - 'scripts/android-qa-apk-selection.json'
       - 'tests/android-qa/BodyFrameQaHierarchy.java'
   workflow_dispatch:
@@ -102,6 +104,7 @@ jobs:
           python3 scripts/test_verify_body_frame_os_qa.py
           python3 scripts/test_configure_android_qa_avd.py
           python3 scripts/test_combine_os_qa_captures.py
+          python3 scripts/test_verify_ui_r05_video_qa.py
   capture-existing-apk:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

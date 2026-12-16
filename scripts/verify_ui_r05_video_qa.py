@@ -9,6 +9,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from verify_body_frame_os_qa import decode_png
+
 PNG = bytes.fromhex("89504e470d0a1a0a")
 EXPECTED_PHOTOS = [f"qa-demo-photo-{number}" for number in range(1, 4)]
 EXPECTED_CASES = ("video-missing-original", "video-corrupt-original", "video-background-cancel", "video-native-export")
@@ -28,10 +30,16 @@ def png_verified(path):
     width, height = struct.unpack(">II", raw[16:24])
     if width < 720 or height < 1200:
         raise AssertionError(f"Unexpected native screenshot size: {path}")
-    ET.fromstring(path.with_suffix(".xml").read_text(encoding="utf-8"))
+    hierarchy = ET.fromstring(path.with_suffix(".xml").read_text(encoding="utf-8"))
+    if hierarchy.tag != "hierarchy":
+        raise AssertionError(f"Not an Android hierarchy XML: {path.with_suffix('.xml')}")
     record = load_json(path.with_suffix(".json"))
     if record.get("status") != "captured" or record.get("sha256") != hashlib.sha256(raw).hexdigest():
         raise AssertionError(f"Screenshot capture/hash mismatch: {path}")
+    try:
+        decode_png(path)
+    except ValueError as error:
+        raise AssertionError(f"PNG decode failed: {path}") from error
     return {"screen": path.stem, "width": width, "height": height}
 
 

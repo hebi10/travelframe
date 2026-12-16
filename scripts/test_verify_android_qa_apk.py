@@ -18,10 +18,14 @@ class TrustPathsTest(unittest.TestCase):
 
     def test_only_exact_new_qa_helper_paths_are_excluded_from_client_inputs(self):
         allowed = ['scripts/configure_android_qa_avd.py', 'scripts/test_configure_android_qa_avd.py',
-                   'scripts/combine_os_qa_captures.py', 'scripts/test_combine_os_qa_captures.py']
+                   'scripts/combine_os_qa_captures.py', 'scripts/test_combine_os_qa_captures.py',
+                   'scripts/verify_ui_r05_video_qa.py', 'scripts/test_verify_ui_r05_video_qa.py']
         rejected = ['scripts/configure_android_qa_avd_extra.py', 'scripts/configure_android_qa_avd.py.bak',
                     'scripts/test_configure_android_qa_avd_extra.py', 'scripts/combine_os_qa_captures_prod.py',
                     'scripts/test_combine_os_qa_captures.py.old', 'scripts/nested/combine_os_qa_captures.py',
+                    'scripts/verify_ui_r05_video_qa.py.bak', 'scripts/verify_ui_r05_video_qa_extra.py',
+                    'scripts/test_verify_ui_r05_video_qa.py.old', 'scripts/test_verify_ui_r05_video_qa_other.py',
+                    'scripts/nested/verify_ui_r05_video_qa.py',
                     'scripts/unrelated_new_script.py', 'app/configure_android_qa_avd.py',
                     'app/combine_os_qa_captures.py', 'app/new-screen.tsx']
         for path in allowed:
