@@ -162,7 +162,8 @@ CORE = {
     "settings", "account", "plans", "project-settings", "video-photos", "video-quality",
 }
 LARGE_TEXT = {
-    "camera", "camera-new-project", "camera-settings", "camera-guide-settings", "camera-color-panel", "records", "project", "project-metrics", "project-stats", "compare",
+    "camera", "camera-new-project", "camera-settings", "camera-guide-settings", "camera-reference-adjust",
+    "camera-color-panel", "records", "project", "project-metrics", "project-stats", "compare",
     "video-home", "video-create", "settings", "account", "plans", "project-settings", "video-photos",
 }
 # Cover the same primary navigation pages in all 24 theme/font/device combinations.
@@ -180,6 +181,14 @@ ADDITIONAL = [
     ("onboarding-welcome", "설정에서 여는 가이드", "settings", ["첫 사진을 남겨 보세요", "다음"], qa.onboarding_welcome),
     ("onboarding-next", "온보딩 다음 화면", "settings", ["프로젝트별 기록", "다음"], qa.onboarding_scrolled),
 ]
+
+
+def cases_for_variant(variant):
+    if variant in ("dark-100", "light-100"):
+        return CASES
+    elif variant in ("light-130", "dark-130"):
+        return [case for case in CASES if case[0] in CORE]
+    return [case for case in CASES if case[0] in LARGE_TEXT]
 
 
 def rgb_preview_is_reviewable(pixels):
@@ -296,13 +305,7 @@ def main():
             directory.mkdir(exist_ok=True)
             device.shell("settings", "put", "system", "font_scale", scale)
             device.seed(True, font, theme_mode=theme)
-            if variant in ("dark-100", "light-100"):
-                cases = CASES
-            elif variant in ("light-130", "dark-130"):
-                cases = [case for case in CASES if case[0] in CORE]
-            else:
-                cases = [case for case in CASES if case[0] in LARGE_TEXT]
-            for name, label, route, expected, action in cases:
+            for name, label, route, expected, action in cases_for_variant(variant):
                 record = verified_capture(device, directory, name, route, expected, action)
                 record.update(profile=args.profile, variant=variant, label=label)
                 manifest["captures"].append(record)

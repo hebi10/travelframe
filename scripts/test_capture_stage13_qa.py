@@ -44,6 +44,28 @@ class Stage13CaptureTest(unittest.TestCase):
         self.assertIn("plans", stage13.LARGE_TEXT)
         self.assertIn("plans", stage13.C7_PRIMARY)
 
+    def test_ui_020_schedules_nine_screens_once_per_profile_theme_and_scale(self):
+        screens = {
+            "camera", "camera-reference-adjust", "records", "project", "compare",
+            "measurements", "video-home", "video-create", "settings",
+        }
+        self.assertIn("camera-reference-adjust", stage13.LARGE_TEXT)
+        scheduled = [
+            (profile, variant, case[0])
+            for profile in stage13.ALL_PROFILES
+            for variant in stage13.C7_VARIANTS
+            for case in stage13.cases_for_variant(variant)
+            if case[0] in screens
+        ]
+        expected = {
+            (profile, f"{theme}-{scale}", screen)
+            for profile in stage13.ALL_PROFILES
+            for theme in ("dark", "light")
+            for scale in (100, 130, 150)
+            for screen in screens
+        }
+        self.assertEqual(len(scheduled), 216)
+        self.assertEqual(set(scheduled), expected)
 
     def test_compare_capture_requires_current_sequence_labels_not_hidden_slider_nodes(self):
         case = next(case for case in stage13.CASES if case[0] == "compare")

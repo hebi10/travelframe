@@ -37,6 +37,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  useWindowDimensions,
   View
 } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
@@ -238,7 +239,9 @@ export default function CameraScreen({
   const failedCaptures = useSyncExternalStore(subscribeFailedCaptures, getFailedCaptures, getFailedCaptures);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const updatePath = usePathname();
-  const { palette } = useAppAppearance();
+  const { palette, fontSizeScale } = useAppAppearance();
+  const { width, fontScale } = useWindowDimensions();
+  const wrapReferenceActions = width < 380 || fontScale * fontSizeScale > 1.2;
   const planEntitlements = useMemo(
     () => getPlanEntitlements({ isLoggedIn: Boolean(user), subscription }),
     [subscription, user]
@@ -3911,16 +3914,16 @@ export default function CameraScreen({
                   />
                 </View>
                 <View style={styles.overlaySetupActions}>
-                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 크기 줄이기" style={styles.overlayCompactButton} onPress={() => referenceOverlayRef.current?.scaleBy(-0.1)}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 크기 줄이기" style={[styles.overlayCompactButton, wrapReferenceActions && styles.overlayLargeButton]} onPress={() => referenceOverlayRef.current?.scaleBy(-0.1)}>
                     <Text selectable={false} style={styles.overlayCompactText}>작게</Text>
                   </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 크기 키우기" style={styles.overlayCompactButton} onPress={() => referenceOverlayRef.current?.scaleBy(0.1)}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 크기 키우기" style={[styles.overlayCompactButton, wrapReferenceActions && styles.overlayLargeButton]} onPress={() => referenceOverlayRef.current?.scaleBy(0.1)}>
                     <Text selectable={false} style={styles.overlayCompactText}>크게</Text>
                   </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 위치·크기 초기화" style={styles.overlayCompactButton} onPress={resetOverlay}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 위치·크기 초기화" style={[styles.overlayCompactButton, wrapReferenceActions && styles.overlayLargeButton]} onPress={resetOverlay}>
                     <Text selectable={false} style={styles.overlayCompactText}>초기화</Text>
                   </Pressable>
-                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 위치 및 투명도 설정 완료" style={styles.overlayConfirmButton} onPress={confirmOverlaySetup}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="기준 사진 위치 및 투명도 설정 완료" style={[styles.overlayConfirmButton, wrapReferenceActions && styles.overlayLargeButton]} onPress={confirmOverlaySetup}>
                     <Text selectable={false} style={styles.overlayConfirmText}>확인</Text>
                   </Pressable>
                 </View>
@@ -3944,7 +3947,7 @@ export default function CameraScreen({
                       style={[styles.overlayCompactButton, (isReferenceModeChanging || bodyFrameCameraSession.projectPhotoCount === 0) && { opacity: 0.45 }]}
                       onPress={() => void toggleProjectReference()}
                     >
-                      <Text selectable={false} numberOfLines={2} style={styles.overlayCompactText}>
+                      <Text selectable={false} style={styles.overlayCompactText}>
                         {isReferenceModeChanging ? "변경 중" : projectReferenceMode === "first" ? "최근 사진으로 변경" : "첫 사진으로 변경"}
                       </Text>
                     </Pressable>

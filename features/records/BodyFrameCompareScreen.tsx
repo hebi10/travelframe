@@ -96,6 +96,7 @@ export default function BodyFrameCompareScreen() {
   const [error, setError] = useState<string | null>(null);
   const [width, setWidth] = useState(0);
   const [divider, setDivider] = useState(0.5);
+  const dividerX = width * divider;
   const dividerRef = useRef(0.5);
   const gestureStartRef = useRef(0.5);
   const widthRef = useRef(0);
@@ -329,7 +330,7 @@ export default function BodyFrameCompareScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="프로젝트로 돌아가기"
-            style={[styles.backButton, { borderColor: palette.line }]}
+            style={[styles.backButton, { borderColor: palette.controlBorder }]}
             onPress={() => router.back()}
           >
             <Feather name="chevron-left" size={20} color={palette.text} />
@@ -348,7 +349,7 @@ export default function BodyFrameCompareScreen() {
               accessibilityRole="button"
               accessibilityLabel="비교할 사진 두 장 선택"
               onPress={openPicker}
-              style={[styles.pickPhotosButton, { borderColor: palette.line, backgroundColor: palette.surface }]}
+              style={[styles.pickPhotosButton, { borderColor: palette.controlBorder, backgroundColor: palette.surface }]}
             >
               <Feather name="image" size={bodyFrameDesign.iconSize} color={palette.text} />
               <Text style={[styles.controlText, { color: palette.text }]}>비교 사진 선택</Text>
@@ -360,7 +361,7 @@ export default function BodyFrameCompareScreen() {
                 accessibilityState={{ checked: order === "date" }}
                 accessibilityHint="해제하면 프로젝트의 사진 순서로 비교합니다."
                 onPress={toggleOrder}
-                style={[styles.pickPhotosButton, { borderColor: palette.line, backgroundColor: palette.surface }]}
+                style={[styles.pickPhotosButton, { borderColor: palette.controlBorder, backgroundColor: palette.surface }]}
               >
                 <Feather name={order === "date" ? "check-square" : "square"} size={bodyFrameDesign.iconSize} color={palette.text} />
                 <Text style={[styles.controlText, { color: palette.text }]}>촬영일순</Text>
@@ -424,7 +425,7 @@ export default function BodyFrameCompareScreen() {
                   onPress={() => setComparisonMode(option.id)}
                   style={[
                     styles.modeTab,
-                    { borderColor: comparisonMode === option.id ? controlColor : palette.line,
+                    { borderColor: comparisonMode === option.id ? controlColor : palette.controlBorder,
                       backgroundColor: comparisonMode === option.id ? controlColor : palette.surface }
                   ]}
                 >
@@ -451,7 +452,7 @@ export default function BodyFrameCompareScreen() {
                 if (nativeEvent.actionName === "decrement") changeDivider(divider - 0.1);
               }}
               onLayout={(event) => {
-                const nextWidth = event.nativeEvent.layout.width;
+                const nextWidth = Math.max(0, event.nativeEvent.layout.width - 2 * bodyFrameDesign.borderWidth);
                 widthRef.current = nextWidth;
                 setWidth(nextWidth);
               }}
@@ -463,7 +464,7 @@ export default function BodyFrameCompareScreen() {
                 contentFit="contain"
                 accessibilityLabel="마지막 사진"
               />
-              <View style={[styles.clippedBefore, { width: width * divider }]}>
+              <View style={[styles.clippedBefore, { width: dividerX }]}>
                 <Image
                   source={{ uri: comparison.before.uri }}
                   style={{ width, height: "100%" }}
@@ -473,11 +474,13 @@ export default function BodyFrameCompareScreen() {
               </View>
               <View
                 pointerEvents="none"
-                style={[styles.divider, { left: width * divider - 1 }]}
-              />
+                style={[styles.divider, { left: dividerX - 2 }]}
+              >
+                <View style={styles.dividerCore} />
+              </View>
               <View
                 pointerEvents="none"
-                style={[styles.dividerHandle, { left: Math.max(0, Math.min(width - 50, width * divider - 24)) }]}
+                style={[styles.dividerHandle, { left: Math.max(0, Math.min(width - 48, dividerX - 24)) }]}
               >
                 <Feather name="chevron-left" allowFontScaling={false} size={16} color="#111111" />
                 <Feather name="chevron-right" allowFontScaling={false} size={16} color="#111111" />
@@ -521,7 +524,7 @@ export default function BodyFrameCompareScreen() {
                       accessibilityState={{ selected: overlayOpacity === value }}
                       onPress={() => setOverlayOpacity(value)}
                       style={[styles.positionButton, {
-                        borderColor: overlayOpacity === value ? controlColor : palette.line,
+                        borderColor: overlayOpacity === value ? controlColor : palette.controlBorder,
                         backgroundColor: overlayOpacity === value ? controlColor : palette.surface
                       }]}
                     >
@@ -556,11 +559,11 @@ export default function BodyFrameCompareScreen() {
                   key={action}
                   accessibilityRole="button"
                   disabled={exporting}
-                  style={[styles.modeTab, { borderColor: palette.line, backgroundColor: palette.surface }]}
+                  style={[styles.modeTab, { borderColor: palette.controlBorder, backgroundColor: palette.surface }]}
                   accessibilityHint="날짜와 수치 포함 여부를 선택할 수 있는 미리보기를 엽니다."
                   onPress={() => openPreview(action)}
                 >
-                  <Text style={{ color: palette.text }}>{action === "save" ? "비교 이미지 저장" : "비교 이미지 공유"}</Text>
+                  <Text style={[styles.controlText, { color: palette.text }]}>{action === "save" ? "비교 이미지 저장" : "비교 이미지 공유"}</Text>
                 </Pressable>
               ))}
             </View>
@@ -613,7 +616,7 @@ export default function BodyFrameCompareScreen() {
             </ScrollView>
             <View style={styles.modeTabs}>
               <Pressable accessibilityRole="button" onPress={closePreview} disabled={exporting}
-                style={[styles.modeTab, styles.previewAction, { borderColor: palette.line }]}>
+                style={[styles.modeTab, styles.previewAction, { borderColor: palette.controlBorder }]}>
                 <Text style={{ color: palette.text }}>취소</Text>
               </Pressable>
               <Pressable accessibilityRole="button" disabled={exporting || previewError || readyImages !== 3}
@@ -668,7 +671,7 @@ export default function BodyFrameCompareScreen() {
                   style={[
                     styles.positionButton,
                     {
-                      borderColor: selected ? controlColor : palette.line,
+                      borderColor: selected ? controlColor : palette.controlBorder,
                       backgroundColor: selected ? controlColor : palette.surface
                     }
                   ]}
@@ -711,7 +714,7 @@ export default function BodyFrameCompareScreen() {
                   accessibilityState={{ selected: pickerSide === side }}
                   onPress={() => setPickerSide(side)}
                   style={[styles.modeTab, {
-                    borderColor: pickerSide === side ? controlColor : palette.line,
+                    borderColor: pickerSide === side ? controlColor : palette.controlBorder,
                     backgroundColor: pickerSide === side ? controlColor : palette.surface
                   }]}
                 >
@@ -747,7 +750,7 @@ export default function BodyFrameCompareScreen() {
                       } else setDraftAfterId(item.id);
                     }}
                     style={[styles.pickerItem, {
-                      borderColor: selected ? controlColor : palette.line
+                      borderColor: selected ? controlColor : palette.controlBorder
                     }]}
                   >
                     <Image source={{ uri: item.previewUri ?? item.uri }}
@@ -766,7 +769,7 @@ export default function BodyFrameCompareScreen() {
             ) : null}
             <View style={styles.pickerActions}>
               <Pressable accessibilityRole="button" onPress={() => setPickerOpen(false)}
-                style={[styles.pickerAction, { borderColor: palette.line }]}>
+                style={[styles.pickerAction, { borderColor: palette.controlBorder }]}>
                 <Text style={{ color: palette.text }}>취소</Text>
               </Pressable>
               <Pressable accessibilityRole="button" accessibilityLabel="선택한 사진으로 비교"
@@ -852,7 +855,11 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.cardRadius
   },
   clippedBefore: { position: "absolute", top: 0, left: 0, height: "100%", overflow: "hidden" },
-  divider: { position: "absolute", top: 0, width: 2, height: "100%", backgroundColor: "#FFFFFF" },
+  divider: {
+    position: "absolute", top: 0, width: 4, height: "100%",
+    alignItems: "center", backgroundColor: "#171717"
+  },
+  dividerCore: { width: 2, height: "100%", backgroundColor: "#FFFFFF" },
   dividerHandle: {
     position: "absolute",
     top: "50%",
@@ -912,7 +919,7 @@ const styles = StyleSheet.create({
   positionText: { fontSize: bodyFrameTypography.body, fontWeight: "600" },
   emptyText: { marginTop: 24, textAlign: "center", fontSize: bodyFrameTypography.body },
   selectionActions: { flexDirection: "row", width: "100%", maxWidth: 520, alignSelf: "center", gap: 8 },
-  controlText: { flexShrink: 1, textAlign: "center" },
+  controlText: { flexShrink: 1, textAlign: "center", fontSize: bodyFrameTypography.body, fontWeight: "600" },
   pickPhotosButton: { flex: 1, minHeight: 48, paddingHorizontal: 6, paddingVertical: 4,
     flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
     borderWidth: 1, borderRadius: 8 },

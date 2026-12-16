@@ -297,7 +297,7 @@ export const styles = StyleSheet.create({
     width: "100%",
     gap: 10,
     padding: 12,
-    backgroundColor: "rgba(11, 11, 12, 0.96)"
+    backgroundColor: bodyFrameDarkColors.surfaceElevated
   },
   overlaySetupHeader: {
     flexDirection: "row",
@@ -326,7 +326,7 @@ export const styles = StyleSheet.create({
     letterSpacing: 0
   },
   overlaySetupModeNote: {
-    color: "#F5F5F5",
+    color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.caption,
     fontWeight: "600",
     includeFontPadding: false,
@@ -337,7 +337,7 @@ export const styles = StyleSheet.create({
     fontSize: typography.button,
     includeFontPadding: false,
     lineHeight: 18,
-    fontWeight: "800",
+    fontWeight: "700",
     letterSpacing: 0,
     fontVariant: ["tabular-nums"]
   },
@@ -350,7 +350,7 @@ export const styles = StyleSheet.create({
     paddingTop: 2
   },
   overlayCompactButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     minWidth: 70,
     flex: 1,
     alignItems: "center",
@@ -359,11 +359,12 @@ export const styles = StyleSheet.create({
     paddingVertical: 6,
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: 10,
-    borderColor: "rgba(255, 255, 255, 0.42)",
+    borderColor: bodyFrameDarkColors.controlBorder,
     backgroundColor: "#18181B"
   },
+  overlayLargeButton: { flexBasis: "45%" },
   overlayRemoveButton: {
-    borderColor: "rgba(255, 255, 255, 0.42)"
+    borderColor: bodyFrameDarkColors.controlBorder
   },
   overlayCompactText: {
     color: colors.inverse,
@@ -378,7 +379,7 @@ export const styles = StyleSheet.create({
     color: colors.inverse
   },
   overlayConfirmButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     minWidth: 70,
     flex: 1,
     alignItems: "center",
@@ -387,11 +388,11 @@ export const styles = StyleSheet.create({
     paddingVertical: 6,
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: 10,
-    borderColor: "#F5F5F5",
-    backgroundColor: "#F5F5F5"
+    borderColor: bodyFrameDarkColors.text,
+    backgroundColor: bodyFrameDarkColors.text
   },
   overlayConfirmText: {
-    color: "#111111",
+    color: bodyFrameDarkColors.inverse,
     fontSize: bodyFrameTypography.button,
     includeFontPadding: false,
     lineHeight: 20,
