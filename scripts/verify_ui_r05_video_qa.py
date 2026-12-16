@@ -9,6 +9,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from verify_body_frame_os_qa import decode_png, verify_api26_video_fd
+
 PNG = bytes.fromhex("89504e470d0a1a0a")
 EXPECTED_PHOTOS = [f"qa-demo-photo-{number}" for number in range(1, 4)]
 EXPECTED_CASES = ("video-missing-original", "video-corrupt-original", "video-background-cancel", "video-native-export")
@@ -28,14 +30,22 @@ def png_verified(path):
     width, height = struct.unpack(">II", raw[16:24])
     if width < 720 or height < 1200:
         raise AssertionError(f"Unexpected native screenshot size: {path}")
-    ET.fromstring(path.with_suffix(".xml").read_text(encoding="utf-8"))
+    hierarchy = ET.fromstring(path.with_suffix(".xml").read_text(encoding="utf-8"))
+    if hierarchy.tag != "hierarchy":
+        raise AssertionError(f"Not an Android hierarchy XML: {path.with_suffix('.xml')}")
     record = load_json(path.with_suffix(".json"))
     if record.get("status") != "captured" or record.get("sha256") != hashlib.sha256(raw).hexdigest():
         raise AssertionError(f"Screenshot capture/hash mismatch: {path}")
+    try:
+        decode_png(path)
+    except ValueError as error:
+        raise AssertionError(f"PNG decode failed: {path}") from error
     return {"screen": path.stem, "width": width, "height": height}
 
 
-def verify(root, apk):
+def verify(root, apk, expected_sdk=None):
+    if expected_sdk is not None and (type(expected_sdk) is not int or expected_sdk < 26):
+        raise ValueError("Expected Android SDK must be an integer of at least 26")
     report = load_json(root / "ui-r05-native-qa.json")
     if report.get("status") != "pass" or report.get("emulatorOnly") is not True or report.get("syntheticData") is not True:
         raise AssertionError("Native UI-R05 summary is missing PASS or disposable-emulator proof")
@@ -69,6 +79,10 @@ def verify(root, apk):
     raw = mp4.read_bytes()
     if len(raw) < 32 or b"ftyp" not in raw[:32] or hashlib.sha256(raw).hexdigest() != success.get("sha256"):
         raise AssertionError("Persisted native MP4 checksum or container signature mismatch")
+    if expected_sdk == 26:
+        if load_json(directory / "video-native-export.json") != success:
+            raise AssertionError("Native video result differs from its summary")
+        verify_api26_video_fd(success, raw)
     probe = json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", str(mp4)],
         capture_output=True, check=True, timeout=30
@@ -95,10 +109,11 @@ def main():
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--apk", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--expected-sdk", type=int)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     try:
-        result = verify(args.root, args.apk)
+        result = verify(args.root, args.apk, args.expected_sdk)
     except Exception as error:
         result = {"status": "FAIL", "errors": [str(error)], "physicalPlayback": "NOT_TESTED"}
     (args.output / "ui-r05-native-audit.json").write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")

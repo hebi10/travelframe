@@ -13,14 +13,19 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
+import time
 
 BASE = Path(__file__).resolve().with_name("capture-android-qa.py")
 SPEC = importlib.util.spec_from_file_location("travel_frame_android_qa", BASE)
 qa = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(qa)
+DENSITY_SPEC = importlib.util.spec_from_file_location("body_frame_density_evidence", Path(__file__).resolve().with_name("verify_body_frame_os_qa.py"))
+density_evidence = importlib.util.module_from_spec(DENSITY_SPEC)
+DENSITY_SPEC.loader.exec_module(density_evidence)
 
 ALL_PROFILES = {name: (size, dpi) for name, size, dpi in qa.DESIGN_PROFILES}
 ALL_VARIANTS = {name: (theme, font, scale) for name, theme, font, scale in qa.DESIGN_VARIANTS}
@@ -225,6 +230,169 @@ def verified_capture(device, directory, name, route, expected, action=None):
         record["pixelEvidenceValid"] = True
     return record
 
+
+def android_device_evidence(device, expected_sdk=None):
+    """Record the actual emulator SDK; never substitute the requested SDK."""
+    sdk = device.shell("getprop", "ro.build.version.sdk").strip()
+    if not sdk.isdecimal() or int(sdk) < 26:
+        raise RuntimeError(f"Invalid or unsupported Android emulator SDK: {sdk!r}")
+    if expected_sdk and sdk != str(expected_sdk):
+        raise RuntimeError(f"Android emulator SDK mismatch: expected {expected_sdk}, got {sdk}")
+    evidence = {
+        "sdk": int(sdk),
+        "release": device.shell("getprop", "ro.build.version.release").strip(),
+        "buildFingerprint": device.shell("getprop", "ro.build.fingerprint").strip(),
+    }
+    if not evidence["release"] or not evidence["buildFingerprint"]:
+        raise RuntimeError("Android release and build fingerprint are required")
+    return evidence
+
+
+def require_expected_density(readback, expected):
+    if readback["observedDpi"] != expected:
+        raise RuntimeError(f"Android density mismatch: expected {expected}, observed {readback['observedDpi']}")
+
+
+def emulator_preflight(device, output, apk, expected_sdk, expected_source, expected_apk_sha256):
+    """Verify a disposable emulator and its network before the app can start."""
+    output.mkdir(parents=True, exist_ok=True)
+    evidence = {"status": "FAIL", "activeDefaultNetwork": "unverified"}
+
+    class RecordingNetworkDevice:
+        def __init__(self):
+            self.readbacks = {}
+            self.attempt = 0
+
+        def shell(self, *command, **kwargs):
+            value = device.shell(*command, **kwargs)
+            self.readbacks[command] = value
+            filename = {
+                ("dumpsys", "wifi"): "wifi-before-app.txt",
+                ("dumpsys", "connectivity"): "connectivity-before-app.txt",
+            }.get(command)
+            if filename is not None:
+                (output / filename).write_text(value, encoding="utf-8")
+                stem, suffix = filename.rsplit(".", 1)
+                (output / f"{stem}-{self.attempt:02d}.{suffix}").write_text(value, encoding="utf-8")
+            return value
+
+    try:
+        if not re.fullmatch(r"[0-9]+", str(expected_sdk or "")):
+            raise RuntimeError("Expected Android SDK is required")
+        if not re.fullmatch(r"[a-f0-9]{40}", expected_source or ""):
+            raise RuntimeError("Expected source SHA is required")
+        if not re.fullmatch(r"[a-f0-9]{64}", expected_apk_sha256 or ""):
+            raise RuntimeError("Expected APK SHA-256 is required")
+        if os.environ.get("GITHUB_SHA") != expected_source:
+            raise RuntimeError("Workflow source SHA does not match expected main")
+        apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+        if apk_sha != expected_apk_sha256:
+            raise RuntimeError("APK SHA-256 does not match selected native QA build")
+        if device.shell("getprop", "ro.kernel.qemu").strip() != "1":
+            raise RuntimeError("Preflight refuses a physical Android device")
+        evidence.update(androidDevice=android_device_evidence(device, expected_sdk),
+                        sourceCommit=expected_source, apkSha256=apk_sha)
+        evidence["radioPreparation"] = qa.prepare_hosted_emulator_radios(device, output / "radio-preflight")
+        network_device = RecordingNetworkDevice()
+        evidence["networkAttempts"] = []
+        evidence["wifiReassertions"] = []
+        consecutive_verified = 0
+        airplane_attempted = False
+        wifi_disabled_after_reassertion = False
+        for attempt in range(20):
+            network_device.attempt = attempt + 1
+            network = qa.inspect_project_capture_network(network_device)
+            wifi_dump = network_device.readbacks.get(("dumpsys", "wifi"), "")
+            connectivity = network_device.readbacks.get(("dumpsys", "connectivity"), "")
+            wifi_states = re.findall(r"(?im)^Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$", wifi_dump)
+            defaults = re.findall(r"(?im)^Active default network:[ \t]*(\S.*?)[ \t]*\r?$", connectivity)
+            current_headers = re.findall(r"(?im)^Current Networks:[ \t]*\r?$", connectivity)
+            network["wifiServiceExactDisabled"] = [state.lower() for state in wifi_states] == ["disabled"]
+            network["uniqueDefaultNetworkHeader"] = len(defaults) == 1
+            network["uniqueCurrentNetworksHeader"] = len(current_headers) == 1
+            network["defaultNetworkExactlyNone"] = [state.strip().lower() for state in defaults] == ["none"]
+            console_error = None
+            try:
+                gsm = qa.hosted_emulator_gsm_status(device)
+            except qa.AdbTransportError:
+                raise
+            except qa.EmulatorConsoleError as error:
+                console_error = error
+                gsm = {"raw": error.response, "dataState": "unknown",
+                       "dataStateUnambiguous": False, "error": str(error)}
+            network["gsmStatus"] = gsm
+            network["gsmDataUnregistered"] = (gsm.get("dataStateUnambiguous") is True
+                                               and gsm.get("dataState") in ("unregistered", "off"))
+            network["verified"] = (network.get("verified") is True and network["wifiServiceExactDisabled"]
+                                   and network["uniqueDefaultNetworkHeader"]
+                                   and network["uniqueCurrentNetworksHeader"]
+                                   and network["defaultNetworkExactlyNone"]
+                                   and network["gsmDataUnregistered"])
+            evidence["networkInspection"] = network
+            evidence["networkAttempts"].append({"attempt": attempt + 1,
+                                                "at": datetime.now(timezone.utc).isoformat(),
+                                                "inspection": network})
+            (output / "emulator-preflight.json").write_text(
+                json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            if console_error is not None:
+                raise RuntimeError("GSM status console response rejected") from console_error
+            wifi_state = wifi_states[0].lower() if len(wifi_states) == 1 else None
+            if wifi_state in ("enabled", "enabling"):
+                if evidence["wifiReassertions"] and wifi_disabled_after_reassertion:
+                    raise RuntimeError("Wi-Fi reactivated again after the bounded disable request")
+                if not evidence["wifiReassertions"]:
+                    reassertion = {"afterObservation": attempt + 1, "observedWifiState": wifi_state,
+                                   "requestedAt": datetime.now(timezone.utc).isoformat(), "outcome": "pending"}
+                    evidence["wifiReassertions"].append(reassertion)
+                    try:
+                        qa.hosted_emulator_serial(device)
+                        response = qa.disable_wifi_for_android_qa(device, str(evidence["androidDevice"]["sdk"]))
+                        reassertion.update(outcome="success", response=response)
+                    except Exception as error:
+                        reassertion.update(outcome="failure", error=str(error))
+                        raise RuntimeError(f"Bounded Wi-Fi disable request failed: {error}") from error
+                    finally:
+                        reassertion["completedAt"] = datetime.now(timezone.utc).isoformat()
+                        (output / "emulator-preflight.json").write_text(
+                            json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+                        )
+            elif wifi_state == "disabled" and evidence["wifiReassertions"]:
+                wifi_disabled_after_reassertion = True
+            if network.get("verified") is True:
+                consecutive_verified += 1
+            else:
+                consecutive_verified = 0
+            if consecutive_verified == 2:
+                evidence.update(wifiEnabled=False, wifiServiceDisabled=True,
+                                mobileDataSettingValue=network["mobileDataSettingValue"],
+                                mobileDataSettingStatus=network["mobileDataSettingStatus"],
+                                activeDefaultNetwork="none",
+                                noCurrentNetworks=True, verifiedBeforeAppLaunch=True,
+                                networkStableObservations=2,
+                                networkScope="Two observations before app launch; continuous isolation not proven",
+                                status="PASS")
+                break
+            if (attempt >= 2 and not airplane_attempted and evidence["androidDevice"]["sdk"] >= 35
+                    and network["wifiServiceExactDisabled"] and network["gsmDataUnregistered"]
+                    and network["uniqueDefaultNetworkHeader"] and network["uniqueCurrentNetworksHeader"]
+                    and network["currentNetworksParsed"] and network["mobileDataSettingsReadable"]
+                    and (not network["noActiveDefaultNetwork"] or not network["noCurrentNetworks"])):
+                airplane_attempted = True
+                evidence["airplaneAttempt"] = qa.enable_hosted_emulator_airplane_mode(device, output / "radio-preflight")
+            if attempt < 19:
+                time.sleep(1)
+        else:
+            raise RuntimeError(f"Offline emulator not verified: {network}")
+    except Exception as error:
+        evidence["error"] = str(error)
+        raise
+    finally:
+        (output / "emulator-preflight.json").write_text(
+            json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    return evidence
+
 def write_report(output, manifest):
     records = manifest["captures"]
     rows = []
@@ -262,10 +430,23 @@ article{background:#18181a;border:1px solid #38383a;padding:12px;min-width:0}img
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--profile", choices=list(ALL_PROFILES), required=True)
+    parser.add_argument("--profile", choices=list(ALL_PROFILES))
     parser.add_argument("--apk", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preflight", action="store_true")
     args = parser.parse_args()
+    if args.preflight:
+        try:
+            emulator_preflight(qa.Device(), args.output, args.apk,
+                               os.environ.get("EXPECTED_ANDROID_SDK"),
+                               os.environ.get("EXPECTED_MAIN_SHA"),
+                               os.environ.get("EXPECTED_APK_SHA256"))
+        except Exception as error:
+            print(f"Emulator preflight failed: {error}", file=sys.stderr)
+            sys.exit(1)
+        return
+    if not args.profile:
+        parser.error("--profile is required for screenshot capture")
     args.output.mkdir(parents=True, exist_ok=True)
     output = args.output / args.profile
     output.mkdir(parents=True, exist_ok=True)
@@ -281,7 +462,7 @@ def main():
         "integrationStage": "Frame Journal C7 — 24 theme/font/width combinations",
         "apkSha256": hashlib.sha256(args.apk.read_bytes()).hexdigest(),
         "capturedAt": datetime.now(timezone.utc).isoformat(),
-        "syntheticData": "Local-only offline sample; cards 1/2/3; no production login, purchase, cloud or private media",
+        "syntheticData": "Local-only synthetic sample; network state observed before app launch only; cards 1/2/3; no production login, purchase, cloud or private media",
         "unverified": ["Pixel-identical to Drive reference", "Real body photos", "TalkBack speech order", "Live Play Billing", "Video render equivalence"],
         "captures": [],
     }
@@ -289,9 +470,10 @@ def main():
     try:
         if device.shell("getprop", "ro.kernel.qemu").strip() != "1":
             raise RuntimeError("Stage 13 capture is emulator-only: never seed a physical device")
+        manifest["androidDevice"] = android_device_evidence(device, os.environ.get("EXPECTED_ANDROID_SDK"))
         device.run("install", "-r", "-g", args.apk.resolve())
         manifest["hierarchyBackend"] = qa.prepare_native_hierarchy(device, args.output)
-        device.shell("svc", "wifi", "disable")
+        qa.disable_wifi_for_android_qa(device)
         device.shell("svc", "data", "disable")
         device.shell("input", "keyevent", "KEYCODE_WAKEUP")
         device.shell("wm", "dismiss-keyguard")
@@ -299,6 +481,9 @@ def main():
         device.shell("wm", "size", size)
         device.shell("wm", "density", density)
         manifest["displayEvidence"] = qa.wait_for_visual_profile(device, size, density)
+        readback = density_evidence.parse_android_density(device.shell("wm", "density"))
+        manifest["displayEvidence"]["densityReadback"] = readback
+        require_expected_density(readback, density)
         for variant in C7_VARIANTS:
             theme, font, scale = ALL_VARIANTS[variant]
             directory = output / variant

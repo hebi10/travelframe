@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only checks for the Stage 13 screenshot matrix and gallery."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import tempfile
@@ -15,6 +16,260 @@ SPEC.loader.exec_module(stage13)
 
 
 class Stage13CaptureTest(unittest.TestCase):
+    def test_actual_density_prefers_override_and_rejects_missing_or_contradictory_output(self):
+        parse = stage13.density_evidence.parse_android_density
+        old = parse("Physical density: 320\n")
+        self.assertEqual(old["observedDpi"], 320)
+        self.assertIsNone(old["overrideDpi"])
+        override = parse("Physical density: 420\r\nOverride density: 320\r\n")
+        self.assertEqual((override["physicalDpi"], override["overrideDpi"], override["observedDpi"]), (420, 320, 320))
+        stage13.require_expected_density(override, 320)
+        with self.assertRaisesRegex(RuntimeError, "density mismatch"):
+            stage13.require_expected_density(override, 240)
+        for raw in ("", "Override density: 320\n", "Physical density: 0\n", "Physical density: 320\nPhysical density: 420\n",
+                    "Physical density: 420\nOverride density: 320\nOverride density: 240\n", "Physical density: 320\nOverride density: invalid\n"):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                parse(raw)
+
+    def test_android_device_evidence_uses_actual_sdk_and_rejects_mismatch(self):
+        device = Mock()
+        device.shell.side_effect = ["26\n", "8.0.0\n", "google/sdk/device:8.0\n"]
+        evidence = stage13.android_device_evidence(device, "26")
+        self.assertEqual(evidence, {"sdk": 26, "release": "8.0.0", "buildFingerprint": "google/sdk/device:8.0"})
+        self.assertEqual(device.shell.call_args_list[0], call("getprop", "ro.build.version.sdk"))
+        device.shell.side_effect = ["35\n"]
+        with self.assertRaisesRegex(RuntimeError, "SDK mismatch"):
+            stage13.android_device_evidence(device, "26")
+        device.shell.side_effect = ["unknown\n"]
+        with self.assertRaisesRegex(RuntimeError, "Invalid or unsupported"):
+            stage13.android_device_evidence(device)
+
+    def test_preflight_requires_same_apk_sdk_and_no_active_default_network(self):
+        source = "a" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            device = Mock()
+            replies = {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "26",
+                       ("getprop", "ro.build.version.release"): "8.0.0", ("getprop", "ro.build.fingerprint"): "fixture",
+                       ("settings", "get", "global", "wifi_on"): "0",
+                       ("settings", "get", "global", "mobile_data"): "0",
+                       ("settings", "list", "global"): "mobile_data1=0\n",
+                       ("dumpsys", "wifi"): "Wi-Fi is disabled\n",
+                       ("dumpsys", "connectivity"): "Active default network: none\nCurrent Networks:\nNetwork Requests:\n"}
+            device.shell.side_effect = lambda *args, **kwargs: replies.get(args, "")
+            gsm_ok = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                    patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}) as prepare, \
+                    patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm_ok) as gsm, \
+                    patch.object(stage13.qa, "hosted_emulator_serial", return_value="emulator-5554"), \
+                    patch.object(stage13.qa, "disable_wifi_for_android_qa", return_value=""), \
+                    patch.object(stage13.time, "sleep"):
+                result = stage13.emulator_preflight(device, root / "pass", apk, "26", source, apk_sha)
+                self.assertEqual(result["status"], "PASS")
+                self.assertTrue(result["verifiedBeforeAppLaunch"])
+                self.assertEqual(result["activeDefaultNetwork"], "none")
+                self.assertTrue(result["wifiServiceDisabled"])
+                self.assertTrue(result["noCurrentNetworks"])
+                prepare.assert_called_once_with(device, root / "pass" / "radio-preflight")
+                self.assertEqual(gsm.call_count, 2)
+                self.assertEqual(result["networkStableObservations"], 2)
+                self.assertEqual(len(result["networkAttempts"]), 2)
+                self.assertEqual(result["mobileDataSettingStatus"], "off")
+                self.assertNotIn("mobileDataEnabled", result)
+                self.assertIn("continuous isolation not proven", result["networkScope"])
+                self.assertTrue((root / "pass" / "wifi-before-app.txt").is_file())
+                self.assertTrue((root / "pass" / "connectivity-before-app.txt").is_file())
+                self.assertTrue((root / "pass" / "wifi-before-app-01.txt").is_file())
+                self.assertTrue((root / "pass" / "wifi-before-app-02.txt").is_file())
+                failures = [
+                    (("settings", "get", "global", "mobile_data"), ""),
+                    (("settings", "get", "global", "mobile_data"), "unexpected"),
+                    (("settings", "list", "global"), "mobile_data1=0\nmobile_data1=1\n"),
+                    (("dumpsys", "connectivity"), "Active default network: 100\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ ETHERNET }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nunknown network format\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is enabled\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is enabled\nWi-Fi is disabled\n"),
+                    (("dumpsys", "wifi"), "Wi-Fi is disabled\nWi-Fi is enabled\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nActive default network: 100\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: 100\nActive default network: none\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\nNetwork Requests:\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\n"),
+                    (("dumpsys", "connectivity"), "Active default network: none\nCurrent Networks:\n  NetworkAgentInfo{ VPN }\nNetwork Requests:\nCurrent Networks:\nNetwork Requests:\n"),
+                    (("dumpsys", "wifi"), "unknown Wi-Fi service state\n"),
+                ]
+                for index, (command, value) in enumerate(failures):
+                    previous = replies[command]
+                    replies[command] = value
+                    folder = root / f"fail-{index}"
+                    with self.subTest(value=value), patch.object(stage13.time, "sleep"), self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
+                        stage13.emulator_preflight(device, folder, apk, "26", source, apk_sha)
+                    self.assertEqual(json.loads((folder / "emulator-preflight.json").read_text())["status"], "FAIL")
+                    replies[command] = previous
+                for value, status in [("1", "on"), ("null", "unknown")]:
+                    replies[("settings", "get", "global", "mobile_data")] = value
+                    result = stage13.emulator_preflight(device, root / ("setting-" + value), apk, "26", source, apk_sha)
+                    self.assertEqual(result["mobileDataSettingValue"], value)
+                    self.assertEqual(result["mobileDataSettingStatus"], status)
+                    self.assertNotIn("mobileDataEnabled", result)
+                replies[("settings", "get", "global", "mobile_data")] = "0"
+                for state in ["unknown", "home", "roaming"]:
+                    gsm.return_value = {"raw": state, "dataState": state, "dataStateUnambiguous": state != "unknown"}
+                    folder = root / ("gsm-" + state)
+                    with self.subTest(state=state), self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
+                        stage13.emulator_preflight(device, folder, apk, "26", source, apk_sha)
+                    self.assertEqual(json.loads((folder / "emulator-preflight.json").read_text())["status"], "FAIL")
+                gsm.side_effect = stage13.qa.EmulatorConsoleError("bad status", "KO: unsupported\n")
+                folder = root / "gsm-console-error"
+                with self.assertRaisesRegex(RuntimeError, "console response rejected"):
+                    stage13.emulator_preflight(device, folder, apk, "26", source, apk_sha)
+                failure = json.loads((folder / "emulator-preflight.json").read_text())
+                self.assertEqual(failure["networkAttempts"][0]["inspection"]["gsmStatus"]["raw"], "KO: unsupported\n")
+                gsm.side_effect = None
+                gsm.return_value = gsm_ok
+                disconnected = "Active default network: none\nCurrent Networks:\nNetwork Requests:\n"
+                active = "Active default network: 100\nCurrent Networks:\n  NetworkAgentInfo{ MOBILE }\nNetwork Requests:\n"
+                reads = iter([disconnected] + [active] * 19)
+                device.shell.side_effect = lambda *args, **kwargs: next(reads) if args == ("dumpsys", "connectivity") else replies.get(args, "")
+                with self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
+                    stage13.emulator_preflight(device, root / "not-stable", apk, "26", source, apk_sha)
+
+    def test_observed_wifi_reactivation_has_one_hosted_retry_and_requires_two_offline_reads(self):
+        source = "c" * 40
+        active = "Active default network: 101\nCurrent Networks:\n  NetworkAgentInfo{ WIFI }\nStatus for known UIDs:\n"
+        offline = "Active default network: none\nCurrent Networks:\nStatus for known UIDs:\n"
+        disabled = "Wi-Fi is disabled\n"
+        enabled = "Wi-Fi is enabled\n"
+        conflicting = "Wi-Fi is enabled\nWi-Fi is disabled\n"
+        cases = [
+            ("recovers", [(disabled, active), (enabled, active), (disabled, offline), (disabled, offline)], None, 1),
+            ("stays-enabled", [(enabled, active)], "Offline emulator not verified", 1),
+            ("reactivates-again", [(enabled, active), (disabled, active), (enabled, active)], "reactivated again", 1),
+            ("contradictory-wifi", [(conflicting, active)], "Offline emulator not verified", 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            gsm = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            for name, snapshots, error, request_count in cases:
+                with self.subTest(name=name):
+                    cursor = [0]
+                    device = Mock()
+                    def shell(*args, **kwargs):
+                        wifi, connectivity = snapshots[min(cursor[0], len(snapshots) - 1)]
+                        if args == ("dumpsys", "wifi"): return wifi
+                        if args == ("dumpsys", "connectivity"):
+                            cursor[0] += 1
+                            return connectivity
+                        if args == ("settings", "get", "global", "wifi_on"):
+                            return "0" if wifi == disabled else "1"
+                        return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "35",
+                                ("getprop", "ro.build.version.release"): "15", ("getprop", "ro.build.fingerprint"): "fixture",
+                                ("settings", "get", "global", "mobile_data"): "1",
+                                ("settings", "list", "global"): "mobile_data1=1\n"}.get(args, "")
+                    device.shell.side_effect = shell
+                    folder = root / name
+                    with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                            patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}), \
+                            patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm), \
+                            patch.object(stage13.qa, "hosted_emulator_serial", return_value="emulator-5554") as guard, \
+                            patch.object(stage13.qa, "disable_wifi_for_android_qa", return_value="") as disable, \
+                            patch.object(stage13.time, "sleep"):
+                        if error:
+                            with self.assertRaisesRegex(RuntimeError, error):
+                                stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                        else:
+                            proof = stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                            self.assertEqual(proof["networkStableObservations"], 2)
+                            self.assertTrue(all(item["inspection"]["verified"] for item in proof["networkAttempts"][-2:]))
+                            self.assertEqual(proof["wifiReassertions"][0]["afterObservation"], 2)
+                            self.assertTrue((folder / "wifi-before-app-02.txt").is_file())
+                        self.assertEqual(disable.call_count, request_count)
+                        self.assertEqual(guard.call_count, request_count)
+                        if request_count:
+                            disable.assert_called_once_with(device, "35")
+                    proof = json.loads((folder / "emulator-preflight.json").read_text())
+                    self.assertEqual(len(proof["wifiReassertions"]), request_count)
+                    if request_count:
+                        self.assertEqual(proof["wifiReassertions"][0]["outcome"], "success")
+                        self.assertTrue(proof["wifiReassertions"][0]["requestedAt"])
+                        self.assertTrue(proof["wifiReassertions"][0]["completedAt"])
+                    if error:
+                        self.assertEqual(proof["status"], "FAIL")
+
+    def test_wifi_reactivation_request_failure_preserves_diagnostics_and_stops(self):
+        source = "d" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            device = Mock()
+            replies = {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "35",
+                       ("getprop", "ro.build.version.release"): "15", ("getprop", "ro.build.fingerprint"): "fixture",
+                       ("settings", "get", "global", "wifi_on"): "1", ("settings", "get", "global", "mobile_data"): "0",
+                       ("settings", "list", "global"): "mobile_data1=0\n", ("dumpsys", "wifi"): "Wi-Fi is enabled\n",
+                       ("dumpsys", "connectivity"): "Active default network: none\nCurrent Networks:\nStatus for known UIDs:\n"}
+            device.shell.side_effect = lambda *args, **kwargs: replies.get(args, "")
+            gsm = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            for failure in ("guard", "command"):
+                folder = root / failure
+                with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                        patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}), \
+                        patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm), \
+                        patch.object(stage13.qa, "hosted_emulator_serial", side_effect=RuntimeError("guard failed") if failure == "guard" else None) as guard, \
+                        patch.object(stage13.qa, "disable_wifi_for_android_qa", side_effect=RuntimeError("command failed") if failure == "command" else None) as disable, \
+                        patch.object(stage13.time, "sleep"):
+                    with self.assertRaisesRegex(RuntimeError, "Bounded Wi-Fi disable request failed"):
+                        stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                    guard.assert_called_once_with(device)
+                    self.assertEqual(disable.call_count, 0 if failure == "guard" else 1)
+                proof = json.loads((folder / "emulator-preflight.json").read_text())
+                self.assertEqual(proof["status"], "FAIL")
+                self.assertEqual(proof["wifiReassertions"][0]["outcome"], "failure")
+                self.assertIn(failure + " failed", proof["wifiReassertions"][0]["error"])
+                self.assertTrue((folder / "wifi-before-app-01.txt").is_file())
+
+    def test_active_network_needs_real_disconnection_after_one_airplane_attempt(self):
+        source = "b" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            active = "Active default network: 101\nCurrent Networks:\n  NetworkAgentInfo{ MOBILE }\nStatus for known UIDs:\n"
+            offline = "Active default network: none\nCurrent Networks:\nStatus for known UIDs:\n"
+            replies = {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "35",
+                       ("getprop", "ro.build.version.release"): "15", ("getprop", "ro.build.fingerprint"): "fixture",
+                       ("settings", "get", "global", "wifi_on"): "0",
+                       ("settings", "get", "global", "mobile_data"): "1",
+                       ("settings", "list", "global"): "mobile_data1=1\n",
+                       ("dumpsys", "wifi"): "Wi-Fi is disabled\n"}
+            gsm = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            for persistent in (False, True):
+                reads = iter([active] * (20 if persistent else 3) + ([] if persistent else [offline, offline]))
+                device = Mock()
+                device.shell.side_effect = lambda *args, **kwargs: next(reads) if args == ("dumpsys", "connectivity") else replies.get(args, "")
+                with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                        patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}), \
+                        patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm), \
+                        patch.object(stage13.qa, "enable_hosted_emulator_airplane_mode", return_value={"status": "COMMAND_CONFIRMED"}) as airplane, \
+                        patch.object(stage13.time, "sleep"):
+                    if persistent:
+                        with self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
+                            stage13.emulator_preflight(device, root / "persistent", apk, "35", source, apk_sha)
+                    else:
+                        proof = stage13.emulator_preflight(device, root / "cleared", apk, "35", source, apk_sha)
+                        self.assertEqual(proof["networkStableObservations"], 2)
+                        self.assertEqual(proof["mobileDataSettingStatus"], "on")
+                        self.assertNotIn("mobileDataEnabled", proof)
+                    self.assertEqual(airplane.call_count, 1)
+
     def test_all_four_android_screen_widths_have_expected_profiles(self):
         self.assertEqual(set(stage13.ALL_PROFILES), {
             "phone-360dp", "phone-412dp", "tablet-600dp", "tablet-750dp"
@@ -259,7 +514,7 @@ class Stage13CaptureTest(unittest.TestCase):
     def test_script_rejects_physical_devices_and_disables_network(self):
         contents = SCRIPT.read_text(encoding="utf-8")
         self.assertIn('device.shell("getprop", "ro.kernel.qemu")', contents)
-        self.assertIn('device.shell("svc", "wifi", "disable")', contents)
+        self.assertIn('qa.disable_wifi_for_android_qa(device)', contents)
         self.assertIn('device.shell("svc", "data", "disable")', contents)
         self.assertNotIn("purchase(", contents)
         self.assertNotIn("signIn(", contents)

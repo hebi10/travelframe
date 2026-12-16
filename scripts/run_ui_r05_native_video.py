@@ -32,7 +32,7 @@ def main():
         "apkSha256": hashlib.sha256(args.apk.read_bytes()).hexdigest(),
         "syntheticData": True,
         "emulatorOnly": True,
-        "network": "offline",
+        "network": "continuous isolation not verified",
         "expectedCases": ["video-missing-original", "video-corrupt-original", "video-background-cancel", "video-native-export"],
         "realARM64Playback": "NOT_TESTED",
         "status": "pending",
@@ -43,7 +43,7 @@ def main():
             raise RuntimeError("Refusing UI-R05 native QA on non-emulator device")
         device.run("install", "-r", "-g", args.apk.resolve())
         result["hierarchy"] = qa.prepare_native_hierarchy(device, root)
-        device.shell("svc", "wifi", "disable")
+        qa.disable_wifi_for_android_qa(device)
         device.shell("svc", "data", "disable")
         device.shell("input", "keyevent", "KEYCODE_WAKEUP")
         device.shell("wm", "dismiss-keyguard")

@@ -23,13 +23,17 @@ import tempfile
 import time
 import uuid
 import zipfile
-from urllib.parse import urlencode, unquote, urlparse
+from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 PACKAGE = 'com.haebi.photoguide'
 PROJECT = 'qa-demo-project'
 PHOTO = 'qa-demo-photo-1'
+PROJECT_B = 'qa-demo-project-b'
+PROJECT_A_NAME = 'QA 데모 · 몸의 변화'
+PROJECT_B_NAME = 'QA 촬영 대상 B'
 GUEST_VIDEO_SIZE = (720, 960)
+API26_VIDEO_MAX_BYTES = 16 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = [('mobile', '720x1600', 320), ('tablet', '1200x1920', 240)]
 DESIGN_PROFILES = [
@@ -128,8 +132,11 @@ def inspect_native_frames(path, directory):
     return evidence
 
 
-def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark', intro_seen=True):
+def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark', intro_seen=True,
+                   multi_project=False):
     """Mirror the versioned schemas in lib/*-library.ts; all values are synthetic."""
+    if multi_project and not populated:
+        raise ValueError('Multi-project capture requires the populated synthetic fixture')
     photos = []
     measurements = []
     dates = ['2026-10-01T09:00:00.000Z', '2026-10-15T09:00:00.000Z', '2026-11-01T09:00:00.000Z']
@@ -146,7 +153,7 @@ def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark
                                  weightKg=72-index*0.5, bodyFatPercent=21-index*0.3,
                                  skeletalMuscleKg=30, waistCm=84-index,
                                  note='QA synthetic sample', source='manual'))
-    project = dict(id=PROJECT, name='QA 데모 · 몸의 변화', createdAt=dates[0], updatedAt=dates[-1],
+    project = dict(id=PROJECT, name=PROJECT_A_NAME, createdAt=dates[0], updatedAt=dates[-1],
                    targetPhotoCount=100, referenceMode='first', coverPhotoId=photos[-1]['id'], archived=False)
     values = {
         'body-frame.projects.v1': [project] if populated else [],
@@ -161,6 +168,17 @@ def fixture_values(app_dir, populated=True, font_size='medium', theme_mode='dark
         'travel-frame.settings.v1': dict(storageMode='local_only', cloudBackupEnabled=False,
             themeMode=theme_mode, cameraFacing='back', referencePhotoVisible=True, fontSize=font_size),
     }
+    if multi_project:
+        # Two existing guest projects model a preserved library after a plan change.
+        # They are seeded for selection QA; this does not test project creation limits.
+        values['body-frame.projects.v1'].append(dict(
+            id=PROJECT_B, name=PROJECT_B_NAME, createdAt=dates[0], updatedAt=dates[1],
+            targetPhotoCount=100, referenceMode='first', archived=False))
+        values['body-frame.measurement-settings.v1'][PROJECT_B] = dict(
+            enabled=False, fields=dict(weight=True, bodyFat=True, skeletalMuscle=True, waist=True),
+            primaryMetric='weight', promptAfterCapture=False)
+        # The normal default also writes to the Android gallery; keep this fixture app-only.
+        values['travel-frame.settings.v1']['cameraSaveScope'] = 'app'
     encoded = {key: json.dumps(value, ensure_ascii=False) for key, value in values.items()}
     encoded['body-frame.stage-2-migration.v1'] = 'completed'
     if populated:
@@ -336,6 +354,32 @@ class AdbTransportError(RuntimeError):
 
 def adb_disconnected(output):
     return bool(re.search(r"\bdevice offline\b|\bdevice (?:'[^']+' )?not found\b|no devices/emulators found", output, re.I))
+
+
+def verify_project_capture_emulator(device, require_clean_install=False):
+    """Allow the multi-project fixture only in the reviewed hosted recapture job."""
+    expected = {
+        'GITHUB_ACTIONS': 'true',
+        'RUNNER_ENVIRONMENT': 'github-hosted',
+        'GITHUB_REPOSITORY': 'hebi10/travelframe',
+        'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_WORKFLOW': 'Body Frame recapture verified existing APK',
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise RuntimeError('Project capture requires the hosted disposable recapture workflow')
+    if os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') == '1':
+        raise RuntimeError('Project capture requires generated monochrome fixtures')
+    if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        raise RuntimeError('Project capture requires an Android emulator')
+    if require_clean_install:
+        packages = device.shell('pm', 'list', 'packages', '-u', PACKAGE, timeout=10).splitlines()
+        if any(not line.strip().startswith('package:') for line in packages if line.strip()):
+            raise RuntimeError('Cannot establish whether the emulator package is clean')
+        if f'package:{PACKAGE}' in {line.strip() for line in packages}:
+            raise RuntimeError('Project capture refuses an existing app installation or data')
+        device.project_capture_clean_install = True
+    elif not getattr(device, 'project_capture_clean_install', False):
+        raise RuntimeError('Project capture requires the previously verified clean installation')
 
 
 class Device:
@@ -641,7 +685,13 @@ class Device:
                 if attempt:raise
         raise RuntimeError('Control did not open its expected modal')
 
-    def seed(self, populated, font_size='medium', theme_mode='dark', intro_seen=True):
+    def seed(self, populated, font_size='medium', theme_mode='dark', intro_seen=True,
+             multi_project=False):
+        self.qa_synthetic_video_fixture = None
+        if multi_project:
+            if not populated:
+                raise ValueError('Multi-project capture requires the populated synthetic fixture')
+            verify_project_capture_emulator(self)
         self.shell('am', 'force-stop', PACKAGE)
         app_dir = self.shell('run-as', PACKAGE, 'pwd').strip()
         if not re.fullmatch(r'/data/(?:user/\d+|data)/com\.haebi\.photoguide', app_dir):
@@ -654,9 +704,13 @@ class Device:
                     self.shell('run-as', PACKAGE, 'sh', '-c', f'cat > {relative}', data=fixture_jpeg(index,folder=='photo-previews'))
         with tempfile.TemporaryDirectory() as temporary:
             db = Path(temporary) / 'RKStorage'
-            write_storage(db, fixture_values(app_dir, populated, font_size, theme_mode, intro_seen=intro_seen))
+            write_storage(db, fixture_values(app_dir, populated, font_size, theme_mode,
+                                             intro_seen=intro_seen, multi_project=multi_project))
             self.shell('run-as', PACKAGE, 'rm', '-f', 'databases/RKStorage-wal', 'databases/RKStorage-shm', 'databases/RKStorage-journal')
             self.shell('run-as', PACKAGE, 'sh', '-c', 'cat > databases/RKStorage', data=db.read_bytes())
+        if populated and not multi_project and os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') != '1':
+            self.qa_synthetic_video_fixture = dict(appDirectory=app_dir, projectId=PROJECT,
+                                                   photoIds=[f'qa-demo-photo-{index}' for index in range(1, 4)])
         return app_dir
 
 
@@ -744,6 +798,726 @@ def capture(device, directory, name, route, expected, action=None, open_route=Tr
     return record
 
 
+def validate_project_capture_trust(trust, apk_sha256):
+    """Require the existing recapture verifier's exact APK and matching app tree."""
+    fingerprint = trust.get('selectedClientTreeFingerprint')
+    selected = trust.get('selectedRun')
+    if (trust.get('clientMatch') is not True or
+            str(trust.get('apkSha256', '')).lower() != apk_sha256.lower() or
+            str(trust.get('expectedApkSha256', '')).lower() != apk_sha256.lower() or
+            not isinstance(fingerprint, str) or not re.fullmatch(r'[a-f0-9]{64}', fingerprint) or
+            fingerprint != trust.get('currentClientTreeFingerprint') or
+            not isinstance(selected, dict) or selected.get('repository') != 'hebi10/travelframe'):
+        raise RuntimeError('Project capture requires the verified exact APK and matching client tree')
+
+
+def inspect_project_capture_network(device):
+    """Read back settings, Wi-Fi service state and Android's current networks."""
+    wifi_raw = device.shell('settings', 'get', 'global', 'wifi_on', timeout=10)
+    mobile_raw = device.shell('settings', 'get', 'global', 'mobile_data', timeout=10)
+    wifi, mobile = wifi_raw.strip(), mobile_raw.strip()
+    wifi_dump = device.shell('dumpsys', 'wifi', timeout=20)
+    connectivity = device.shell('dumpsys', 'connectivity', timeout=20)
+    settings = device.shell('settings', 'list', 'global', timeout=20)
+    subscription_rows = re.findall(r'(?m)^(mobile_data\d+)=(.*)\r?$', settings)
+    subscriptions = {key: value.strip() for key, value in subscription_rows}
+    global_rows = [value.strip() for value in re.findall(r'(?m)^mobile_data=(.*)\r?$', settings)]
+    subscription_values = list(subscriptions.values())
+    subscription_valid = (len(subscriptions) == len(subscription_rows) and
+                          all(value in ('0', '1', 'null') for value in subscription_values))
+    subscription_settings_off = (None if not subscription_valid else False if '1' in subscription_values else
+                                 None if not subscription_values or 'null' in subscription_values else True)
+    mobile_setting_off = {'0': True, '1': False, 'null': None}.get(mobile)
+    mobile_settings_readable = (
+        mobile in ('0', '1', 'null') and len(global_rows) <= 1 and
+        (not global_rows or global_rows[0] == mobile) and
+        subscription_valid)
+    wifi_states = re.findall(r'(?im)^Wi-Fi is (enabled|disabled|enabling|disabling)[ \t]*\r?$', wifi_dump)
+    defaults = re.findall(r'(?im)^Active default network:[ \t]*(\S.*?)[ \t]*\r?$', connectivity)
+    current_headers = re.findall(r'(?im)^Current Networks:[ \t]*\r?$', connectivity)
+    # A complete AOSP dump ends this section at the next known top-level header.
+    # End-of-output alone cannot distinguish an empty list from a truncated dump.
+    section = re.search(
+        r'(?ms)^[ \t]*Current Networks:[ \t]*\r?\n(.*?)'
+        r'(?P<next_section>^(?:Network Requests|Status for known UIDs):[ \t]*\r?\n)',
+        connectivity)
+    current_lines = [line.strip().lower() for line in section.group(1).splitlines() if line.strip()] if section else None
+    evidence = dict(
+        wifiSettingOff=wifi == '0',
+        wifiServiceDisabled=[state.lower() for state in wifi_states] == ['disabled'],
+        mobileDataSettingsReadable=mobile_settings_readable,
+        noActiveDefaultNetwork=[state.strip().lower() for state in defaults] == ['none'],
+        currentNetworksParsed=section is not None and len(current_headers) == 1,
+        noCurrentNetworks=current_lines in ([], ['none'], ['none.']))
+    # Mobile data settings are preferences: they do not by themselves prove a
+    # connection or its absence. Preserve them, but reject malformed/contradictory reads.
+    evidence['verified'] = all(evidence.values())
+    evidence.update(wifiSettingValue=wifi, mobileDataSettingValue=mobile,
+                    wifiSettingRaw=wifi_raw, mobileDataSettingRaw=mobile_raw,
+                    mobileDataSettingOff=mobile_setting_off,
+                    mobileDataSettingStatus={'0': 'off', '1': 'on', 'null': 'unknown'}.get(mobile, 'invalid'),
+                    networkObservationScope='One Wi-Fi/network-list observation; GSM and stability checked separately',
+                    currentNetworksNextSection=section.group('next_section').strip() if section else None,
+                    subscriptionSettingsOff=subscription_settings_off,
+                    subscriptionSettingsStatus=('invalid' if not subscription_valid else
+                                                'unknown' if subscription_settings_off is None else
+                                                'observed-off' if subscription_settings_off else 'observed-on'),
+                    subscriptionSettingsScope='Observed keys only; absence does not verify all subscriptions',
+                    mobileDataBySubscription=subscriptions,
+                    mobileDataSubscriptionRows=[{'key': key, 'value': value.strip()}
+                                                for key, value in subscription_rows])
+    return evidence
+
+
+def wait_for_project_capture_network_off(device, seconds=30):
+    deadline = time.monotonic() + seconds
+    evidence = dict(verified=False)
+    attempts, consecutive = [], 0
+    while time.monotonic() < deadline:
+        evidence = inspect_project_capture_network(device)
+        gsm = hosted_emulator_gsm_status(device)
+        evidence['gsmStatus'] = gsm
+        evidence['gsmDataUnregistered'] = (gsm.get('dataStateUnambiguous') is True and
+                                           gsm.get('dataState') in ('unregistered', 'off'))
+        evidence['verified'] = evidence['verified'] and evidence['gsmDataUnregistered']
+        attempts.append(dict(at=datetime.now(timezone.utc).isoformat(), inspection=dict(evidence)))
+        consecutive = consecutive + 1 if evidence['verified'] else 0
+        if consecutive == 2:
+            evidence.update(networkStableObservations=2, networkAttempts=attempts,
+                            networkScope='Two observations before app launch; continuous isolation not proven')
+            return evidence
+        time.sleep(1)
+    evidence.update(verified=False, networkStableObservations=consecutive, networkAttempts=attempts)
+    return evidence
+
+
+def hosted_emulator_serial(device):
+    """Refuse console commands unless the target is the explicitly selected hosted emulator."""
+    allowed_workflows = {'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'}
+    if (os.environ.get('GITHUB_ACTIONS') != 'true' or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+            or os.environ.get('GITHUB_REPOSITORY') != 'hebi10/travelframe'
+            or os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'
+            or os.environ.get('GITHUB_WORKFLOW') not in allowed_workflows):
+        raise RuntimeError('Emulator console requires the approved GitHub-hosted manual QA workflow')
+    serial = os.environ.get('ANDROID_SERIAL', '')
+    match = re.fullmatch(r'emulator-(\d+)', serial)
+    if not match or not (5554 <= int(match.group(1)) <= 5682) or int(match.group(1)) % 2:
+        raise RuntimeError('An explicit Android emulator serial is required')
+    if device.prefix not in (['adb'], ['adb', '-s', serial]):
+        raise RuntimeError('ADB target does not match the selected emulator serial')
+    if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        raise RuntimeError('Emulator console refuses a physical Android device')
+    if device.run('get-state', timeout=10).strip() != 'device':
+        raise AdbTransportError('Selected emulator transport is not connected')
+    return serial
+
+
+def disable_wifi_for_android_qa(device, sdk=None):
+    """Use one scoped root command only for the approved hosted API 26 image."""
+    hosted_manual_qa = (os.environ.get('GITHUB_ACTIONS') == 'true' and
+                        os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and
+                        os.environ.get('GITHUB_REPOSITORY') == 'hebi10/travelframe' and
+                        os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and
+                        os.environ.get('GITHUB_WORKFLOW') in {
+                            'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'})
+    if sdk is None and hosted_manual_qa:
+        hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal():
+            raise RuntimeError('Actual Android SDK is missing')
+    if str(sdk) == '26':
+        hosted_emulator_serial(device)
+        build_type = device.shell('getprop', 'ro.build.type', timeout=10).strip()
+        debuggable = device.shell('getprop', 'ro.debuggable', timeout=10).strip()
+        if build_type != 'userdebug' or debuggable != '1':
+            raise RuntimeError('API 26 Wi-Fi setup requires userdebug and ro.debuggable=1')
+        response = device.shell('su', '0', 'svc', 'wifi', 'disable', timeout=30)
+        if re.search(r'(?i)securityexception|permission denied|not found|not allowed|\berror\b', response):
+            raise RuntimeError('API 26 scoped Wi-Fi command reported failure: ' + response.strip())
+        return response
+    return device.shell('svc', 'wifi', 'disable', timeout=30)
+
+
+class EmulatorConsoleError(RuntimeError):
+    def __init__(self, message, response):
+        super().__init__(message)
+        self.response = response
+
+
+def hosted_emulator_console(device, *command):
+    serial = hosted_emulator_serial(device)
+    prefix = ('-s', serial) if device.prefix == ['adb'] else ()
+    result = device.run(*prefix, 'emu', *command, timeout=20)
+    if re.search(r'(?im)^\s*KO(?:\s*:|\s|$)', result) or not re.search(r'(?im)^\s*OK\s*$', result):
+        raise EmulatorConsoleError('Emulator console did not acknowledge the requested command', result)
+    return result
+
+
+def hosted_emulator_gsm_status(device):
+    raw = hosted_emulator_console(device, 'gsm', 'status')
+    states = re.findall(r'(?im)^\s*gsm\s+data\s+state:\s*([a-z]+)\s*$', raw)
+    return {'raw': raw, 'dataState': states[0].lower() if len(states) == 1 else 'unknown',
+            'dataStateUnambiguous': len(states) == 1}
+
+
+def enable_hosted_emulator_airplane_mode(device, output):
+    """One bounded attempt on a verified hosted emulator; not proof of disconnection."""
+    output.mkdir(parents=True, exist_ok=True)
+    path = output / 'airplane-mode-attempt.json'
+    evidence = dict(status='FAIL', at=datetime.now(timezone.utc).isoformat(),
+                    networkIsolationVerified=False)
+    try:
+        evidence['serial'] = hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal() or int(sdk) < 35:
+            raise RuntimeError('Airplane-mode attempt is restricted to Android API 35 or newer')
+        evidence['androidSdk'] = int(sdk)
+        evidence['beforeSettingRaw'] = device.shell('settings', 'get', 'global', 'airplane_mode_on', timeout=10)
+        response = device.shell('cmd', 'connectivity', 'airplane-mode', 'enable', timeout=30)
+        evidence['commandResponse'] = response
+        if re.search(r'(?i)\b(error|exception|unknown command)\b', response):
+            raise RuntimeError('Airplane-mode command reported an error')
+        evidence['afterCommandStatusRaw'] = device.shell('cmd', 'connectivity', 'airplane-mode', timeout=10)
+        if evidence['afterCommandStatusRaw'].strip().lower() != 'enabled':
+            raise RuntimeError('Airplane-mode status was not confirmed')
+        evidence['status'] = 'COMMAND_CONFIRMED'
+    except Exception as error:
+        evidence['error'] = str(error)
+        raise
+    finally:
+        path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding='utf-8')
+    return evidence
+
+
+def prepare_hosted_emulator_radios(device, output, attempts=30):
+    """Bounded, evidence-preserving radio setup on the selected hosted QEMU only."""
+    output.mkdir(parents=True, exist_ok=True)
+    evidence = {'status': 'FAIL', 'events': []}
+    path = output / 'radio-preparation.json'
+
+    def record(stage, **details):
+        evidence['events'].append(dict(stage=stage, at=datetime.now(timezone.utc).isoformat(), **details))
+        path.write_text(json.dumps(evidence, indent=2, ensure_ascii=False), encoding='utf-8')
+
+    def wait_ready():
+        for index in range(attempts):
+            hosted_emulator_serial(device)
+            boot = device.shell('getprop', 'sys.boot_completed', timeout=10).strip()
+            services = {name: device.shell('service', 'check', name, timeout=10).strip()
+                        for name in ('wifi', 'connectivity', 'phone')}
+            ready = boot == '1' and all(re.fullmatch(r'Service\s+\S+:\s+found', value, re.I)
+                                        for value in services.values())
+            record('readiness', attempt=index + 1, bootCompleted=boot, services=services, ready=ready)
+            if ready:
+                return
+            if index + 1 < attempts:
+                time.sleep(2)
+        raise RuntimeError('Emulator boot or Wi-Fi/connectivity/phone services did not become ready')
+
+    def diagnostic(label):
+        result = {}
+        commands = {
+            'wifiOn': ('settings', 'get', 'global', 'wifi_on'),
+            'mobileData': ('settings', 'get', 'global', 'mobile_data'),
+            'wifiDump': ('dumpsys', 'wifi'),
+            'connectivityDump': ('dumpsys', 'connectivity'),
+        }
+        for name, command in commands.items():
+            try:
+                raw = device.shell(*command, timeout=20)
+                if name.endswith('Dump'):
+                    (output / f'{label}-{name}.txt').write_text(raw, encoding='utf-8')
+                    result[name] = f'{label}-{name}.txt'
+                else:
+                    result[name] = raw
+            except AdbTransportError:
+                raise
+            except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+                result[name] = {'unavailable': str(error)}
+        try:
+            settings = device.shell('settings', 'list', 'global', timeout=20)
+            rows = re.findall(r'(?m)^(mobile_data\d+)=(.*)\r?$', settings)
+            result['mobileDataSubscriptionRows'] = [{'key': key, 'value': value.strip()} for key, value in rows]
+        except AdbTransportError:
+            raise
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            result['mobileDataBySubscription'] = {'unavailable': str(error)}
+        try:
+            result['gsmStatus'] = hosted_emulator_gsm_status(device)
+        except AdbTransportError:
+            raise
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            result['gsmStatus'] = {'unavailable': str(error), 'response': getattr(error, 'response', None)}
+        record(label, **result)
+
+    try:
+        hosted_emulator_serial(device)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not sdk.isdecimal() or int(sdk) < 26:
+            raise RuntimeError('Actual Android SDK is missing or unsupported')
+        evidence['androidSdk'] = int(sdk)
+        wait_ready()
+        try:
+            response = disable_wifi_for_android_qa(device, sdk)
+            record('wifi-disable', attempt=1, method='su-single-command' if sdk == '26' else 'shell',
+                   outcome='success', response=response)
+        except Exception as error:
+            record('wifi-disable', attempt=1, outcome='failure', error=str(error))
+            try:
+                diagnostic('wifi-disable-failure')
+            except Exception as diagnostic_error:
+                record('wifi-disable-diagnostic-failure', error=str(diagnostic_error))
+            raise
+        try:
+            device.shell('svc', 'data', 'disable', timeout=30)
+        except Exception as error:
+            record('mobile-data-disable', outcome='failure', error=str(error))
+            raise
+        record('mobile-data-disable', outcome='success')
+        try:
+            acknowledgement = hosted_emulator_console(device, 'gsm', 'data', 'off')
+        except EmulatorConsoleError as error:
+            record('gsm-data-off', outcome='failure', error=str(error), response=error.response)
+            raise
+        except Exception as error:
+            record('gsm-data-off', outcome='failure', error=str(error))
+            raise
+        record('gsm-data-off', outcome='success', response=acknowledgement)
+        diagnostic('after-radio-commands')
+        evidence['status'] = 'COMMANDS_COMPLETE'
+        record('commands-complete', networkIsolationVerified=False)
+    except Exception as error:
+        evidence['error'] = str(error)
+        record('failure', error=str(error))
+        raise
+    return evidence
+
+
+def capture_photo_map(storage):
+    photos = json.loads(storage['travel-frame.photos.v1'])
+    if not isinstance(photos, list):
+        raise RuntimeError('Synthetic photo storage is not a list')
+    result = {}
+    for photo in photos:
+        if not isinstance(photo, dict) or not isinstance(photo.get('id'), str) or photo['id'] in result:
+            raise RuntimeError('Synthetic photo storage contains missing or duplicate photo IDs')
+        result[photo['id']] = photo
+    return result
+
+
+def capture_project_map(storage):
+    projects = json.loads(storage['body-frame.projects.v1'])
+    if not isinstance(projects, list):
+        raise RuntimeError('Synthetic project storage is not a list')
+    result = {}
+    for project in projects:
+        if not isinstance(project, dict) or not isinstance(project.get('id'), str) or project['id'] in result:
+            raise RuntimeError('Synthetic project storage contains missing or duplicate project IDs')
+        result[project['id']] = project
+    return result
+
+
+def verify_capture_project_delta(before, after, target_project, photo_id):
+    if set(before) != set(after) or target_project not in before:
+        raise RuntimeError('Synthetic project set changed during capture')
+    for project_id, previous in before.items():
+        current = after[project_id]
+        if project_id != target_project:
+            if current != previous:
+                raise RuntimeError('Unselected project changed during capture')
+            continue
+        if current.get('coverPhotoId') != photo_id:
+            raise RuntimeError('Selected project cover does not match its saved photo')
+        previous_rest = {key: value for key, value in previous.items() if key not in ('coverPhotoId', 'updatedAt')}
+        current_rest = {key: value for key, value in current.items() if key not in ('coverPhotoId', 'updatedAt')}
+        if current_rest != previous_rest or not isinstance(current.get('updatedAt'), str):
+            raise RuntimeError('Selected project metadata changed unexpectedly')
+
+
+def project_photo_path(photo, app_dir, project_id, preview=False):
+    photo_id = photo.get('id', '')
+    if (project_id not in (PROJECT, PROJECT_B) or not isinstance(photo_id, str) or
+            not re.fullmatch(r'[A-Za-z0-9_-]+', photo_id)):
+        raise RuntimeError('Unexpected project or photo ID in synthetic capture')
+    folder = 'photo-previews' if preview else 'photos'
+    uri_key = 'previewUri' if preview else 'uri'
+    relative = f'files/{folder}/{project_id}/photo-{photo_id}.jpg'
+    if photo.get('projectId') != project_id or photo.get(uri_key) != f'file://{app_dir}/{relative}':
+        raise RuntimeError('Captured photo is not in its selected project private directory')
+    return relative
+
+
+def inspect_project_jpeg(data):
+    """Decode the complete synthetic JPEG independently and verify its dimensions."""
+    if len(data) < 128 or not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9'):
+        raise RuntimeError('Saved project photo is not a complete JPEG')
+    probe = subprocess.run(
+        ['ffprobe', '-v', 'error', '-f', 'image2pipe', '-select_streams', 'v:0',
+         '-show_entries', 'stream=codec_name,width,height', '-of', 'json', 'pipe:0'],
+        input=data, capture_output=True, timeout=30)
+    if probe.returncode:
+        raise RuntimeError('Saved project JPEG failed ffprobe')
+    try:
+        streams = json.loads(probe.stdout)['streams']
+        if len(streams) != 1 or streams[0].get('codec_name') != 'mjpeg':
+            raise ValueError('not a single JPEG stream')
+        width, height = int(streams[0]['width']), int(streams[0]['height'])
+        if width <= 0 or height <= 0 or width * height > 50_000_000:
+            raise ValueError('invalid image dimensions')
+    except (ValueError, TypeError, KeyError, IndexError, json.JSONDecodeError) as error:
+        raise RuntimeError('Saved project JPEG has invalid dimensions or stream') from error
+    decoded = subprocess.run(
+        ['ffmpeg', '-v', 'error', '-xerror', '-err_detect', 'explode', '-f', 'image2pipe',
+         '-i', 'pipe:0', '-map', '0:v:0', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1'],
+        input=data, capture_output=True, timeout=30)
+    if decoded.returncode or len(decoded.stdout) != width * height:
+        raise RuntimeError('Saved project JPEG failed complete ffmpeg decode')
+    return dict(codec='mjpeg', width=width, height=height, decodedFrames=1, fullyDecoded=True)
+
+
+def project_photo_digest(device, photo, app_dir, project_id, artifact_path=None, preview=False):
+    relative = project_photo_path(photo, app_dir, project_id, preview=preview)
+    data = device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True, timeout=30)
+    if artifact_path is not None:
+        artifact_path.write_bytes(data)
+    evidence = dict(sha256=hashlib.sha256(data).hexdigest(), bytes=len(data),
+                    decode=inspect_project_jpeg(data))
+    if artifact_path is not None:
+        evidence['artifact'] = artifact_path.name
+    return evidence
+
+
+def verify_capture_delta(before, after, target_project, sequence, app_dir):
+    if set(before) - set(after):
+        raise RuntimeError('A previous synthetic photo disappeared during capture')
+    for photo_id, photo in before.items():
+        if photo != after[photo_id]:
+            raise RuntimeError('A previous synthetic photo was changed during capture')
+    added = set(after) - set(before)
+    if len(added) != 1:
+        raise RuntimeError(f'Expected exactly one new photo, found {len(added)}')
+    photo = after[next(iter(added))]
+    if photo.get('projectId') != target_project or photo.get('sequence') != sequence:
+        raise RuntimeError('New photo belongs to the wrong project or has the wrong sequence')
+    if photo.get('localFileStatus') != 'available':
+        raise RuntimeError('New photo has not completed private-file storage')
+    project_photo_path(photo, app_dir, target_project)
+    return photo
+
+
+def wait_for_enabled_shutter(device, seconds=60):
+    deadline = time.monotonic() + seconds
+    last_error = 'No camera hierarchy observed'
+    while time.monotonic() < deadline:
+        xml = device.dump()
+        try:
+            return target_bounds(xml, '사진 촬영', viewport=device.viewport())
+        except AdbTransportError:
+            raise
+        except RuntimeError as error:
+            last_error = str(error)
+        time.sleep(1)
+    raise RuntimeError(f'Camera shutter did not become enabled: {last_error}')
+
+
+def wait_for_capture_delta(device, before, before_projects, target_project, sequence, app_dir, seconds=90):
+    deadline = time.monotonic() + seconds
+    last_error = 'Photo storage was not observed'
+    while time.monotonic() < deadline:
+        storage = device.storage()
+        after = capture_photo_map(storage)
+        try:
+            photo = verify_capture_delta(before, after, target_project, sequence, app_dir)
+            verify_capture_project_delta(before_projects, capture_project_map(storage), target_project, photo['id'])
+            return after, photo, storage
+        except RuntimeError as error:
+            last_error = str(error)
+        time.sleep(1)
+    raise RuntimeError(f'Project capture was not persisted correctly: {last_error}')
+
+
+def verify_second_capture_snapshot(device, first_photos, first_projects, first_files, directory, project_id, app_dir):
+    """Re-read records and files independently; this does not establish queue completion."""
+    time.sleep(1)
+    second_storage = device.storage()
+    second_photos = capture_photo_map(second_storage)
+    second_projects = capture_project_map(second_storage)
+    if second_photos != first_photos:
+        raise RuntimeError('Photo records changed between storage verification snapshots')
+    if second_projects != first_projects:
+        raise RuntimeError('Project records changed between storage verification snapshots')
+    if second_storage.get('body-frame.last-active-project-id.v1') != project_id:
+        raise RuntimeError('Selected project changed between storage verification snapshots')
+    if set(second_photos) != set(first_files):
+        raise RuntimeError('Photo file evidence is incomplete for the second snapshot')
+    result = dict(observedAt=datetime.now(timezone.utc).isoformat(), photos=second_photos,
+                  projects=second_projects, files={})
+    for photo_id, photo in second_photos.items():
+        owner = photo.get('projectId')
+        photo_evidence = project_photo_digest(device, photo, app_dir, owner,
+            directory / f'{photo_id}-second-{project_id}.jpg')
+        preview_evidence = project_photo_digest(device, photo, app_dir, owner,
+            directory / f'{photo_id}-preview-second-{project_id}.jpg', preview=True)
+        if (photo_evidence['sha256'] != first_files[photo_id]['photo']['sha256'] or
+                preview_evidence['sha256'] != first_files[photo_id]['preview']['sha256']):
+            raise RuntimeError('Photo or preview changed between storage verification snapshots')
+        result['files'][photo_id] = dict(photo=photo_evidence, preview=preview_evidence)
+    return result
+
+
+def validate_project_capture_evidence(evidence, directory, app_dir):
+    """Fail closed before advertising the scoped two-project storage verification."""
+    decoded_by_hash = {}
+    def require(condition, detail):
+        if not condition:
+            raise RuntimeError('Incomplete project capture evidence: ' + detail)
+
+    def media(item):
+        require(isinstance(item, dict), 'missing media evidence')
+        digest, name, size, decode = item.get('sha256'), item.get('artifact'), item.get('bytes'), item.get('decode')
+        require(isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest), 'missing media hash')
+        require(isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9_.-]+', name) and name not in ('.', '..'), 'invalid media artifact')
+        require(type(size) is int and size >= 128, 'invalid media size')
+        require(isinstance(decode, dict) and decode.get('codec') == 'mjpeg' and
+                decode.get('fullyDecoded') is True and type(decode.get('decodedFrames')) is int and
+                decode['decodedFrames'] == 1 and type(decode.get('width')) is int and decode['width'] > 0 and
+                type(decode.get('height')) is int and decode['height'] > 0, 'missing JPEG decoding evidence')
+        try:
+            data = (directory / name).read_bytes()
+        except OSError as error:
+            raise RuntimeError('Incomplete project capture evidence: media artifact unavailable') from error
+        require(len(data) == size and hashlib.sha256(data).hexdigest() == digest and
+                data.startswith(b'\xff\xd8') and data.endswith(b'\xff\xd9'), 'media artifact does not match its hash')
+        if digest not in decoded_by_hash:
+            decoded_by_hash[digest] = inspect_project_jpeg(data)
+        require(decoded_by_hash[digest] == decode, 'JPEG decoding evidence does not match the artifact')
+        return digest
+
+    def timestamp(value):
+        require(isinstance(value, str), 'missing snapshot timestamp')
+        try:
+            parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        except ValueError as error:
+            raise RuntimeError('Incomplete project capture evidence: invalid snapshot timestamp') from error
+        require(parsed.tzinfo is not None, 'snapshot timestamp has no timezone')
+        return parsed
+
+    require(isinstance(evidence, dict), 'missing result')
+    require(evidence.get('status') == 'partial' and evidence.get('syntheticData') is True and
+            evidence.get('appOnly') is True and evidence.get('appStorageVerified') is True and
+            evidence.get('originalPhotosUnchanged') is True and evidence.get('queueCompletionVerified') is False and
+            evidence.get('deviceAlbumVerified') is False and evidence.get('physicalDeviceVerified') is False,
+            'invalid scope or verification state')
+    originals = evidence.get('originalPhotosBefore')
+    original_ids = {f'qa-demo-photo-{index}' for index in (1, 2, 3)}
+    require(isinstance(originals, dict) and set(originals) == original_ids, 'missing original photos')
+    original_hashes = {}
+    original_records = {}
+    for index in (1, 2, 3):
+        photo_id = f'qa-demo-photo-{index}'
+        item = originals[photo_id]
+        require(isinstance(item, dict) and isinstance(item.get('record'), dict), 'missing original record')
+        record = item['record']
+        require(record.get('id') == photo_id and record.get('projectId') == PROJECT and
+                type(record.get('sequence')) is int and record['sequence'] == index and
+                record.get('localFileStatus') == 'available', 'invalid original record')
+        project_photo_path(record, app_dir, PROJECT)
+        project_photo_path(record, app_dir, PROJECT, preview=True)
+        original_records[photo_id] = record
+        original_hashes[photo_id] = (media(item.get('photo')), media(item.get('preview')))
+
+    previous_projects = evidence.get('projectsBefore')
+    require(isinstance(previous_projects, dict) and set(previous_projects) == {PROJECT, PROJECT_B} and
+            all(isinstance(value, dict) for value in previous_projects.values()) and
+            previous_projects[PROJECT].get('id') == PROJECT and previous_projects[PROJECT].get('name') == PROJECT_A_NAME and
+            previous_projects[PROJECT_B].get('id') == PROJECT_B and previous_projects[PROJECT_B].get('name') == PROJECT_B_NAME,
+            'invalid initial project records')
+    steps = evidence.get('steps')
+    require(isinstance(steps, list) and len(steps) == 2, 'expected two project steps')
+    previous_new = None
+    for step, (target, name, sequence) in zip(steps, ((PROJECT_B, PROJECT_B_NAME, 1), (PROJECT, PROJECT_A_NAME, 4))):
+        require(isinstance(step, dict) and step.get('projectId') == target and type(step.get('sequence')) is int and
+                step['sequence'] == sequence and step.get('savedAndVerified') is True and
+                step.get('queueCompletionVerified') is False, 'wrong or incomplete project step')
+        for key, label in (('cardAction', f'{name} 프로젝트 촬영'), ('shutterAction', '사진 촬영')):
+            action = step.get(key)
+            require(isinstance(action, dict) and action.get('label') == label and
+                    action.get('method') == 'AccessibilityNodeInfo.ACTION_CLICK' and
+                    type(action.get('nativeActionCount')) is int and action['nativeActionCount'] == 1,
+                    'missing native click evidence')
+        photos, projects, saved = step.get('photosAfter'), step.get('projectsAfter'), step.get('savedPhoto')
+        require(isinstance(photos, dict) and isinstance(projects, dict) and set(projects) == {PROJECT, PROJECT_B} and
+                all(isinstance(value, dict) for value in projects.values()) and isinstance(saved, dict), 'missing first snapshot')
+        photo_id = saved.get('id')
+        require(isinstance(photo_id, str) and photo_id not in original_ids and
+                (previous_new is None or photo_id != previous_new['record']['id']) and
+                saved.get('projectId') == target and type(saved.get('sequence')) is int and
+                saved['sequence'] == sequence and saved.get('localFileStatus') == 'available', 'invalid saved photo')
+        project_photo_path(saved, app_dir, target)
+        project_photo_path(saved, app_dir, target, preview=True)
+        expected_ids = original_ids | {photo_id} | ({previous_new['record']['id']} if previous_new else set())
+        require(set(photos) == expected_ids and photos.get(photo_id) == saved, 'wrong first snapshot photo records')
+        verify_capture_project_delta(previous_projects, projects, target, photo_id)
+        new_hashes = (media(step.get('savedPhotoDigest')), media(step.get('savedPreviewDigest')))
+        second = step.get('secondSnapshot')
+        require(isinstance(second, dict) and second.get('photos') == photos and second.get('projects') == projects,
+                'missing or inconsistent second snapshot records')
+        require(timestamp(second.get('observedAt')) >= timestamp(step.get('firstSnapshotAt')), 'snapshot order is invalid')
+        files = second.get('files')
+        require(isinstance(files, dict) and set(files) == expected_ids, 'missing second snapshot files')
+        require(isinstance(files[photo_id], dict) and
+                (media(files[photo_id].get('photo')), media(files[photo_id].get('preview'))) == new_hashes,
+                'saved photo differs between snapshots')
+        after_originals = step.get('originalPhotosAfter')
+        require(isinstance(after_originals, dict) and set(after_originals) == original_ids, 'missing original after records')
+        for original_id in original_ids:
+            item, second_file = after_originals[original_id], files[original_id]
+            require(isinstance(item, dict) and item.get('record') == original_records[original_id] and
+                    photos.get(original_id) == original_records[original_id] and isinstance(second_file, dict),
+                    'original record changed')
+            require((media(item.get('photo')), media(item.get('preview'))) == original_hashes[original_id] and
+                    (media(second_file.get('photo')), media(second_file.get('preview'))) == original_hashes[original_id],
+                    'original photo or preview changed')
+        if previous_new:
+            b_after = step.get('projectBAfter')
+            b_id = previous_new['record']['id']
+            require(isinstance(b_after, dict) and b_after.get('record') == previous_new['record'] and
+                    photos.get(b_id) == previous_new['record'] and isinstance(files[b_id], dict), 'project B record changed')
+            require((media(b_after.get('photo')), media(b_after.get('preview'))) == previous_new['hashes'] and
+                    (media(files[b_id].get('photo')), media(files[b_id].get('preview'))) == previous_new['hashes'],
+                    'project B photo or preview changed')
+        previous_new = dict(record=saved, hashes=new_hashes) if target == PROJECT_B else previous_new
+        previous_projects = projects
+
+
+def project_card_capture(device, app_dir, directory):
+    """Use actual card and shutter controls; prove two saved files and original integrity."""
+    progress = dict(status='running', syntheticData=True, appOnly=True, steps=[],
+                    appStorageVerified=False, queueCompletionVerified=False,
+                    deviceAlbumVerified=False, physicalDeviceVerified=False,
+                    limitations=['Integrity is verified only at the two recorded observation times; later changes are unverified',
+                                 'Save queue completion is unverified', 'Device album and physical camera are unverified'])
+    evidence_path = directory / 'project-card-capture-evidence.json'
+
+    def save_progress():
+        evidence_path.write_text(json.dumps(progress, indent=2, ensure_ascii=False), encoding='utf-8')
+
+    try:
+        initial = device.storage()
+        before_projects = capture_project_map(initial)
+        if (set(before_projects) != {PROJECT, PROJECT_B} or
+                before_projects[PROJECT].get('name') != PROJECT_A_NAME or
+                before_projects[PROJECT_B].get('name') != PROJECT_B_NAME or
+                any(project.get('saveMode') is not None for project in before_projects.values())):
+            raise RuntimeError('Expected exactly the two synthetic projects')
+        progress['projectsBefore'] = before_projects
+        settings = json.loads(initial['travel-frame.settings.v1'])
+        if (settings.get('cameraSaveScope') != 'app' or settings.get('storageMode') != 'local_only' or
+                settings.get('cloudBackupEnabled') is not False):
+            raise RuntimeError('Synthetic capture must use app-only local storage')
+        before = capture_photo_map(initial)
+        if set(before) != {f'qa-demo-photo-{index}' for index in (1, 2, 3)}:
+            raise RuntimeError('Synthetic project A must start with exactly three original photos')
+        if any(before[f'qa-demo-photo-{index}'].get('sequence') != index for index in (1, 2, 3)):
+            raise RuntimeError('Synthetic project A original photo sequences do not match')
+        original_evidence = {}
+        for photo_id, photo in before.items():
+            original_evidence[photo_id] = dict(
+                record=photo,
+                photo=project_photo_digest(device, photo, app_dir, PROJECT,
+                    directory / f'{photo_id}-before.jpg'),
+                preview=project_photo_digest(device, photo, app_dir, PROJECT,
+                    directory / f'{photo_id}-preview-before.jpg', preview=True))
+        progress['originalPhotosBefore'] = original_evidence
+        save_progress()
+        for target, name, sequence in ((PROJECT_B, PROJECT_B_NAME, 1), (PROJECT, PROJECT_A_NAME, 4)):
+            if target == PROJECT:
+                # Keep the previous save job alive; do not force-stop the app.
+                device.open('studio', restart=False)
+            device.ready(['내 프로젝트'])
+            step = dict(projectId=target, sequence=sequence)
+            progress['steps'].append(step)
+            selection_dir = directory / f'{target}-selection'
+            selection_dir.mkdir(exist_ok=True)
+            step['selectionEvidenceDirectory'] = selection_dir.name
+            device.capture_directory = selection_dir
+            device.search_diagnostics = []
+            try:
+                step['cardAction'] = device.activate(f'{name} 프로젝트 촬영', search='below')
+            finally:
+                step['searchDiagnostics'] = list(device.search_diagnostics)
+                device.capture_directory = directory
+                device.search_diagnostics = []
+                save_progress()
+            device.ready(['프로젝트 선택', '사진 촬영'])
+            if device.storage().get('body-frame.last-active-project-id.v1') != target:
+                raise RuntimeError('The clicked card did not persist the selected project')
+            wait_for_enabled_shutter(device)
+            step['shutterAction'] = device.activate('사진 촬영')
+            save_progress()
+            message = f'{sequence}번째 사진을 저장했습니다.'
+            first_xml = device.dump()
+            step['saveMessageObserved'] = any(message in value for value in ui_strings(first_xml))
+            after, photo, after_storage = wait_for_capture_delta(device, before, before_projects, target, sequence, app_dir)
+            step['firstSnapshotAt'] = datetime.now(timezone.utc).isoformat()
+            after_projects = capture_project_map(after_storage)
+            verify_capture_project_delta(before_projects, after_projects, target, photo['id'])
+            step['projectsAfter'] = after_projects
+            step['photosAfter'] = after
+            if not step['saveMessageObserved']:
+                step['saveMessageObserved'] = any(message in value for value in ui_strings(device.dump()))
+            step['saveCallbackObserved'] = step['saveMessageObserved']
+            step['queueCompletionVerified'] = False
+            step['savedPhoto'] = photo
+            step['savedPhotoDigest'] = project_photo_digest(device, photo, app_dir, target,
+                directory / f'{target}-captured.jpg')
+            step['savedPreviewDigest'] = project_photo_digest(device, photo, app_dir, target,
+                directory / f'{target}-captured-preview.jpg', preview=True)
+            first_files = {photo['id']: dict(photo=step['savedPhotoDigest'], preview=step['savedPreviewDigest'])}
+            step['originalPhotosAfter'] = {}
+            for photo_id, original in original_evidence.items():
+                current = dict(
+                    record=after[photo_id],
+                    photo=project_photo_digest(device, after[photo_id], app_dir, PROJECT,
+                        directory / f'{photo_id}-after-{target}.jpg'),
+                    preview=project_photo_digest(device, after[photo_id], app_dir, PROJECT,
+                        directory / f'{photo_id}-preview-after-{target}.jpg', preview=True))
+                step['originalPhotosAfter'][photo_id] = current
+                first_files[photo_id] = dict(photo=current['photo'], preview=current['preview'])
+                if (current['record'] != original['record'] or
+                        current['photo']['sha256'] != original['photo']['sha256'] or
+                        current['preview']['sha256'] != original['preview']['sha256']):
+                    raise RuntimeError('An original project A photo changed during capture')
+            if target == PROJECT:
+                previous_step = progress['steps'][0]
+                b_photo = after[previous_step['savedPhoto']['id']]
+                b_evidence = dict(
+                    record=b_photo,
+                    photo=project_photo_digest(device, b_photo, app_dir, PROJECT_B,
+                        directory / 'project-b-after-a.jpg'),
+                    preview=project_photo_digest(device, b_photo, app_dir, PROJECT_B,
+                        directory / 'project-b-preview-after-a.jpg', preview=True))
+                step['projectBAfter'] = b_evidence
+                first_files[b_photo['id']] = dict(photo=b_evidence['photo'], preview=b_evidence['preview'])
+                if (b_evidence['record'] != previous_step['savedPhoto'] or
+                        b_evidence['photo']['sha256'] != previous_step['savedPhotoDigest']['sha256'] or
+                        b_evidence['preview']['sha256'] != previous_step['savedPreviewDigest']['sha256']):
+                    raise RuntimeError('Project B saved photo changed during project A capture')
+            step['secondSnapshot'] = verify_second_capture_snapshot(
+                device, after, after_projects, first_files, directory, target, app_dir)
+            step['savedAndVerified'] = True
+            before = after
+            before_projects = after_projects
+            save_progress()
+        progress.update(status='partial', appStorageVerified=True, originalPhotosUnchanged=True)
+        save_progress()
+        return progress
+    except Exception as error:
+        progress.update(status='failed', error=str(error))
+        save_progress()
+        raise
+
+
 
 
 def replace_focused_input(device,value):
@@ -804,18 +1578,524 @@ def onboarding_scrolled(device):
     device.find_control('다음')  # Verify the footer is reachable without advancing the step.
 
 
-def private_video_path(uri, app_dir):
-    parsed = urlparse(uri)
-    if parsed.scheme != 'file' or parsed.netloc:
-        raise ValueError('Exported video must be an app-private local file')
-    path = unquote(parsed.path)
-    prefix = app_dir.rstrip('/') + '/files/made-videos/'
-    if not path.startswith(prefix):
-        raise ValueError('Exported video is outside the disposable app video directory')
-    name = path[len(prefix):]
-    if not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
-        raise ValueError('Unexpected exported video filename')
-    return 'files/made-videos/' + name
+def private_video_parts(uri, app_dir):
+    roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
+    if app_dir not in roots or not isinstance(uri, str):
+        raise ValueError('Exported video must use the disposable app private directory')
+    for root in roots:
+        prefix = 'file://' + root + '/files/made-videos/'
+        if uri.startswith(prefix):
+            name = uri[len(prefix):]
+            # A raw plain filename excludes authorities, escapes and traversal.
+            if re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name):
+                return root, name
+            break
+    raise ValueError('Exported video URI is not a safe app-private MP4')
+
+
+def collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence):
+    """Collect bounded metadata for the synthetic fixture; never authorize a read."""
+    diagnostic = dict(status='collecting', authorizesRead=False, appUid=uid, entries=[])
+    evidence['metadataDiagnostic'] = diagnostic
+    entries = diagnostic['entries']
+    format_arg = '%d:%i:%f:%u:%h:%s'
+    try:
+        # Recheck every safety precondition here, even if called independently.
+        if private_video_parts('file://' + uri_root + '/files/made-videos/' + name, app_dir) != (uri_root, name):
+            raise ValueError('Unexpected diagnostic path')
+        if device.shell('getprop', 'ro.kernel.qemu').strip() != '1':
+            diagnostic.update(status='skipped', error='Disposable emulator could not be verified')
+            return
+        if device.shell('getprop', 'ro.build.version.sdk').strip() != str(sdk) or not isinstance(sdk, int) or sdk < 26:
+            diagnostic.update(status='skipped', error='Actual Android SDK could not be verified')
+            return
+        if (device.shell('run-as', PACKAGE, 'id', '-u').strip() != str(uid)
+                or not isinstance(uid, int) or not 10000 <= uid <= 19999):
+            diagnostic.update(status='skipped', error='Actual run-as app UID could not be verified')
+            return
+        for scope, root in (('uri', uri_root), ('app', app_dir), ('relative', '.')):
+            components = [('root', root), ('files', root + '/files'),
+                          ('videos', root + '/files/made-videos'),
+                          ('file', root + '/files/made-videos/' + name)]
+            parent_safe = True
+            for component, path in components:
+                ls_entry = dict(scope=scope, component=component, operation='ls', path=path)
+                entries.append(ls_entry)
+                if not parent_safe:
+                    ls_entry.update(status='skipped', reason='unverified or unsafe parent')
+                    continue
+                try:
+                    output = device.shell('run-as', PACKAGE, 'ls', '-ld', path)
+                    lines = output.splitlines()
+                    mode = re.match(r'^[dl-][rwxSTst-]{9}[.+]?\s+', lines[0]) if len(lines) == 1 else None
+                    if not mode:
+                        ls_entry.update(status='error', error='unrecognized ls metadata')
+                        parent_safe = False
+                        continue
+                    # A symlink target is not an allowed path to print or follow.
+                    if lines[0][0] == 'l':
+                        output = lines[0].split(' -> ', 1)[0] + ' -> [redacted]'
+                    ls_entry.update(status='ok', output=output)
+                except AdbTransportError as error:
+                    ls_entry.update(status='error', error=str(error))
+                    raise
+                except Exception as error:
+                    ls_entry.update(status='error', error=str(error))
+                    parent_safe = False
+                    continue
+                expected_type = '-' if component == 'file' else 'd'
+                if not mode or lines[0][0] != expected_type:
+                    ls_entry['reason'] = 'unverified type or symbolic link; not followed'
+                    parent_safe = False
+                    continue
+                stat_path = path if component == 'file' else path + '/.'
+                stat_entry = dict(scope=scope, component=component, operation='stat', path=stat_path)
+                entries.append(stat_entry)
+                try:
+                    output = device.shell('run-as', PACKAGE, 'stat', '-c', format_arg, stat_path).strip()
+                    if not re.fullmatch(r'[0-9]+:[0-9]+:[0-9a-fA-F]+:[0-9]+:[0-9]+:[0-9]+', output):
+                        stat_entry.update(status='error', error='unrecognized stat metadata')
+                        parent_safe = False
+                    else:
+                        stat_entry.update(status='ok', output=output)
+                except AdbTransportError as error:
+                    stat_entry.update(status='error', error=str(error))
+                    raise
+                except Exception as error:
+                    stat_entry.update(status='error', error=str(error))
+                    parent_safe = False
+        final_uid = device.shell('run-as', PACKAGE, 'id', '-u').strip()
+        diagnostic['finalUid'] = final_uid
+        if final_uid != str(uid):
+            diagnostic.update(status='interrupted', error='run-as UID changed or could not be confirmed')
+            diagnostic['fdEvidence'] = dict(status='skipped', authorizesRead=False, reason='UID not confirmed')
+        elif any(entry['status'] != 'ok' or entry.get('reason') for entry in entries):
+            diagnostic['status'] = 'incomplete'
+            diagnostic['fdEvidence'] = dict(status='skipped', authorizesRead=False, reason='metadata incomplete or unsafe')
+        else:
+            diagnostic['status'] = 'completed'
+            collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk, diagnostic)
+    except Exception as error:
+        diagnostic.update(status='interrupted', error=str(error))
+
+
+def collect_private_video_fd_metadata(device, uri_root, app_dir, name, uid, sdk, diagnostic):
+    """Open two fixture paths without reading bytes; collect FD metadata only."""
+    fd = dict(status='pending', authorizesRead=False,
+              statSemantics='stat -L requested; tool support and FD behavior require device verification')
+    diagnostic['fdEvidence'] = fd
+    entries = diagnostic['entries']
+    try:
+        if private_video_parts('file://' + uri_root + '/files/made-videos/' + name, app_dir) != (uri_root, name):
+            raise ValueError('Unexpected diagnostic path')
+        if (device.shell('getprop', 'ro.kernel.qemu').strip() != '1'
+                or device.shell('getprop', 'ro.build.version.sdk').strip() != str(sdk)
+                or not isinstance(sdk, int) or sdk < 26
+                or device.shell('run-as', PACKAGE, 'id', '-u').strip() != str(uid)
+                or not isinstance(uid, int) or not 10000 <= uid <= 19999):
+            fd.update(status='skipped', reason='emulator, SDK or app UID not verified')
+            diagnostic['status'] = 'incomplete'
+            return
+    except Exception:
+        fd.update(status='skipped', reason='diagnostic safety precondition failed')
+        diagnostic['status'] = 'incomplete'
+        return
+    # A mismatch already provides sufficient diagnostic evidence; do not open.
+    for component in ('root', 'files', 'videos', 'file'):
+        modes = [entry for entry in entries if entry['component'] == component and entry['operation'] == 'ls']
+        rows = [entry['output'].split(':') for entry in entries
+                if entry['component'] == component and entry['operation'] == 'stat' and entry['status'] == 'ok']
+        expected_type = '-' if component == 'file' else 'd'
+        expected_mode = 0o100000 if component == 'file' else 0o040000
+        if (len(modes) != 3 or any(entry['status'] != 'ok' or entry.get('reason')
+                                  or not entry.get('output', '').startswith(expected_type) for entry in modes)
+                or len(rows) != 3 or len({(row[0], row[1]) for row in rows}) != 1
+                or any(row[3] != str(uid) or (int(row[2], 16) & 0o170000) != expected_mode
+                       or (component == 'file' and row[4] != '1') for row in rows)):
+            fd.update(status='skipped', reason='path identity or owner mismatch')
+            diagnostic['status'] = 'incomplete'
+            return
+
+    if sdk == 26:
+        # Fixed synthetic bytes only: this does not open or read any app file.
+        probe = dict(status='checking', authorizesRead=False)
+        diagnostic['adbShellProbe'] = probe
+        expected_stdout = b'BF\x00\n\r\xff'
+        expected_stderr = b'BF_QA_STDERR\n'
+        payload = r"printf 'BF\000\012\015\377'; printf 'BF_QA_STDERR\n' >&2; exit 37"
+        try:
+            prefix = device.prefix
+            if not isinstance(prefix, list) or not (prefix == ['adb'] or
+                    (len(prefix) == 3 and prefix[:2] == ['adb', '-s'] and isinstance(prefix[2], str) and prefix[2])):
+                raise ValueError('ADB target is not verified')
+            process = subprocess.run([*prefix, 'shell', '-T', shlex.join(['sh', '-c', payload])],
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            probe.update(binaryStdout=process.stdout == expected_stdout,
+                         stderrSeparated=(process.stderr == expected_stderr and expected_stderr not in process.stdout),
+                         exitCodePreserved=process.returncode == 37,
+                         stdoutBytes=len(process.stdout), stderrBytes=len(process.stderr),
+                         observedExitCode=process.returncode)
+            probe['status'] = ('verified' if all(probe[key] for key in
+                               ('binaryStdout', 'stderrSeparated', 'exitCodePreserved')) else 'unverified')
+        except Exception:
+            probe.update(status='unverified', binaryStdout=False, stderrSeparated=False,
+                         exitCodePreserved=False, error='ADB synthetic probe failed')
+        if probe['status'] != 'verified':
+            fd.update(status='skipped', reason='ADB binary transport not verified')
+            diagnostic['status'] = 'incomplete'
+            return
+
+    uri_path = uri_root + '/files/made-videos/' + name
+    relative = './files/made-videos/' + name
+    # The shell source is constant; only separately quoted positional arguments
+    # carry validated paths. Neither redirection reads or prints file content.
+    source = ("id -u || exit 70\n"
+              "exec 3<\"$1\" || exit 71\n"
+              "exec 4<\"$2\" || exit 72\n"
+              "readlink \"/proc/$$/fd/3\"; printf 'BF_parent3Link:%s\\n' \"$?\"\n"
+              "readlink \"/proc/$$/fd/4\"; printf 'BF_parent4Link:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' \"/proc/$$/fd/3\"; printf 'BF_parent3Stat:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' \"/proc/$$/fd/4\"; printf 'BF_parent4Stat:%s\\n' \"$?\"\n"
+              "readlink /proc/self/fd/0 <&3; printf 'BF_stdin3Link:%s\\n' \"$?\"\n"
+              "readlink /proc/self/fd/0 <&4; printf 'BF_stdin4Link:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' /proc/self/fd/0 <&3; printf 'BF_stdin3Stat:%s\\n' \"$?\"\n"
+              "stat -L -c '%d:%i' /proc/self/fd/0 <&4; printf 'BF_stdin4Stat:%s\\n' \"$?\"")
+    try:
+        output = device.shell('run-as', PACKAGE, 'sh', '-c', source,
+                              'qa-fd-diagnostic', uri_path, relative, timeout=10)
+        lines = output.splitlines()
+        allowed = {f'/data/data/{PACKAGE}/files/made-videos/{name}',
+                   f'/data/user/0/{PACKAGE}/files/made-videos/{name}'}
+        labels = ('parent3Link', 'parent4Link', 'parent3Stat', 'parent4Stat',
+                  'stdin3Link', 'stdin4Link', 'stdin3Stat', 'stdin4Stat')
+        if not lines or lines[0] != str(uid):
+            raise ValueError('FD process UID is unverified')
+        results, pending = {}, []
+        for line in lines[1:]:
+            marker = re.fullmatch(r'BF_([A-Za-z0-9]+):([0-9]+)', line)
+            if not marker:
+                pending.append(line)
+                continue
+            label, code = marker[1], int(marker[2])
+            if len(results) >= len(labels) or label != labels[len(results)]:
+                raise ValueError('Unexpected FD output markers')
+            if code:
+                results[label] = dict(status='error', exitCode=code)
+            elif len(pending) == 1 and ((label.endswith('Link') and pending[0] in allowed) or
+                                        (label.endswith('Stat') and re.fullmatch(r'[0-9]+:[0-9]+', pending[0]))):
+                results[label] = dict(status='ok', value=pending[0])
+            else:
+                results[label] = dict(status='error', error='Unverified output omitted')
+            pending = []
+        if len(results) != len(labels) or pending:
+            raise ValueError('Incomplete FD output')
+        fd['results'] = results
+        if any(item['status'] != 'ok' for item in results.values()):
+            fd['status'] = 'incomplete'
+            diagnostic['status'] = 'incomplete'
+        else:
+            fd['status'] = 'observed'
+    except Exception as error:
+        # Error output may contain a resolved external path; do not log it.
+        match = re.search(r'\bexited (\d+)\b', str(error))
+        fd.update(status='incomplete', error='FD metadata command failed')
+        if match: fd['exitCode'] = int(match.group(1))
+        diagnostic['status'] = 'incomplete'
+
+
+def print_video_path_evidence(evidence):
+    if evidence.get('pathSyntaxValidated') is not True:
+        return
+    try:
+        private_video_parts(evidence.get('persistedVideoUri'), evidence.get('appPrivateDirectory'))
+    except ValueError:
+        return
+    print('videoPathEvidence: ' + json.dumps(evidence, ensure_ascii=False), flush=True)
+
+
+def private_video_path(uri, app_dir, device, evidence):
+    """Prove this synthetic export is in the app's actual private video directory."""
+    roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
+    allowed_directories = {root + '/files/made-videos' for root in roots}
+    evidence.update(status='checking')
+    try:
+        uri_root, name = private_video_parts(uri, app_dir)
+        uri_directory = uri_root + '/files/made-videos'
+        app_directory = app_dir + '/files/made-videos'
+        evidence.update(pathSyntaxValidated=True, appPrivateDirectory=app_dir, persistedVideoUri=uri,
+                        uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
+        sdk_text = device.shell('getprop', 'ro.build.version.sdk').strip()
+        if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk_text) or int(sdk_text) < 26:
+            raise RuntimeError('Actual Android SDK could not be verified')
+        sdk = int(sdk_text)
+        evidence['androidSdk'] = sdk
+        uid_text = device.shell('run-as', PACKAGE, 'id', '-u').strip()
+        if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
+            raise RuntimeError('Actual run-as app UID could not be verified')
+        uid = int(uid_text)
+        evidence['appUid'] = uid
+        if sdk == 26:
+            collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence)
+            raise RuntimeError('API 26 video path remains unverified; readlink is withheld after SELinux denial')
+
+        def resolve(path):
+            try:
+                return device.shell('run-as', PACKAGE, 'readlink', '-f', path).strip()
+            except AdbTransportError:
+                evidence['metadataDiagnostic'] = dict(status='skipped', authorizesRead=False,
+                                                       reason='ADB transport disconnected')
+                raise
+            except Exception:
+                collect_private_video_metadata(device, uri_root, app_dir, name, uid, sdk, evidence)
+                raise
+
+        uri_real = resolve(uri_directory)
+        evidence['uriCanonicalDirectory'] = uri_real
+        if uri_directory == app_directory:
+            app_real = uri_real
+        else:
+            app_real = resolve(app_directory)
+        evidence['appCanonicalDirectory'] = app_real
+        if uri_real not in allowed_directories or uri_real != app_real:
+            raise ValueError('Exported video directories are not the same app-private directory')
+        file_real = resolve(app_directory + '/' + name)
+        evidence['canonicalFile'] = file_real
+        if file_real != app_real + '/' + name:
+            raise ValueError('Exported video file resolves outside its private directory')
+        relative = 'files/made-videos/' + name
+        evidence.update(status='verified-exact' if uri_directory == app_directory else 'verified-alias',
+                        relativePath=relative)
+        return relative
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
+
+
+def validate_api26_video_capture(data, stderr, returncode, uid, name):
+    if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name)
+            or not isinstance(data, bytes) or not isinstance(stderr, bytes) or returncode != 0):
+        raise RuntimeError('API 26 video transfer did not complete safely')
+    try:
+        if b'\r' in stderr or not stderr.endswith(b'\n'):
+            raise ValueError('Invalid marker framing')
+        lines = stderr.decode('ascii').splitlines()
+        if len(lines) != 2 or not lines[0].startswith('BF_VIDEO_BEGIN|') or not lines[1].startswith('BF_VIDEO_END|'):
+            raise ValueError('Missing or extra video markers')
+        before = lines[0][len('BF_VIDEO_BEGIN|'):]
+        if before != lines[1][len('BF_VIDEO_END|'):]:
+            raise ValueError('Video metadata changed during transfer')
+        metadata, path3, path4, remote_hash = before.split('|')
+        fields = metadata.split(',')
+        if len(fields) != 8:
+            raise ValueError('Incomplete video metadata')
+        dev, inode, mode, owner, links, size, modified, changed = fields
+        if (not all(re.fullmatch(r'[0-9]+', item) for item in (dev, inode, owner, links, size))
+                or not re.fullmatch(r'8[0-9a-fA-F]{3}', mode)
+                or owner != str(uid) or links != '1' or int(inode) <= 0
+                or not 0 < int(size) <= API26_VIDEO_MAX_BYTES
+                or not re.fullmatch(r'[0-9 :.+-]+', modified)
+                or not re.fullmatch(r'[0-9 :.+-]+', changed)):
+            raise ValueError('Unsafe video metadata')
+        allowed = {f'/data/data/{PACKAGE}/files/made-videos/{name}',
+                   f'/data/user/0/{PACKAGE}/files/made-videos/{name}'}
+        if (path3 not in allowed or path4 not in allowed or len(data) != int(size)
+                or not re.fullmatch(r'[0-9a-f]{64}', remote_hash)
+                or hashlib.sha256(data).hexdigest() != remote_hash):
+            raise ValueError('Video path, byte count or SHA-256 mismatch')
+        return dict(device=dev, inode=inode, mode=mode, appUid=uid, hardLinks=1,
+                    byteCount=len(data), sha256=remote_hash, remoteSha256=remote_hash,
+                    fd3Target=path3, fd4Target=path4, modified=modified, changed=changed)
+    except (UnicodeError, ValueError, OverflowError) as error:
+        raise RuntimeError('API 26 video transfer evidence is invalid') from error
+
+
+def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
+    """Bound both pipes while waiting for the exact child ADB process."""
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    buffers = {process.stdout: bytearray(), process.stderr: bytearray()}
+    limits = {process.stdout: stdout_limit, process.stderr: stderr_limit}
+    pending = set(buffers)
+    deadline = time.monotonic() + timeout
+    try:
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('API 26 video transfer timed out')
+            ready, _, _ = select.select(list(pending), [], [], min(remaining, 1))
+            for stream in ready:
+                chunk = os.read(stream.fileno(), min(65536, limits[stream] - len(buffers[stream]) + 1))
+                if not chunk:
+                    pending.remove(stream)
+                    continue
+                buffers[stream].extend(chunk)
+                if len(buffers[stream]) > limits[stream]:
+                    raise RuntimeError('API 26 video transfer exceeded its output bound')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('API 26 video transfer timed out')
+        code = process.wait(timeout=remaining)
+        return bytes(buffers[process.stdout]), bytes(buffers[process.stderr]), code
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stdout.close()
+        process.stderr.close()
+
+
+def read_api26_private_video(device, uri, app_dir, video, evidence):
+    uri_root, name = private_video_parts(uri, app_dir)
+    evidence.update(status='checking', pathSyntaxValidated=True, appPrivateDirectory=app_dir,
+                    persistedVideoUri=uri, uriVideoDirectory=uri_root + '/files/made-videos',
+                    appVideoDirectory=app_dir + '/files/made-videos')
+    try:
+        serial = hosted_emulator_serial(device)
+        if device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip() != '26':
+            raise RuntimeError('API 26 video capture requires the exact Android SDK')
+        fixture = getattr(device, 'qa_synthetic_video_fixture', None)
+        expected = dict(appDirectory=app_dir, projectId=PROJECT,
+                        photoIds=[f'qa-demo-photo-{index}' for index in range(1, 4)])
+        if (fixture != expected or not isinstance(video, dict) or video.get('projectId') != PROJECT
+                or video.get('photoIds') != expected['photoIds'] or not isinstance(video.get('id'), str)
+                or name != video['id'] + '.mp4' or os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') == '1'):
+            raise RuntimeError('API 26 video capture requires the exact synthetic fixture and video ID')
+        uid_text = device.shell('run-as', PACKAGE, 'id', '-u', timeout=10).strip()
+        if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
+            raise RuntimeError('API 26 video capture cannot verify the app UID')
+        uid = int(uid_text)
+        if device.shell('run-as', PACKAGE, 'pwd', timeout=10).strip() != app_dir:
+            raise RuntimeError('API 26 video capture cannot verify the app directory')
+        prefix = ['adb', '-s', serial, 'shell', '-T']
+        probe_source = r"printf 'BF\000\012\015\377'; printf 'BF_QA_STDERR\n' >&2; exit 37"
+        probe_out, probe_err, probe_code = capture_adb_output_limited(
+            [*prefix, shlex.join(['sh', '-c', probe_source])], 64, 256, 10)
+        if (probe_code != 37 or probe_out != b'BF\x00\n\r\xff' or probe_err != b'BF_QA_STDERR\n'):
+            raise RuntimeError('API 26 binary shell transport is unverified')
+        evidence['shellTransportVerified'] = True
+        if device.shell('am', 'force-stop', PACKAGE, timeout=10).strip():
+            raise RuntimeError('API 26 app force-stop reported unexpected output')
+
+        def require_stopped():
+            out, err, code = capture_adb_output_limited([*prefix, shlex.join(['pidof', PACKAGE])], 1024, 1024, 10)
+            if code != 1 or out != b'' or err != b'':
+                raise RuntimeError('API 26 app process absence could not be verified')
+
+        require_stopped()
+        uri_path = uri_root + '/files/made-videos/' + name
+        relative = './files/made-videos/' + name
+        source = r'''fail() { printf 'BF_VIDEO_ERROR:%s\n' "$1" >&2; exit 1; }
+uri_path=$1; relative=$2; uri_root=$4; app_root=$5; name=$6; max=$7; expected_uid=$3; probe_mode=$8
+test "$uri_path" = "$uri_root/files/made-videos/$name" || fail probe_setup
+case "$probe_mode" in
+  capture|wrong-uid) test "$relative" = "./files/made-videos/$name" || fail probe_setup ;;
+  wrong-file) test "$relative" = './files/photos/qa-demo-project/photo-qa-demo-photo-1.jpg' || fail probe_setup ;;
+  *) fail probe_setup ;;
+esac
+test -L /proc/self/fd/0 || fail link_test
+test "$(id -u)" = "$expected_uid" || fail uid
+test "$(pwd)" = "$app_root" || fail cwd
+check_tree() {
+  for root in "$uri_root" "$app_root" .; do
+    for part in "$root" "$root/files" "$root/files/made-videos"; do
+      test ! -L "$part" && test -d "$part" || return 1
+    done
+    part="$root/files/made-videos/$name"
+    test ! -L "$part" && test -f "$part" || return 1
+  done
+}
+check_tree || fail before_tree
+if test "$probe_mode" = wrong-file; then
+  for part in . ./files ./files/photos ./files/photos/qa-demo-project; do
+    test ! -L "$part" && test -d "$part" || fail jpeg_probe_setup
+  done
+  test ! -L "$relative" && test -f "$relative" || fail jpeg_probe_setup
+fi
+exec 3<"$1" || fail open3
+exec 4<"$2" || fail open4
+path3=$(readlink /proc/self/fd/0 <&3 2>/dev/null) || fail link3
+path4=$(readlink /proc/self/fd/0 <&4 2>/dev/null) || fail link4
+allowed1="/data/data/com.haebi.photoguide/files/made-videos/$name"
+allowed2="/data/user/0/com.haebi.photoguide/files/made-videos/$name"
+case "$path3" in "$allowed1"|"$allowed2") ;; *) fail path3 ;; esac
+case "$path4" in "$allowed1"|"$allowed2") ;; *) fail path4 ;; esac
+format='%d,%i,%f,%u,%h,%s,%y,%z'
+meta3=$(stat -L -c "$format" /proc/self/fd/0 <&3 2>/dev/null) || fail stat3
+meta4=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail stat4
+test "$meta3" = "$meta4" || fail mismatch
+set -f; old_ifs=$IFS; IFS=,; set -- $meta3; IFS=$old_ifs
+test "$#" -eq 8 || fail metadata
+dev=$1; inode=$2; mode=$3; owner=$4; links=$5; size=$6
+for number in "$dev" "$inode" "$owner" "$links" "$size"; do
+  case "$number" in ''|*[!0-9]*) fail number ;; esac
+done
+case "$inode" in *[1-9]*) ;; *) fail inode ;; esac
+case "$mode" in 8[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) fail mode ;; esac
+test "$owner" = "$expected_uid" && test "$links" = 1 || fail owner
+test "${#size}" -le 8 && test "$size" -gt 0 && test "$size" -le "$max" || fail size
+hash_line=$(sha256sum <&4 2>/dev/null) || fail hash
+remote_hash=${hash_line%% *}
+test "${#remote_hash}" -eq 64 && test "$hash_line" = "$remote_hash  -" || fail hash_format
+case "$remote_hash" in *[!0-9a-f]*) fail hash_format ;; esac
+meta4_hashed=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail hash_stat
+test "$meta4" = "$meta4_hashed" || fail changed_hash_metadata
+printf 'BF_VIDEO_BEGIN|%s|%s|%s|%s\n' "$meta3" "$path3" "$path4" "$remote_hash" >&2
+chunks=$(( (size + 65535) / 65536 ))
+dd bs=65536 count="$chunks" <&3 2>/dev/null || fail stream
+check_tree || fail after_tree
+path3_after=$(readlink /proc/self/fd/0 <&3 2>/dev/null) || fail after_link3
+path4_after=$(readlink /proc/self/fd/0 <&4 2>/dev/null) || fail after_link4
+meta3_after=$(stat -L -c "$format" /proc/self/fd/0 <&3 2>/dev/null) || fail after_stat3
+meta4_after=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail after_stat4
+test "$path3" = "$path3_after" && test "$path4" = "$path4_after" || fail changed_path
+test "$meta3" = "$meta3_after" && test "$meta4" = "$meta4_after" || fail changed_metadata
+printf 'BF_VIDEO_END|%s|%s|%s|%s\n' "$meta3_after" "$path3_after" "$path4_after" "$remote_hash" >&2'''
+        def command_for(relative_path, expected_uid, mode):
+            return shlex.join(['run-as', PACKAGE, 'sh', '-c', source, 'qa-video-fd-capture',
+                               uri_path, relative_path, expected_uid, uri_root, app_dir, name,
+                               str(API26_VIDEO_MAX_BYTES), mode])
+
+        wrong_uid = str(uid + 1 if uid < 19999 else uid - 1)
+        evidence['negativeProbes'] = dict(wrongUid=False, wrongFile=False)
+        for key, relative_path, expected_uid, mode, marker in (
+            ('wrongUid', relative, wrong_uid, 'wrong-uid', b'BF_VIDEO_ERROR:uid\n'),
+            ('wrongFile', './files/photos/qa-demo-project/photo-qa-demo-photo-1.jpg', uid_text,
+             'wrong-file', b'BF_VIDEO_ERROR:path4\n'),
+        ):
+            out, err, code = capture_adb_output_limited(
+                [*prefix, command_for(relative_path, expected_uid, mode)], 0, 1024, 10)
+            if code != 1 or out != b'' or err != marker:
+                raise RuntimeError('API 26 negative probe failed to block the unsafe read')
+            evidence['negativeProbes'][key] = True
+
+        command = command_for(relative, uid_text, 'capture')
+        data, stderr, returncode = capture_adb_output_limited([*prefix, command], API26_VIDEO_MAX_BYTES, 8192, 30)
+        if returncode:
+            reason = re.search(rb'(?:^|\n)BF_VIDEO_ERROR:([a-z0-9_]+)\n', stderr)
+            if reason:
+                evidence['captureFailure'] = reason[1].decode('ascii')
+        verified = validate_api26_video_capture(data, stderr, returncode, uid, name)
+        require_stopped()
+        evidence.update(status='verified-api26-fd', androidSdk=26, appUid=uid, appStopped=True,
+                        capture=verified)
+        return data
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
+
+
+def read_private_video(device, uri, app_dir, evidence, video=None):
+    try:
+        private_video_parts(uri, app_dir)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk) or int(sdk) < 26:
+            raise RuntimeError('Actual Android SDK could not be verified')
+        if sdk == '26':
+            return read_api26_private_video(device, uri, app_dir, video, evidence)
+        relative = private_video_path(uri, app_dir, device, evidence)
+        return device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
 
 
 def validate_video_probe(probe):
@@ -844,11 +2124,26 @@ def actual_ime_visibility(window_displays,input_method):
             state=re.search(r'(?:mVisible|visible)=(true|false)',line)
             if state:sources.append(state[1]=='true')
     if sources:return dict(visible=any(sources),source='WindowManager.InsetsSource.ime',sourceStates=sources)
-    values=re.findall(r'\bmImeWindowVis=(0x[0-9a-fA-F]+|\d+)',input_method)
-    bits={int(value,16 if value.lower().startswith('0x') else 10) for value in values}
-    if len(bits)==1:
-        status=next(iter(bits))
-        return dict(visible=bool(status&0x2),source='InputMethodManagerService.mImeWindowVis',statusBits=status)
+    matches=list(re.finditer(r'\bmImeWindowVis=([^\s]*)',input_method))
+    bits=[];symbolic=False
+    for match in matches:
+        value=match.group(1)
+        # A truncated or separated bitfield must not be mistaken for a complete token.
+        if re.match(r'[ \t]*\|',input_method[match.end():]):
+            return dict(visible=None,source='unknown-actual-ime-visibility')
+        if re.fullmatch(r'(?:0[xX][0-9a-fA-F]+|\d+)',value):
+            bits.append(int(value,16 if value.lower().startswith('0x') else 10))
+            continue
+        tokens=value.split('|')
+        if not tokens or len(set(tokens))!=len(tokens) or any(token not in ('Active','Visible') for token in tokens):
+            return dict(visible=None,source='unknown-actual-ime-visibility')
+        symbolic=True
+        bits.append((1 if 'Active' in tokens else 0)|(2 if 'Visible' in tokens else 0))
+    if bits and len(set(bits))==1 and (not symbolic or len(bits)==1):
+        status=bits[0]
+        evidence=dict(visible=bool(status&0x2),source='InputMethodManagerService.mImeWindowVis',statusBits=status)
+        if symbolic:evidence['statusEncoding']='symbolic'
+        return evidence
     return dict(visible=None,source='unknown-actual-ime-visibility')
 
 
@@ -1106,10 +2401,12 @@ def video_smoke(device, directory, restart=True):
         if len(videos) != 1 or videos[0].get('photoIds') != [f'qa-demo-photo-{index}' for index in range(1, 4)]:
             raise RuntimeError('Native export did not persist exactly one video with all three fixture photo identities')
         video = videos[0]
+        # Keep the synthetic fixture's paths when the containment check fails.
+        # The raw URI is evidence only; it never authorizes a filesystem read.
+        result['videoPathEvidence'] = {}
         records.append(capture(device, directory, 'video-detail', 'video/' + video['id'], ['QA 데모']))
         device.shell('am', 'force-stop', PACKAGE)
-        relative = private_video_path(video['uri'], app_dir)
-        data = device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
+        data = read_private_video(device, video['uri'], app_dir, result['videoPathEvidence'], video)
         if len(data) < 32 or b'ftyp' not in data[:32]:
             raise RuntimeError('Persisted export is not an MP4 file')
         path = directory / 'native-video-smoke.mp4'
@@ -1145,7 +2442,10 @@ def video_smoke(device, directory, restart=True):
         else:
             result['captureSkippedReason']='App not foreground after inspection; original failure retained'
     (directory / 'video-native-export.json').write_text(json.dumps(result, indent=2, ensure_ascii=False))
-    print(f"{directory.name}/video-native-export: {result['status']}", flush=True)
+    detail = ': ' + result.get('error', '') if result['status'] == 'failed' else ''
+    print(f"{directory.name}/video-native-export: {result['status']}{detail}", flush=True)
+    if result['status'] == 'failed' and isinstance(result.get('videoPathEvidence'), dict):
+        print_video_path_evidence(result['videoPathEvidence'])
     records.append(result)
     return records
 
@@ -1167,8 +2467,9 @@ def wait_for_visual_profile(device, size, density, timeout_seconds=25):
         time.sleep(.5)
 
 
-def capture_design_matrix(device, output, records, manifest):
-    """Capture actual Android UI on disposable offline guest fixtures at four dp widths."""
+def capture_design_matrix(device, output, records, manifest, profiles=None):
+    """Capture actual Android UI for the selected disposable-emulator widths."""
+    profiles = DESIGN_PROFILES if profiles is None else profiles
     screens = [
         ('camera', 'camera', ['프로젝트 선택', '사진 촬영'], None),
         ('records', 'studio', ['QA 데모', '내 프로젝트'], None),
@@ -1188,7 +2489,7 @@ def capture_design_matrix(device, output, records, manifest):
     manifest['visualDesignMatrix'] = {
         'profiles': [{'name': p, 'size': size, 'density': dpi,
                       'widthDp': round(int(size.split('x')[0]) * 160 / dpi)}
-                     for p, size, dpi in DESIGN_PROFILES],
+                     for p, size, dpi in profiles],
         'variants': [{'name': name, 'theme': theme, 'appFont': font, 'systemFontScale': scale}
                      for name, theme, font, scale in DESIGN_VARIANTS],
         'screens': [name for name, _, _, _ in screens],
@@ -1197,7 +2498,7 @@ def capture_design_matrix(device, output, records, manifest):
         'notTested': ['TalkBack spoken order', 'real login and Play Billing',
                       'Health Connect', 'signed Play installation', 'private user media'],
     }
-    for profile, size, density in DESIGN_PROFILES:
+    for profile, size, density in profiles:
         device.shell('am', 'force-stop', PACKAGE)
         device.shell('wm', 'size', size)
         device.shell('wm', 'density', density)
@@ -1260,8 +2561,17 @@ def main():
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--serial')
     parser.add_argument('--trust-manifest',type=Path)
-    parser.add_argument('--scenario', choices=('all','keyboard','visual'), default='all')
+    parser.add_argument('--scenario', choices=('all','keyboard','visual','project-capture'), default='all')
+    parser.add_argument('--profile', choices=tuple(p[0] for p in (*PROFILES, *DESIGN_PROFILES)),
+                        help='Capture one profile for all or visual; omit for the full scenario')
     args = parser.parse_args()
+    if args.profile is not None and args.scenario not in ('all', 'visual'):
+        parser.error('--profile is supported only for the all and visual scenarios')
+    scenario_profiles = DESIGN_PROFILES if args.scenario == 'visual' else PROFILES
+    selected_profiles = ([item for item in scenario_profiles if item[0] == args.profile]
+                         if args.profile is not None else scenario_profiles)
+    if not selected_profiles:
+        parser.error(f'profile {args.profile!r} is not valid for scenario {args.scenario!r}')
     args.output.mkdir(parents=True, exist_ok=True)
     if args.scenario == 'all':
         fixtures=args.output/'synthetic-fixtures';fixtures.mkdir(exist_ok=True)
@@ -1272,31 +2582,85 @@ def main():
     records = []
     manifest = dict(package=PACKAGE, scenario=args.scenario, apkSha256=hashlib.sha256(args.apk.read_bytes()).hexdigest(),
                     fixture=('empty synthetic guest library; no user images' if args.scenario == 'keyboard' else
+                             'two synthetic projects and numbered cards; no user images' if args.scenario == 'project-capture' else
                              'host-generated synthetic monochrome numbered cards1/2/3; no user images'),
-                    network='emulator Wi-Fi and mobile data disabled; no authentication configured',
+                    network='Network state not independently verified by this capture; refer to separate preflight evidence if available; continuous isolation not verified',
                     limits=['No signed-in/cloud/billing operations', 'No actual Health Connect import',
                             'Photo editor requires login: guest capture shows the real login-required alert'], captures=records)
+    if args.profile is not None:
+        manifest['selectedProfile'] = args.profile
+    if args.scenario == 'project-capture':
+        manifest['projectCaptureVerification'] = dict(
+            outcome='not_started', appStorageVerified=False, queueCompletionVerified=False,
+            deviceAlbumVerified=False, physicalDeviceVerified=False,
+            integrityScope='Two recorded observation times only; later changes are unverified')
+        manifest['limits'].extend(['Save queue completion is not verified',
+                                   'Device album and physical camera are not tested',
+                                   'Integrity after the recorded observations is not verified'])
     if args.trust_manifest:
         manifest['apkTrust']=json.loads(args.trust_manifest.read_text())
     verified_emulator = False
     try:
-        if device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification']['outcome'] = 'in_progress'
+            validate_project_capture_trust(manifest.get('apkTrust', {}), manifest['apkSha256'])
+            verify_project_capture_emulator(device, require_clean_install=True)
+        elif device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1':
             raise RuntimeError('Refusing to seed a physical Android device')
         verified_emulator = True
+        if args.scenario == 'project-capture':
+            disable_wifi_for_android_qa(device)
+            device.shell('svc', 'data', 'disable')
+            manifest['networkEvidence'] = wait_for_project_capture_network_off(device)
+            if not manifest['networkEvidence']['verified']:
+                raise RuntimeError('Project capture network isolation could not be verified')
+            manifest['network'] = ('Wi-Fi service disabled, GSM data unregistered and no active default or current '
+                                   'networks verified twice before app launch; continuous isolation not verified')
+            manifest['limits'].append('QA APK uses -g; permission-denial behavior is not verified')
         device.run('install', '-r', '-g', args.apk.resolve())
         manifest['hierarchyBackend']=prepare_native_hierarchy(device,args.output)
-        device.shell('svc', 'wifi', 'disable')
-        device.shell('svc', 'data', 'disable')
+        if args.scenario != 'project-capture':
+            disable_wifi_for_android_qa(device)
+            device.shell('svc', 'data', 'disable')
+            manifest['network'] = ('Wi-Fi and mobile data disable requested; refer to separate preflight evidence '
+                                   'if available; continuous isolation not verified')
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
         device.shell('wm', 'dismiss-keyguard')
         manifest['systemLauncherHealth'] = recover_launcher_anr(device, args.output / 'system-diagnostics')
-        if args.scenario == 'visual':
-            capture_design_matrix(device, args.output, records, manifest)
+        if args.scenario == 'project-capture':
+            profile, size, density = PROFILES[0]
+            device.shell('wm', 'size', size)
+            device.shell('wm', 'density', density)
+            wait_for_visual_profile(device, size, density)
+            directory = args.output / profile
+            directory.mkdir(exist_ok=True)
+            app_dir = device.seed(True, multi_project=True)
+            record = capture(
+                device, directory, 'project-card-capture', 'studio', ['사진 촬영'],
+                lambda current: project_card_capture(current, app_dir, directory))
+            storage_verified = False
+            if record.get('status') == 'captured':
+                try:
+                    validate_project_capture_evidence(record.get('actionEvidence'), directory, app_dir)
+                    storage_verified = True
+                except (RuntimeError, ValueError, TypeError, KeyError, AttributeError, OSError) as error:
+                    record.update(status='failed', error='Project capture evidence rejected: ' + str(error))
+                    (directory / 'project-card-capture.json').write_text(json.dumps(record, indent=2, ensure_ascii=False))
+            manifest['projectCaptureVerification'].update(
+                appStorageVerified=storage_verified, outcome='partial' if storage_verified else 'failed')
+            records.append(record)
+            if storage_verified:
+                print('::warning::Project capture verifies app-private storage at two observations only; save queue, device album and physical camera remain unverified.', flush=True)
+            (directory / 'device.txt').write_text(device.shell('wm', 'size') +
+                device.shell('wm', 'density') + device.shell('getprop', 'ro.build.version.sdk'))
+        elif args.scenario == 'visual':
+            capture_design_matrix(device, args.output, records, manifest, selected_profiles)
         else:
-            for profile, size, density in PROFILES:
+            for profile, size, density in selected_profiles:
                 device.shell('am', 'force-stop', PACKAGE)
                 device.shell('wm', 'size', size)
                 device.shell('wm', 'density', density)
+                wait_for_visual_profile(device, size, density)
                 time.sleep(3)
                 directory = args.output / profile
                 directory.mkdir(exist_ok=True)
@@ -1362,10 +2726,14 @@ def main():
                 records.extend(video_smoke(device, directory,restart=False))
                 (directory / 'device.txt').write_text(device.shell('wm', 'size') + device.shell('wm', 'density') + device.shell('getprop', 'ro.build.version.sdk'))
     except AdbTransportError as error:
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification'].update(outcome='failed', appStorageVerified=False)
         manifest['fatalError'] = str(error)
         manifest['fatalKind'] = 'adb-transport'
         raise
     except Exception as error:
+        if args.scenario == 'project-capture':
+            manifest['projectCaptureVerification'].update(outcome='failed', appStorageVerified=False)
         manifest['fatalError'] = str(error)
         raise
     finally:
