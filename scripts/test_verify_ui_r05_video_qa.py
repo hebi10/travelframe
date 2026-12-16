@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
 import zlib
+from types import SimpleNamespace
 
 import verify_ui_r05_video_qa as video
 
@@ -96,6 +97,96 @@ class ScreenshotEvidenceTest(unittest.TestCase):
                                                   encoding="utf-8")
         with self.assertRaisesRegex(AssertionError, "hash mismatch"):
             video.png_verified(self.path)
+
+
+class Api26IndependentVideoAuditTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        folder = Path(self.temporary.name)
+        self.root = folder / "native"
+        self.profile = self.root / "phone-412dp"
+        self.profile.mkdir(parents=True)
+        self.apk = folder / "qa.apk"
+        self.apk.write_bytes(b"synthetic apk")
+        mp4 = b"\x00\x00\x00\x20ftypmp42" + b"synthetic video bytes" * 4
+        (self.profile / "native-video-smoke.mp4").write_bytes(mp4)
+        digest = hashlib.sha256(mp4).hexdigest()
+        app = "/data/data/com.haebi.photoguide"
+        path = app + "/files/made-videos/123-demo.mp4"
+        alternate = "/data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4"
+        self.success = {
+            "screen": "video-native-export", "status": "captured", "createClicks": 1,
+            "albumSaved": True, "firstFrameDecoded": True, "intervalPixelEvidence": [{}, {}, {}],
+            "guestQuotaAfter": {"count": 1}, "sha256": digest, "bytes": len(mp4),
+            "video": {"id": "123-demo", "projectId": "qa-demo-project", "uri": "file://" + alternate,
+                      "photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
+            "videoPathEvidence": {
+                "status": "verified-api26-fd", "pathSyntaxValidated": True, "androidSdk": 26,
+                "appUid": 10077, "appStopped": True, "shellTransportVerified": True,
+                "appPrivateDirectory": app, "persistedVideoUri": "file://" + alternate,
+                "uriVideoDirectory": alternate.rsplit("/", 1)[0], "appVideoDirectory": app + "/files/made-videos",
+                "negativeProbes": {"wrongUid": True, "wrongFile": True},
+                "capture": {"device": "253", "inode": "3412", "mode": "8180", "appUid": 10077,
+                            "hardLinks": 1, "byteCount": len(mp4), "sha256": digest, "remoteSha256": digest,
+                            "fd3Target": path, "fd4Target": alternate},
+            },
+        }
+        self.write_results()
+
+    def write_results(self, action=None):
+        other = [{"screen": screen, "status": "captured", "createClicks": 1,
+                  "videosUnchanged": True, "guestQuotaUnchanged": True}
+                 for screen in ("video-missing-original", "video-corrupt-original", "video-background-cancel")]
+        report = {"status": "pass", "emulatorOnly": True, "syntheticData": True,
+                  "realARM64Playback": "NOT_TESTED", "apkSha256": hashlib.sha256(self.apk.read_bytes()).hexdigest(),
+                  "captures": other + [self.success]}
+        (self.root / "ui-r05-native-qa.json").write_text(json.dumps(report), encoding="utf-8")
+        (self.profile / "video-native-export.json").write_text(json.dumps(self.success if action is None else action),
+                                                                encoding="utf-8")
+
+    def audit(self, expected_sdk):
+        probe = {"streams": [{"codec_type": "video", "codec_name": "h264", "width": 720, "height": 960,
+                               "nb_read_frames": "9"}], "format": {"duration": "0.3"}}
+        with patch.object(video, "png_verified", return_value={}), \
+                patch.object(video.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(probe).encode())):
+            return video.verify(self.root, self.apk, expected_sdk)
+
+    def test_api26_valid_fd_evidence_passes_and_missing_probes_fail(self):
+        self.assertEqual(self.audit(26)["status"], "PASS")
+        del self.success["videoPathEvidence"]["negativeProbes"]
+        self.write_results()
+        with self.assertRaisesRegex(ValueError, "negative probes"):
+            self.audit(26)
+
+    def test_api26_requires_separate_action_record_and_explicit_actual_sdk(self):
+        self.write_results(action={})
+        with self.assertRaisesRegex(AssertionError, "differs from its summary"):
+            self.audit(26)
+        self.success["videoPathEvidence"]["androidSdk"] = 35
+        self.write_results()
+        with self.assertRaisesRegex(ValueError, "API 26"):
+            self.audit(26)
+
+    def test_legacy_api35_audit_remains_compatible_without_fd_evidence(self):
+        del self.success["videoPathEvidence"]
+        self.write_results()
+        self.assertEqual(self.audit(35)["status"], "PASS")
+        self.assertEqual(self.audit(None)["status"], "PASS")
+
+    def test_cli_forwards_expected_sdk_and_reports_missing_fd_evidence(self):
+        del self.success["videoPathEvidence"]
+        self.write_results()
+        output = Path(self.temporary.name) / "result"
+        args = ["verify_ui_r05_video_qa.py", "--root", str(self.root), "--apk", str(self.apk),
+                "--output", str(output), "--expected-sdk", "26"]
+        with patch.object(sys, "argv", args), patch.object(video, "png_verified", return_value={}):
+            with self.assertRaises(SystemExit) as result:
+                video.main()
+        self.assertEqual(result.exception.code, 1)
+        report = json.loads((output / "ui-r05-native-audit.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["status"], "FAIL")
+        self.assertIn("API 26 FD", report["errors"][0])
 
 
 if __name__ == "__main__":

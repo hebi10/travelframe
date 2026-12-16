@@ -648,7 +648,7 @@ jobs:
             timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
             timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
           fi
-          python3 scripts/verify_ui_r05_video_qa.py --root artifacts/video-original/native --apk artifacts/apk/app-qaRelease.apk --output artifacts/video-report
+          python3 scripts/verify_ui_r05_video_qa.py --root artifacts/video-original/native --apk artifacts/apk/app-qaRelease.apk --output artifacts/video-report --expected-sdk "$EXPECTED_ANDROID_SDK"
       - name: Preserve independent MP4 audit
         if: always()
         uses: actions/upload-artifact@v4

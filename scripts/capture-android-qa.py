@@ -33,6 +33,7 @@ PROJECT_B = 'qa-demo-project-b'
 PROJECT_A_NAME = 'QA 데모 · 몸의 변화'
 PROJECT_B_NAME = 'QA 촬영 대상 B'
 GUEST_VIDEO_SIZE = (720, 960)
+API26_VIDEO_MAX_BYTES = 16 * 1024 * 1024
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = [('mobile', '720x1600', 320), ('tablet', '1200x1920', 240)]
 DESIGN_PROFILES = [
@@ -686,6 +687,7 @@ class Device:
 
     def seed(self, populated, font_size='medium', theme_mode='dark', intro_seen=True,
              multi_project=False):
+        self.qa_synthetic_video_fixture = None
         if multi_project:
             if not populated:
                 raise ValueError('Multi-project capture requires the populated synthetic fixture')
@@ -706,6 +708,9 @@ class Device:
                                              intro_seen=intro_seen, multi_project=multi_project))
             self.shell('run-as', PACKAGE, 'rm', '-f', 'databases/RKStorage-wal', 'databases/RKStorage-shm', 'databases/RKStorage-journal')
             self.shell('run-as', PACKAGE, 'sh', '-c', 'cat > databases/RKStorage', data=db.read_bytes())
+        if populated and not multi_project and os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') != '1':
+            self.qa_synthetic_video_fixture = dict(appDirectory=app_dir, projectId=PROJECT,
+                                                   photoIds=[f'qa-demo-photo-{index}' for index in range(1, 4)])
         return app_dir
 
 
@@ -1812,12 +1817,13 @@ def private_video_path(uri, app_dir, device, evidence):
     """Prove this synthetic export is in the app's actual private video directory."""
     roots = (f'/data/data/{PACKAGE}', f'/data/user/0/{PACKAGE}')
     allowed_directories = {root + '/files/made-videos' for root in roots}
-    evidence.update(status='checking', appPrivateDirectory=app_dir, persistedVideoUri=uri)
+    evidence.update(status='checking')
     try:
         uri_root, name = private_video_parts(uri, app_dir)
         uri_directory = uri_root + '/files/made-videos'
         app_directory = app_dir + '/files/made-videos'
-        evidence.update(pathSyntaxValidated=True, uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
+        evidence.update(pathSyntaxValidated=True, appPrivateDirectory=app_dir, persistedVideoUri=uri,
+                        uriVideoDirectory=uri_directory, appVideoDirectory=app_directory)
         sdk_text = device.shell('getprop', 'ro.build.version.sdk').strip()
         if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk_text) or int(sdk_text) < 26:
             raise RuntimeError('Actual Android SDK could not be verified')
@@ -1865,9 +1871,231 @@ def private_video_path(uri, app_dir, device, evidence):
         raise
 
 
-def read_private_video(device, uri, app_dir, evidence):
-    relative = private_video_path(uri, app_dir, device, evidence)
-    return device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
+def validate_api26_video_capture(data, stderr, returncode, uid, name):
+    if (not isinstance(name, str) or not re.fullmatch(r'[A-Za-z0-9_-]+\.mp4', name)
+            or not isinstance(data, bytes) or not isinstance(stderr, bytes) or returncode != 0):
+        raise RuntimeError('API 26 video transfer did not complete safely')
+    try:
+        if b'\r' in stderr or not stderr.endswith(b'\n'):
+            raise ValueError('Invalid marker framing')
+        lines = stderr.decode('ascii').splitlines()
+        if len(lines) != 2 or not lines[0].startswith('BF_VIDEO_BEGIN|') or not lines[1].startswith('BF_VIDEO_END|'):
+            raise ValueError('Missing or extra video markers')
+        before = lines[0][len('BF_VIDEO_BEGIN|'):]
+        if before != lines[1][len('BF_VIDEO_END|'):]:
+            raise ValueError('Video metadata changed during transfer')
+        metadata, path3, path4, remote_hash = before.split('|')
+        fields = metadata.split(',')
+        if len(fields) != 8:
+            raise ValueError('Incomplete video metadata')
+        dev, inode, mode, owner, links, size, modified, changed = fields
+        if (not all(re.fullmatch(r'[0-9]+', item) for item in (dev, inode, owner, links, size))
+                or not re.fullmatch(r'8[0-9a-fA-F]{3}', mode)
+                or owner != str(uid) or links != '1' or int(inode) <= 0
+                or not 0 < int(size) <= API26_VIDEO_MAX_BYTES
+                or not re.fullmatch(r'[0-9 :.+-]+', modified)
+                or not re.fullmatch(r'[0-9 :.+-]+', changed)):
+            raise ValueError('Unsafe video metadata')
+        allowed = {f'/data/data/{PACKAGE}/files/made-videos/{name}',
+                   f'/data/user/0/{PACKAGE}/files/made-videos/{name}'}
+        if (path3 not in allowed or path4 not in allowed or len(data) != int(size)
+                or not re.fullmatch(r'[0-9a-f]{64}', remote_hash)
+                or hashlib.sha256(data).hexdigest() != remote_hash):
+            raise ValueError('Video path, byte count or SHA-256 mismatch')
+        return dict(device=dev, inode=inode, mode=mode, appUid=uid, hardLinks=1,
+                    byteCount=len(data), sha256=remote_hash, remoteSha256=remote_hash,
+                    fd3Target=path3, fd4Target=path4, modified=modified, changed=changed)
+    except (UnicodeError, ValueError, OverflowError) as error:
+        raise RuntimeError('API 26 video transfer evidence is invalid') from error
+
+
+def capture_adb_output_limited(argv, stdout_limit, stderr_limit, timeout):
+    """Bound both pipes while waiting for the exact child ADB process."""
+    process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    buffers = {process.stdout: bytearray(), process.stderr: bytearray()}
+    limits = {process.stdout: stdout_limit, process.stderr: stderr_limit}
+    pending = set(buffers)
+    deadline = time.monotonic() + timeout
+    try:
+        while pending:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError('API 26 video transfer timed out')
+            ready, _, _ = select.select(list(pending), [], [], min(remaining, 1))
+            for stream in ready:
+                chunk = os.read(stream.fileno(), min(65536, limits[stream] - len(buffers[stream]) + 1))
+                if not chunk:
+                    pending.remove(stream)
+                    continue
+                buffers[stream].extend(chunk)
+                if len(buffers[stream]) > limits[stream]:
+                    raise RuntimeError('API 26 video transfer exceeded its output bound')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError('API 26 video transfer timed out')
+        code = process.wait(timeout=remaining)
+        return bytes(buffers[process.stdout]), bytes(buffers[process.stderr]), code
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=5)
+        process.stdout.close()
+        process.stderr.close()
+
+
+def read_api26_private_video(device, uri, app_dir, video, evidence):
+    uri_root, name = private_video_parts(uri, app_dir)
+    evidence.update(status='checking', pathSyntaxValidated=True, appPrivateDirectory=app_dir,
+                    persistedVideoUri=uri, uriVideoDirectory=uri_root + '/files/made-videos',
+                    appVideoDirectory=app_dir + '/files/made-videos')
+    try:
+        serial = hosted_emulator_serial(device)
+        if device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip() != '26':
+            raise RuntimeError('API 26 video capture requires the exact Android SDK')
+        fixture = getattr(device, 'qa_synthetic_video_fixture', None)
+        expected = dict(appDirectory=app_dir, projectId=PROJECT,
+                        photoIds=[f'qa-demo-photo-{index}' for index in range(1, 4)])
+        if (fixture != expected or not isinstance(video, dict) or video.get('projectId') != PROJECT
+                or video.get('photoIds') != expected['photoIds'] or not isinstance(video.get('id'), str)
+                or name != video['id'] + '.mp4' or os.environ.get('BODY_FRAME_STORE_DEMO_FIXTURES') == '1'):
+            raise RuntimeError('API 26 video capture requires the exact synthetic fixture and video ID')
+        uid_text = device.shell('run-as', PACKAGE, 'id', '-u', timeout=10).strip()
+        if not re.fullmatch(r'[0-9]+', uid_text) or not 10000 <= int(uid_text) <= 19999:
+            raise RuntimeError('API 26 video capture cannot verify the app UID')
+        uid = int(uid_text)
+        if device.shell('run-as', PACKAGE, 'pwd', timeout=10).strip() != app_dir:
+            raise RuntimeError('API 26 video capture cannot verify the app directory')
+        prefix = ['adb', '-s', serial, 'shell', '-T']
+        probe_source = r"printf 'BF\000\012\015\377'; printf 'BF_QA_STDERR\n' >&2; exit 37"
+        probe_out, probe_err, probe_code = capture_adb_output_limited(
+            [*prefix, shlex.join(['sh', '-c', probe_source])], 64, 256, 10)
+        if (probe_code != 37 or probe_out != b'BF\x00\n\r\xff' or probe_err != b'BF_QA_STDERR\n'):
+            raise RuntimeError('API 26 binary shell transport is unverified')
+        evidence['shellTransportVerified'] = True
+        if device.shell('am', 'force-stop', PACKAGE, timeout=10).strip():
+            raise RuntimeError('API 26 app force-stop reported unexpected output')
+
+        def require_stopped():
+            out, err, code = capture_adb_output_limited([*prefix, shlex.join(['pidof', PACKAGE])], 1024, 1024, 10)
+            if code != 1 or out != b'' or err != b'':
+                raise RuntimeError('API 26 app process absence could not be verified')
+
+        require_stopped()
+        uri_path = uri_root + '/files/made-videos/' + name
+        relative = './files/made-videos/' + name
+        source = r'''fail() { printf 'BF_VIDEO_ERROR:%s\n' "$1" >&2; exit 1; }
+uri_path=$1; relative=$2; uri_root=$4; app_root=$5; name=$6; max=$7; expected_uid=$3; probe_mode=$8
+test "$uri_path" = "$uri_root/files/made-videos/$name" || fail probe_setup
+case "$probe_mode" in
+  capture|wrong-uid) test "$relative" = "./files/made-videos/$name" || fail probe_setup ;;
+  wrong-file) test "$relative" = './files/photos/qa-demo-project/photo-qa-demo-photo-1.jpg' || fail probe_setup ;;
+  *) fail probe_setup ;;
+esac
+test -L /proc/self/fd/0 || fail link_test
+test "$(id -u)" = "$expected_uid" || fail uid
+test "$(pwd)" = "$app_root" || fail cwd
+check_tree() {
+  for root in "$uri_root" "$app_root" .; do
+    for part in "$root" "$root/files" "$root/files/made-videos"; do
+      test ! -L "$part" && test -d "$part" || return 1
+    done
+    part="$root/files/made-videos/$name"
+    test ! -L "$part" && test -f "$part" || return 1
+  done
+}
+check_tree || fail before_tree
+if test "$probe_mode" = wrong-file; then
+  for part in . ./files ./files/photos ./files/photos/qa-demo-project; do
+    test ! -L "$part" && test -d "$part" || fail jpeg_probe_setup
+  done
+  test ! -L "$relative" && test -f "$relative" || fail jpeg_probe_setup
+fi
+exec 3<"$1" || fail open3
+exec 4<"$2" || fail open4
+path3=$(readlink /proc/self/fd/0 <&3 2>/dev/null) || fail link3
+path4=$(readlink /proc/self/fd/0 <&4 2>/dev/null) || fail link4
+allowed1="/data/data/com.haebi.photoguide/files/made-videos/$name"
+allowed2="/data/user/0/com.haebi.photoguide/files/made-videos/$name"
+case "$path3" in "$allowed1"|"$allowed2") ;; *) fail path3 ;; esac
+case "$path4" in "$allowed1"|"$allowed2") ;; *) fail path4 ;; esac
+format='%d,%i,%f,%u,%h,%s,%y,%z'
+meta3=$(stat -L -c "$format" /proc/self/fd/0 <&3 2>/dev/null) || fail stat3
+meta4=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail stat4
+test "$meta3" = "$meta4" || fail mismatch
+set -f; old_ifs=$IFS; IFS=,; set -- $meta3; IFS=$old_ifs
+test "$#" -eq 8 || fail metadata
+dev=$1; inode=$2; mode=$3; owner=$4; links=$5; size=$6
+for number in "$dev" "$inode" "$owner" "$links" "$size"; do
+  case "$number" in ''|*[!0-9]*) fail number ;; esac
+done
+case "$inode" in *[1-9]*) ;; *) fail inode ;; esac
+case "$mode" in 8[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) fail mode ;; esac
+test "$owner" = "$expected_uid" && test "$links" = 1 || fail owner
+test "${#size}" -le 8 && test "$size" -gt 0 && test "$size" -le "$max" || fail size
+hash_line=$(sha256sum <&4 2>/dev/null) || fail hash
+remote_hash=${hash_line%% *}
+test "${#remote_hash}" -eq 64 && test "$hash_line" = "$remote_hash  -" || fail hash_format
+case "$remote_hash" in *[!0-9a-f]*) fail hash_format ;; esac
+meta4_hashed=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail hash_stat
+test "$meta4" = "$meta4_hashed" || fail changed_hash_metadata
+printf 'BF_VIDEO_BEGIN|%s|%s|%s|%s\n' "$meta3" "$path3" "$path4" "$remote_hash" >&2
+chunks=$(( (size + 65535) / 65536 ))
+dd bs=65536 count="$chunks" <&3 2>/dev/null || fail stream
+check_tree || fail after_tree
+path3_after=$(readlink /proc/self/fd/0 <&3 2>/dev/null) || fail after_link3
+path4_after=$(readlink /proc/self/fd/0 <&4 2>/dev/null) || fail after_link4
+meta3_after=$(stat -L -c "$format" /proc/self/fd/0 <&3 2>/dev/null) || fail after_stat3
+meta4_after=$(stat -L -c "$format" /proc/self/fd/0 <&4 2>/dev/null) || fail after_stat4
+test "$path3" = "$path3_after" && test "$path4" = "$path4_after" || fail changed_path
+test "$meta3" = "$meta3_after" && test "$meta4" = "$meta4_after" || fail changed_metadata
+printf 'BF_VIDEO_END|%s|%s|%s|%s\n' "$meta3_after" "$path3_after" "$path4_after" "$remote_hash" >&2'''
+        def command_for(relative_path, expected_uid, mode):
+            return shlex.join(['run-as', PACKAGE, 'sh', '-c', source, 'qa-video-fd-capture',
+                               uri_path, relative_path, expected_uid, uri_root, app_dir, name,
+                               str(API26_VIDEO_MAX_BYTES), mode])
+
+        wrong_uid = str(uid + 1 if uid < 19999 else uid - 1)
+        evidence['negativeProbes'] = dict(wrongUid=False, wrongFile=False)
+        for key, relative_path, expected_uid, mode, marker in (
+            ('wrongUid', relative, wrong_uid, 'wrong-uid', b'BF_VIDEO_ERROR:uid\n'),
+            ('wrongFile', './files/photos/qa-demo-project/photo-qa-demo-photo-1.jpg', uid_text,
+             'wrong-file', b'BF_VIDEO_ERROR:path4\n'),
+        ):
+            out, err, code = capture_adb_output_limited(
+                [*prefix, command_for(relative_path, expected_uid, mode)], 0, 1024, 10)
+            if code != 1 or out != b'' or err != marker:
+                raise RuntimeError('API 26 negative probe failed to block the unsafe read')
+            evidence['negativeProbes'][key] = True
+
+        command = command_for(relative, uid_text, 'capture')
+        data, stderr, returncode = capture_adb_output_limited([*prefix, command], API26_VIDEO_MAX_BYTES, 8192, 30)
+        if returncode:
+            reason = re.search(rb'(?:^|\n)BF_VIDEO_ERROR:([a-z0-9_]+)\n', stderr)
+            if reason:
+                evidence['captureFailure'] = reason[1].decode('ascii')
+        verified = validate_api26_video_capture(data, stderr, returncode, uid, name)
+        require_stopped()
+        evidence.update(status='verified-api26-fd', androidSdk=26, appUid=uid, appStopped=True,
+                        capture=verified)
+        return data
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
+
+
+def read_private_video(device, uri, app_dir, evidence, video=None):
+    try:
+        private_video_parts(uri, app_dir)
+        sdk = device.shell('getprop', 'ro.build.version.sdk', timeout=10).strip()
+        if not re.fullmatch(r'[1-9][0-9]{0,2}', sdk) or int(sdk) < 26:
+            raise RuntimeError('Actual Android SDK could not be verified')
+        if sdk == '26':
+            return read_api26_private_video(device, uri, app_dir, video, evidence)
+        relative = private_video_path(uri, app_dir, device, evidence)
+        return device.run('exec-out', 'run-as', PACKAGE, 'cat', relative, binary=True)
+    except Exception as error:
+        evidence.update(status='rejected', error=str(error))
+        raise
 
 
 def validate_video_probe(probe):
@@ -2175,10 +2403,10 @@ def video_smoke(device, directory, restart=True):
         video = videos[0]
         # Keep the synthetic fixture's paths when the containment check fails.
         # The raw URI is evidence only; it never authorizes a filesystem read.
-        result['videoPathEvidence'] = dict(appPrivateDirectory=app_dir, persistedVideoUri=video.get('uri'))
+        result['videoPathEvidence'] = {}
         records.append(capture(device, directory, 'video-detail', 'video/' + video['id'], ['QA 데모']))
         device.shell('am', 'force-stop', PACKAGE)
-        data = read_private_video(device, video['uri'], app_dir, result['videoPathEvidence'])
+        data = read_private_video(device, video['uri'], app_dir, result['videoPathEvidence'], video)
         if len(data) < 32 or b'ftyp' not in data[:32]:
             raise RuntimeError('Persisted export is not an MP4 file')
         path = directory / 'native-video-smoke.mp4'

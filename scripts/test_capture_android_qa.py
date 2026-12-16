@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only checks for fixture integrity and UI selector interpretation."""
 import importlib.util
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -129,6 +130,171 @@ class CaptureHelpersTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 qa.private_video_path(uri, app, Mock(), {})
 
+    def test_api26_capture_requires_exact_markers_metadata_paths_and_byte_count(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_path = '/data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        timestamp = '2026-12-16 00:00:00.123456789 +0000'
+        meta = '12,345,8180,10123,1,4,' + timestamp + ',' + timestamp
+        digest = hashlib.sha256(b'MP4!').hexdigest()
+        line = meta + '|' + uri_path + '|' + uri_path + '|' + digest
+        stderr = ('BF_VIDEO_BEGIN|' + line + '\nBF_VIDEO_END|' + line + '\n').encode()
+        evidence = qa.validate_api26_video_capture(b'MP4!', stderr, 0, 10123, '123-demo.mp4')
+        self.assertEqual(evidence['byteCount'], 4)
+        self.assertEqual(evidence['remoteSha256'], digest)
+        self.assertEqual(evidence['sha256'], digest)
+        self.assertEqual((evidence['device'], evidence['inode']), ('12', '345'))
+        for data, err, code in [
+            (b'MP4!', stderr, 1),
+            (b'MP4', stderr, 0),
+            (b'MP4!x', stderr, 0),
+            (b'MP4!', stderr.replace(b'BF_VIDEO_END', b'BF_VIDEO_BAD'), 0),
+            (b'MP4!', stderr + b'extra\n', 0),
+            (b'MP4!', stderr.replace(b'10123,1,4', b'10124,1,4'), 0),
+            (b'MP4!', stderr.replace(b'10123,1,4', b'10123,2,4'), 0),
+            (b'MP4!', stderr.replace(b'8180,10123', b'a180,10123'), 0),
+            (b'MP4!', stderr.replace(uri_path.encode(), b'/data/user/0/other/files/made-videos/123-demo.mp4'), 0),
+            (b'MP4!', stderr.replace(b'BF_VIDEO_END|12,345', b'BF_VIDEO_END|12,346'), 0),
+            (b'MP4?', stderr, 0),
+            (b'MP4!', stderr.replace(digest.encode(), b'0' * 64), 0),
+            (b'MP4!', stderr.replace(digest.encode(), b'0' * 64, 1), 0),
+            (b'MP4!', stderr.replace(digest.encode(), b'z' * 64), 0),
+        ]:
+            with self.subTest(data=data, stderr=err, code=code), self.assertRaises(RuntimeError):
+                qa.validate_api26_video_capture(data, err, code, 10123, '123-demo.mp4')
+
+    def test_api26_capture_rejects_invalid_size_and_name(self):
+        timestamp = '2026-12-16 00:00:00.123456789 +0000'
+        path = '/data/data/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        for size in (0, qa.API26_VIDEO_MAX_BYTES + 1):
+            meta = f'12,345,8180,10123,1,{size},{timestamp},{timestamp}'
+            line = meta + '|' + path + '|' + path + '|' + '0' * 64
+            stderr = ('BF_VIDEO_BEGIN|' + line + '\nBF_VIDEO_END|' + line + '\n').encode()
+            with self.assertRaises(RuntimeError):
+                qa.validate_api26_video_capture(b'', stderr, 0, 10123, '123-demo.mp4')
+        with self.assertRaises(RuntimeError):
+            qa.validate_api26_video_capture(b'', b'', 0, 10123, '../other.mp4')
+
+    def test_api26_same_fd_capture_accepts_only_hosted_fixture_and_complete_output(self):
+        app = '/data/data/com.haebi.photoguide'
+        uri_path = '/data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
+        uri = 'file://' + uri_path
+        photo_ids = ['qa-demo-photo-1', 'qa-demo-photo-2', 'qa-demo-photo-3']
+        video = dict(id='123-demo', projectId=qa.PROJECT, photoIds=photo_ids)
+        env = {'GITHUB_ACTIONS': 'true', 'RUNNER_ENVIRONMENT': 'github-hosted',
+               'GITHUB_REPOSITORY': 'hebi10/travelframe', 'GITHUB_EVENT_NAME': 'workflow_dispatch',
+               'GITHUB_WORKFLOW': 'Body Frame recapture verified existing APK', 'ANDROID_SERIAL': 'emulator-5554'}
+        device = Mock()
+        device.prefix = ['adb', '-s', 'emulator-5554']
+        device.qa_synthetic_video_fixture = dict(appDirectory=app, projectId=qa.PROJECT, photoIds=photo_ids)
+        device.run.return_value = 'device'
+        def shell(*args, **kwargs):
+            if args == ('getprop', 'ro.kernel.qemu'): return '1'
+            if args == ('getprop', 'ro.build.version.sdk'): return '26'
+            if args == ('run-as', qa.PACKAGE, 'id', '-u'): return '10123'
+            if args == ('run-as', qa.PACKAGE, 'pwd'): return app
+            if args == ('am', 'force-stop', qa.PACKAGE): return ''
+            raise AssertionError(f'unexpected command {args!r}')
+        device.shell.side_effect = shell
+        timestamp = '2026-12-16 00:00:00.123456789 +0000'
+        meta = '12,345,8180,10123,1,4,' + timestamp + ',' + timestamp
+        marker = (meta + '|' + uri_path + '|' + uri_path + '|' + hashlib.sha256(b'MP4!').hexdigest())
+        stderr = ('BF_VIDEO_BEGIN|' + marker + '\nBF_VIDEO_END|' + marker + '\n').encode()
+        probe = (b'BF\x00\n\r\xff', b'BF_QA_STDERR\n', 37)
+        absent = (b'', b'', 1)
+        wrong_uid = (b'', b'BF_VIDEO_ERROR:uid\n', 1)
+        wrong_file = (b'', b'BF_VIDEO_ERROR:path4\n', 1)
+        evidence = {}
+        with patch.dict(qa.os.environ, env, clear=True), \
+                patch.object(qa, 'capture_adb_output_limited', side_effect=[probe, absent, wrong_uid, wrong_file, (b'MP4!', stderr, 0), absent]) as capture:
+            self.assertEqual(qa.read_private_video(device, uri, app, evidence, video), b'MP4!')
+        self.assertEqual(evidence['status'], 'verified-api26-fd')
+        self.assertEqual(evidence['capture']['byteCount'], 4)
+        self.assertTrue(evidence['appStopped'])
+        self.assertEqual(evidence['negativeProbes'], {'wrongUid': True, 'wrongFile': True})
+        self.assertEqual(capture.call_count, 6)
+        self.assertEqual(capture.call_args_list[2].args[1:4], (0, 1024, 10))
+        self.assertEqual(capture.call_args_list[3].args[1:4], (0, 1024, 10))
+        uid_command = qa.shlex.split(capture.call_args_list[2].args[0][-1])
+        file_command = qa.shlex.split(capture.call_args_list[3].args[0][-1])
+        self.assertEqual((uid_command[8], uid_command[-1]), ('10124', 'wrong-uid'))
+        self.assertEqual((file_command[7], file_command[-1]),
+                         ('./files/photos/qa-demo-project/photo-qa-demo-photo-1.jpg', 'wrong-file'))
+        args = capture.call_args_list[4].args
+        self.assertEqual(args[0][:5], ['adb', '-s', 'emulator-5554', 'shell', '-T'])
+        self.assertEqual((args[1], args[2], args[3]), (qa.API26_VIDEO_MAX_BYTES, 8192, 30))
+        command = qa.shlex.split(args[0][-1])
+        self.assertEqual(command[:4], ['run-as', qa.PACKAGE, 'sh', '-c'])
+        self.assertEqual(command[6:9], [uri_path, './files/made-videos/123-demo.mp4', '10123'])
+        self.assertIn('exec 3<"$1"', command[4])
+        self.assertIn('exec 4<"$2"', command[4])
+        self.assertIn('sha256sum <&4', command[4])
+        self.assertIn('dd bs=65536', command[4])
+
+        for blocked in [(b'x', b'BF_VIDEO_ERROR:uid\n', 1), (b'', b'BF_VIDEO_ERROR:wrong\n', 1),
+                        (b'', b'BF_VIDEO_ERROR:uid\n', 0)]:
+            with self.subTest(blocked=blocked), patch.dict(qa.os.environ, env, clear=True), \
+                    patch.object(qa, 'capture_adb_output_limited', side_effect=[probe, absent, blocked]) as guarded:
+                with self.assertRaisesRegex(RuntimeError, 'negative probe'):
+                    qa.read_private_video(device, uri, app, {}, video)
+                self.assertEqual(guarded.call_count, 3)
+        for blocked in [(b'x', b'BF_VIDEO_ERROR:path4\n', 1), (b'', b'BF_VIDEO_ERROR:wrong\n', 1),
+                        (b'', b'BF_VIDEO_ERROR:path4\n', 0)]:
+            evidence = {}
+            with self.subTest(blocked=blocked), patch.dict(qa.os.environ, env, clear=True), \
+                    patch.object(qa, 'capture_adb_output_limited', side_effect=[probe, absent, wrong_uid, blocked]) as guarded:
+                with self.assertRaisesRegex(RuntimeError, 'negative probe'):
+                    qa.read_private_video(device, uri, app, evidence, video)
+                self.assertEqual(guarded.call_count, 4)
+                self.assertEqual(evidence['negativeProbes'], {'wrongUid': True, 'wrongFile': False})
+
+        with patch.dict(qa.os.environ, dict(env, GITHUB_EVENT_NAME='push'), clear=True), \
+                patch.object(qa, 'capture_adb_output_limited') as forbidden:
+            with self.assertRaises(RuntimeError):
+                qa.read_private_video(device, uri, app, {}, video)
+            forbidden.assert_not_called()
+        with patch.dict(qa.os.environ, env, clear=True), patch.object(qa, 'capture_adb_output_limited') as forbidden:
+            with self.assertRaises(RuntimeError):
+                qa.read_private_video(device, uri, app, {}, dict(video, id='different'))
+            forbidden.assert_not_called()
+        for pidof in [(b'', b'pidof failed', 2), (b'1234\n', b'', 0), (b'', b'', 0), (b'', b'error', 1)]:
+            with self.subTest(pidof=pidof), patch.dict(qa.os.environ, env, clear=True), \
+                    patch.object(qa, 'capture_adb_output_limited', side_effect=[probe, pidof]) as forbidden:
+                with self.assertRaisesRegex(RuntimeError, 'process absence'):
+                    qa.read_private_video(device, uri, app, {}, video)
+                self.assertEqual(forbidden.call_count, 2)
+        unsafe_evidence = {}
+        with patch.dict(qa.os.environ, env, clear=True), patch.object(qa, 'capture_adb_output_limited') as forbidden:
+            with self.assertRaises(ValueError):
+                qa.read_private_video(device, uri.replace('/123-demo.mp4', '/../other.mp4'), app, unsafe_evidence, video)
+            forbidden.assert_not_called()
+            self.assertNotIn('persistedVideoUri', unsafe_evidence)
+
+    def test_limited_adb_capture_stops_its_child_on_oversized_stdout(self):
+        child = Mock()
+        out = Mock(); err = Mock()
+        out.fileno.return_value = 11
+        err.fileno.return_value = 12
+        child.stdout = out; child.stderr = err
+        child.poll.return_value = None
+        with patch.object(qa.subprocess, 'Popen', return_value=child), \
+                patch.object(qa.select, 'select', return_value=([out], [], [])), \
+                patch.object(qa.os, 'read', return_value=b'12345'):
+            with self.assertRaisesRegex(RuntimeError, 'output bound'):
+                qa.capture_adb_output_limited(['adb'], 4, 100, 10)
+        child.kill.assert_called_once()
+        out.close.assert_called_once()
+        err.close.assert_called_once()
+
+    def test_limited_adb_capture_stops_its_child_on_timeout(self):
+        child = Mock()
+        child.stdout = Mock(); child.stderr = Mock()
+        child.poll.return_value = None
+        with patch.object(qa.subprocess, 'Popen', return_value=child), \
+                patch.object(qa.time, 'monotonic', side_effect=[0, 31]):
+            with self.assertRaises(TimeoutError):
+                qa.capture_adb_output_limited(['adb'], 4, 100, 30)
+        child.kill.assert_called_once()
+
     def test_private_video_alias_is_allowed_only_after_device_resolves_both_directories(self):
         uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
         pwd_dir = '/data/data/com.haebi.photoguide/files/made-videos'
@@ -205,7 +371,7 @@ class CaptureHelpersTest(unittest.TestCase):
         uri_dir = '/data/user/0/com.haebi.photoguide/files/made-videos'
         uri = 'file://' + uri_dir + '/123-demo.mp4'
         device = Mock()
-        device.shell.side_effect = ['35', '10123', uri_dir, uri_dir, uri_dir + '/123-demo.mp4']
+        device.shell.side_effect = ['35', '35', '10123', uri_dir, uri_dir, uri_dir + '/123-demo.mp4']
         device.run.return_value = b'synthetic-mp4-bytes'
         evidence = {}
         self.assertEqual(qa.read_private_video(device, uri, app, evidence), b'synthetic-mp4-bytes')
@@ -214,7 +380,7 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertEqual(evidence['status'], 'verified-alias')
 
         rejected = Mock()
-        rejected.shell.side_effect = ['35', '10123', uri_dir, '/data/user/0/other/files/made-videos']
+        rejected.shell.side_effect = ['35', '35', '10123', uri_dir, '/data/user/0/other/files/made-videos']
         evidence = {}
         with self.assertRaises(ValueError):
             qa.read_private_video(rejected, uri, app, evidence)
@@ -260,7 +426,7 @@ class CaptureHelpersTest(unittest.TestCase):
         probe = subprocess.CompletedProcess([], 37, b'BF\x00\n\r\xff', b'BF_QA_STDERR\n')
         with patch.object(qa.subprocess, 'run', return_value=probe) as run:
             with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
-                qa.read_private_video(device, uri, app, evidence)
+                qa.private_video_path(uri, app, device, evidence)
         self.assertEqual(run.call_count, 1)
         self.assertEqual(run.call_args.args[0][:5], ['adb', '-s', 'emulator-5554', 'shell', '-T'])
         self.assertEqual(evidence['status'], 'rejected')
@@ -330,7 +496,7 @@ class CaptureHelpersTest(unittest.TestCase):
         probe = subprocess.CompletedProcess([], 37, b'BF\x00\n\r\xff', b'BF_QA_STDERR\n')
         with patch.object(qa.subprocess, 'run', return_value=probe):
             with self.assertRaisesRegex(RuntimeError, 'API 26.*unverified'):
-                qa.read_private_video(device, uri, app, evidence)
+                qa.private_video_path(uri, app, device, evidence)
         diagnostic = evidence['metadataDiagnostic']
         self.assertEqual(diagnostic['status'], 'incomplete')
         self.assertEqual(diagnostic['fdEvidence']['status'], 'incomplete')
@@ -459,12 +625,12 @@ class CaptureHelpersTest(unittest.TestCase):
         app = '/data/data/com.haebi.photoguide'
         uri = 'file:///data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4'
         device = Mock()
-        device.shell.side_effect = ['35', '10123', qa.AdbTransportError('emulator disconnected')]
+        device.shell.side_effect = ['35', '35', '10123', qa.AdbTransportError('emulator disconnected')]
         evidence = {}
         with self.assertRaises(qa.AdbTransportError):
             qa.read_private_video(device, uri, app, evidence)
         self.assertEqual(evidence['metadataDiagnostic']['status'], 'skipped')
-        self.assertEqual(device.shell.call_count, 3)
+        self.assertEqual(device.shell.call_count, 4)
         device.run.assert_not_called()
 
     def test_synthetic_path_diagnostic_logging_omits_unvalidated_values(self):

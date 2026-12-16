@@ -36,7 +36,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
         for value in (0.3 + tolerance + 1e-6, 0.3 - tolerance - 1e-6, None, float("nan"), True):
             self.assertFalse(audit.valid_native_duration(value), value)
 
-    def fixture(self, root):
+    def fixture(self, root, sdk=35):
         native, stage6 = root / "native", root / "stage6"
         native.mkdir()
         stage6.mkdir()
@@ -48,7 +48,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             directory = native / profile
             directory.mkdir()
             width, height, density = audit.NATIVE_GEOMETRY[profile]
-            (directory / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n35\n")
+            (directory / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n{sdk}\n")
             (directory / "native-video-smoke.mp4").write_bytes(mp4_bytes)
             for screen in audit.NATIVE_SCREENS:
                 row = {"profile": profile, "screen": screen, "status": "captured", "sha256": "1" * 64}
@@ -60,6 +60,25 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
                                    video={"photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
                                    probe={"codec": "h264", "width": 720, "height": 960, "duration": 0.3, "frames": "9"},
                                    intervalPixelEvidence=[{}, {}, {}])
+                        if sdk == 26:
+                            app = "/data/data/com.haebi.photoguide"
+                            path = app + "/files/made-videos/123-demo.mp4"
+                            alternate = "/data/user/0/com.haebi.photoguide/files/made-videos/123-demo.mp4"
+                            row.update(bytes=len(mp4_bytes), video={
+                                "id": "123-demo", "projectId": "qa-demo-project", "uri": "file://" + alternate,
+                                "photoIds": ["qa-demo-photo-1", "qa-demo-photo-2", "qa-demo-photo-3"]},
+                                videoPathEvidence={
+                                    "status": "verified-api26-fd", "pathSyntaxValidated": True, "androidSdk": 26,
+                                    "appUid": 10077, "appStopped": True, "shellTransportVerified": True,
+                                    "appPrivateDirectory": app, "persistedVideoUri": "file://" + alternate,
+                                    "uriVideoDirectory": alternate.rsplit("/", 1)[0],
+                                    "appVideoDirectory": app + "/files/made-videos",
+                                    "negativeProbes": {"wrongUid": True, "wrongFile": True},
+                                    "capture": {"device": "253", "inode": "3412", "mode": "8180",
+                                                "appUid": 10077, "hardLinks": 1, "byteCount": len(mp4_bytes),
+                                                "sha256": mp4_sha, "remoteSha256": mp4_sha,
+                                                "fd3Target": path, "fd4Target": alternate},
+                                })
                     else:
                         row.update(videosUnchanged=True, guestQuotaUnchanged=True)
                         if screen == "video-background-cancel":
@@ -91,7 +110,7 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
         for name, (width, height, density) in audit.STAGE6_GEOMETRY.items():
             folder = stage6 / name
             folder.mkdir()
-            (folder / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n35\n")
+            (folder / "device.txt").write_text(f"Override size: {width}x{height}\nOverride density: {density}\n{sdk}\n")
         visual_manifest = {"scenario": "visual", "apkSha256": apk_sha, "captured": 200, "failed": 0,
                            "visualDesignMatrix": matrix, "captures": visual_records}
         return native, stage6, apk_sha, native_manifest, visual_manifest
@@ -180,6 +199,63 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
             record["sha256"] = hashlib.sha256(broken).hexdigest()
             with self.assertRaisesRegex(ValueError, "PNG decode failed"):
                 audit.verify_screenshot(root, record, ("mobile",), (1, 1))
+
+    def test_api26_fd_evidence_must_match_the_actual_mp4_and_record(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            native, stage6, sha, original, visual = self.fixture(Path(tmp), sdk=26)
+            self.write_manifests(native, stage6, original, visual)
+            self.assertEqual(audit.verify_capture_sets(native, stage6, sha, 26, Mock()),
+                             {"nativeRecords": 84, "stage6Records": 200})
+            cases = [
+                ("missing evidence", lambda r: r.pop("videoPathEvidence")),
+                ("wrong status", lambda r: r["videoPathEvidence"].update(status="verified-exact")),
+                ("claimed wrong sdk", lambda r: r["videoPathEvidence"].update(androidSdk=35)),
+                ("wrong uid", lambda r: r["videoPathEvidence"].update(appUid=0)),
+                ("uid mismatch", lambda r: r["videoPathEvidence"]["capture"].update(appUid=10078)),
+                ("app running", lambda r: r["videoPathEvidence"].update(appStopped=False)),
+                ("unknown transport", lambda r: r["videoPathEvidence"].update(shellTransportVerified=False)),
+                ("missing negative probes", lambda r: r["videoPathEvidence"].pop("negativeProbes")),
+                ("wrong uid probe", lambda r: r["videoPathEvidence"]["negativeProbes"].update(wrongUid=False)),
+                ("wrong file probe", lambda r: r["videoPathEvidence"]["negativeProbes"].update(wrongFile=False)),
+                ("missing capture", lambda r: r["videoPathEvidence"].pop("capture")),
+                ("unsafe fd", lambda r: r["videoPathEvidence"]["capture"].update(fd3Target="/sdcard/123-demo.mp4")),
+                ("other filename", lambda r: r["videoPathEvidence"]["capture"].update(
+                    fd4Target="/data/data/com.haebi.photoguide/files/made-videos/other.mp4")),
+                ("bad uri", lambda r: r["videoPathEvidence"].update(persistedVideoUri="file:///sdcard/123-demo.mp4")),
+                ("video uri mismatch", lambda r: r["video"].update(uri="file:///sdcard/123-demo.mp4")),
+                ("different video", lambda r: r["video"].update(id="other")),
+                ("remote hash", lambda r: r["videoPathEvidence"]["capture"].update(remoteSha256="0" * 64)),
+                ("host hash", lambda r: r["videoPathEvidence"]["capture"].update(sha256="0" * 64)),
+                ("short data", lambda r: r["videoPathEvidence"]["capture"].update(byteCount=1)),
+                ("record size", lambda r: r.update(bytes=1)),
+                ("symlink mode", lambda r: r["videoPathEvidence"]["capture"].update(mode="a1ff")),
+                ("hard links", lambda r: r["videoPathEvidence"]["capture"].update(hardLinks=2)),
+                ("invalid inode", lambda r: r["videoPathEvidence"]["capture"].update(inode="0")),
+            ]
+            for name, change in cases:
+                with self.subTest(name=name):
+                    changed = copy.deepcopy(original)
+                    row = next(r for r in changed["captures"]
+                               if r["profile"] == "mobile" and r["screen"] == "video-native-export")
+                    change(row)
+                    (native / "mobile" / "video-native-export.json").write_text(json.dumps(row), encoding="utf-8")
+                    self.write_manifests(native, stage6, changed, visual)
+                    with self.assertRaises(ValueError):
+                        audit.verify_capture_sets(native, stage6, sha, 26, Mock())
+
+            changed = copy.deepcopy(original)
+            row = next(r for r in changed["captures"]
+                       if r["profile"] == "mobile" and r["screen"] == "video-native-export")
+            mp4 = native / "mobile" / "native-video-smoke.mp4"
+            tampered = b"altered video"
+            mp4.write_bytes(tampered)
+            row["bytes"] = len(tampered)
+            row["sha256"] = hashlib.sha256(tampered).hexdigest()
+            row["videoPathEvidence"]["capture"].update(byteCount=len(tampered), sha256=row["sha256"])
+            (native / "mobile" / "video-native-export.json").write_text(json.dumps(row), encoding="utf-8")
+            self.write_manifests(native, stage6, changed, visual)
+            with self.assertRaisesRegex(ValueError, "remote or host MP4 hash mismatch"):
+                audit.verify_capture_sets(native, stage6, sha, 26, Mock())
 
     def test_prior_api35_requires_exact_visual_source_apk_and_mp4(self):
         source, apk = "a" * 40, "b" * 64

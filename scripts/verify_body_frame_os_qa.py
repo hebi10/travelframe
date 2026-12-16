@@ -128,6 +128,50 @@ def verify_screenshot(root, record, parts, expected_size):
     decode_png(png)
 
 
+def verify_api26_video_fd(record, mp4_data):
+    """Independently compare API 26 same-FD evidence with the received MP4."""
+    evidence = record.get("videoPathEvidence") if isinstance(record, dict) else None
+    require(isinstance(evidence, dict) and evidence.get("status") == "verified-api26-fd"
+            and evidence.get("pathSyntaxValidated") is True
+            and type(evidence.get("androidSdk")) is int and evidence["androidSdk"] == 26
+            and type(evidence.get("appUid")) is int and 10000 <= evidence["appUid"] <= 19999
+            and evidence.get("appStopped") is True and evidence.get("shellTransportVerified") is True,
+            "API 26 FD video identity or safety evidence is incomplete")
+    negative = evidence.get("negativeProbes")
+    require(isinstance(negative, dict) and negative.get("wrongUid") is True and negative.get("wrongFile") is True,
+            "API 26 FD negative probes are incomplete")
+    capture = evidence.get("capture")
+    video = record.get("video")
+    require(isinstance(capture, dict) and isinstance(video, dict), "API 26 FD capture or video record is missing")
+    video_id = video.get("id")
+    require(isinstance(video_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", video_id)
+            and video.get("projectId") == "qa-demo-project", "API 26 synthetic video identity is invalid")
+    roots = ("/data/data/com.haebi.photoguide", "/data/user/0/com.haebi.photoguide")
+    files = {root + "/files/made-videos/" + video_id + ".mp4" for root in roots}
+    uri = evidence.get("persistedVideoUri")
+    app = evidence.get("appPrivateDirectory")
+    fd3, fd4 = capture.get("fd3Target"), capture.get("fd4Target")
+    require(isinstance(app, str) and app in roots and isinstance(uri, str) and uri.startswith("file://") and uri[7:] in files
+            and video.get("uri") == uri and evidence.get("uriVideoDirectory") == uri[7:].rsplit("/", 1)[0]
+            and evidence.get("appVideoDirectory") == app + "/files/made-videos"
+            and isinstance(fd3, str) and fd3 in files and isinstance(fd4, str) and fd4 in files,
+            "API 26 FD video paths do not match the recorded app-private video")
+    device, inode, mode = capture.get("device"), capture.get("inode"), capture.get("mode")
+    require(isinstance(device, str) and re.fullmatch(r"[0-9]+", device)
+            and isinstance(inode, str) and re.fullmatch(r"[0-9]+", inode) and int(inode) > 0
+            and isinstance(mode, str) and re.fullmatch(r"8[0-9a-fA-F]{3}", mode)
+            and type(capture.get("appUid")) is int and capture["appUid"] == evidence["appUid"]
+            and type(capture.get("hardLinks")) is int and capture["hardLinks"] == 1,
+            "API 26 FD file identity or ownership is invalid")
+    require(isinstance(mp4_data, bytes) and 0 < len(mp4_data) <= 16 * 1024 * 1024
+            and type(capture.get("byteCount")) is int and capture["byteCount"] == len(mp4_data)
+            and type(record.get("bytes")) is int and record["bytes"] == len(mp4_data),
+            "API 26 FD byte count does not match the MP4")
+    actual = hashlib.sha256(mp4_data).hexdigest()
+    require(record.get("sha256") == actual and capture.get("sha256") == actual
+            and capture.get("remoteSha256") == actual, "API 26 FD remote or host MP4 hash mismatch")
+
+
 def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=verify_screenshot):
     require(bool(SHA256.fullmatch(apk_sha or "")), "Expected APK SHA-256 is required")
     original = load_json(native / "capture-manifest.json")
@@ -182,6 +226,8 @@ def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=
                         and SHA256.fullmatch(record["sha256"])
                         and hashlib.sha256(mp4.read_bytes()).hexdigest() == record["sha256"],
                         f"Native MP4 hash mismatch: {profile}")
+                if expected_sdk == 26:
+                    verify_api26_video_fd(record, mp4.read_bytes())
         else:
             screenshot_check(native, record, (profile,), NATIVE_GEOMETRY[profile][:2])
 
