@@ -318,13 +318,15 @@ export default function BodyFrameCompareScreen() {
     }
   };
 
+  const showSliderFooter = !loading && !error && !!comparison && comparisonMode === "slider";
+
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
-        style={{ marginTop: insets.top }}
+        style={{ marginTop: insets.top, marginBottom: showSliderFooter ? 0 : insets.bottom }}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: Math.max(8, 16 - insets.top), paddingBottom: insets.bottom + 28 }
+          { paddingTop: Math.max(8, 16 - insets.top), paddingBottom: showSliderFooter ? insets.bottom + 28 : 28 }
         ]}
       >
         <View style={styles.header}>
@@ -648,7 +650,7 @@ export default function BodyFrameCompareScreen() {
           </OptionalRecordingView>
         </View>
       ) : null}
-      {!loading && !error && comparison && comparisonMode === "slider" ? (
+      {showSliderFooter ? (
         <View
           style={[
             styles.footer,

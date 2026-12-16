@@ -117,8 +117,14 @@ def metrics_hierarchy_text(root):
             if (value := node.get(key, ""))]
 
 
+def metrics_visible_text(root):
+    return [value for node in root.iter("node")
+            if node.get("package") == PACKAGE and node.get("visible-to-user") == "true"
+            for key in ("text", "content-desc") if (value := node.get(key, ""))]
+
+
 def require_metrics_tab(root):
-    strings = metrics_hierarchy_text(root)
+    strings = metrics_visible_text(root)
     matches = [node for node in root.iter("node")
                if node.get("content-desc") == "수치" and node.get("package") == PACKAGE
                and node.get("selected") == "true" and node.get("enabled") == "true"
@@ -126,6 +132,23 @@ def require_metrics_tab(root):
     os_qa.require(len(matches) == 1 and any("QA 데모" in text for text in strings)
                   and any("수치 기록" in text for text in strings),
                   "Project metrics tab is not visibly selected")
+
+
+def verify_project_metrics_pixels(path):
+    """Apply the Stage13 32x32 RGB check to each independently retained frame."""
+    try:
+        pixels = subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path),
+             "-vf", "scale=32:32,format=rgb24", "-frames:v", "1", "-f", "rawvideo", "pipe:1"],
+            capture_output=True, check=True, timeout=20,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f"Unable to inspect project metrics screenshot pixels: {path}") from error
+    # Checking within each channel also rejects a solid coloured image, whose
+    # RGB channels can otherwise have a large range despite having one colour.
+    os_qa.require(len(pixels) == 32 * 32 * 3
+                  and max(max(pixels[offset::3]) - min(pixels[offset::3]) for offset in range(3)) >= 18,
+                  f"Project metrics screenshot pixels are blank or uniform: {path}")
 
 
 def verify_project_metrics_frame(directory, variant, name, frame, size):
@@ -137,6 +160,7 @@ def verify_project_metrics_frame(directory, variant, name, frame, size):
     record = {"screen": name, "width": frame.get("width"), "height": frame.get("height"),
               "sha256": frame.get("pngSha256")}
     os_qa.verify_screenshot(directory, record, (variant, "diagnostics", "project-metrics"), size)
+    verify_project_metrics_pixels(directory / variant / (base + ".png"))
     xml_path = directory / variant / (base + ".xml")
     try:
         xml_bytes = xml_path.read_bytes()
@@ -187,10 +211,21 @@ def verify_project_metrics_evidence(directory, record, geometry):
         raise ValueError("Restored project metrics XML is missing or invalid") from error
     os_qa.require(restored.tag == "hierarchy", "Restored project metrics hierarchy is invalid")
     require_metrics_tab(restored)
-    history_text = metrics_hierarchy_text(history)
-    os_qa.require(all(any(label in text for text in history_text)
-                      for label in ("프로젝트로 돌아가기", "수치 기록", "QA 데모")),
+    history_text = metrics_visible_text(history)
+    os_qa.require(all(any(label in text for text in history_text) for label in ("수치 기록", "QA 데모")),
                   "Project measurement history destination is missing")
+    back_matches = [node for node in history.iter("node")
+                    if node.get("clickable") == "true"
+                    and (node.get("content-desc") or node.get("text") or "") == "프로젝트로 돌아가기"]
+    os_qa.require(len(back_matches) == 1, "Project measurement history back action is missing or ambiguous")
+    back = back_matches[0]
+    back_rect = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", back.get("bounds", ""))
+    os_qa.require(back.get("package") == PACKAGE and back.get("enabled") == "true"
+                  and back.get("visible-to-user") == "true" and back_rect is not None,
+                  "Project measurement history back action is inactive or invisible")
+    bx1, by1, bx2, by2 = map(int, back_rect.groups())
+    os_qa.require(0 <= bx1 < bx2 <= width and 0 <= by1 < by2 <= height,
+                  "Project measurement history back action is outside the screen")
 
     label = button.get("label")
     os_qa.require(isinstance(label, str) and
@@ -265,6 +300,17 @@ def verify_project_metrics_evidence(directory, record, geometry):
                   and isinstance(proof.get("xmlSha256"), str) and os_qa.SHA256.fullmatch(proof["xmlSha256"])
                   and hashlib.sha256(preaction_bytes).hexdigest() == proof["xmlSha256"],
                   "Project metrics native action XML hash or attributes differ")
+    preaction_matches = [node for node in preaction.iter("node")
+                         if node.get("clickable") == "true"
+                         and (node.get("content-desc") or node.get("text") or "") == label]
+    os_qa.require(len(preaction_matches) == 1,
+                  "Project metrics native action target is missing or ambiguous")
+    preaction_target = preaction_matches[0]
+    os_qa.require(preaction_target.get("package") == PACKAGE and preaction_target.get("enabled") == "true"
+                  and preaction_target.get("visible-to-user") == "true"
+                  and preaction_target.get("raw-bounds") == preaction_target.get("bounds") == target.get("bounds")
+                  and preaction_target.get("bounds") == attributes.get("click-target-bounds"),
+                  "Project metrics native action target differs from the verified button")
     screenshot = proof.get("preclickScreenshot")
     os_qa.require(isinstance(screenshot, dict) and screenshot.get("png") == action_base + ".preclick.png"
                   and screenshot.get("activationPolicy") == "strict-full-visible"
@@ -287,6 +333,7 @@ def verify_project_metrics_evidence(directory, record, geometry):
                   and hashlib.sha256(image).hexdigest() == screenshot_record["sha256"],
                   "Project metrics preclick PNG hash or dimensions differ")
     os_qa.decode_png(image_path)
+    verify_project_metrics_pixels(image_path)
 
 def project_create_button_text_height_dp(xml, density_dpi, label="프로젝트 만들기"):
     """Reject the C7 regression where a project button wraps at 150% font size."""

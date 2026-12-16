@@ -5,16 +5,32 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
+import zlib
 from test_verify_body_frame_os_qa import valid_png
 
 SCRIPT = Path(__file__).resolve().with_name("verify-frame-journal-c7.py")
 SPEC = importlib.util.spec_from_file_location("frame_journal_c7", SCRIPT)
 c7 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(c7)
+
+
+def patterned_png(width, height, solid=False):
+    def chunk(kind, payload):
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    if solid:
+        row = b"\0" + bytes((255, 0, 0)) * width
+    else:
+        row = b"\0" + bytes((0, 0, 0)) * (width // 2) + bytes((255, 255, 255)) * (width - width // 2)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(row * height)) + chunk(b"IEND", b""))
 
 
 class FrameJournalC7Test(unittest.TestCase):
@@ -31,9 +47,13 @@ class FrameJournalC7Test(unittest.TestCase):
                                    for key in ("text", "content-desc") if (value := node.get(key, ""))]
         selected = ('<node package="com.haebi.photoguide" content-desc="수치" '
                     'clickable="true" enabled="true" visible-to-user="true" selected="true"/>')
-        upper_xml = '<hierarchy>' + selected + '<node text="QA 데모 · 몸의 변화"/><node text="수치 기록"/></hierarchy>'
-        history_xml = ('<hierarchy><node content-desc="프로젝트로 돌아가기"/><node text="수치 기록"/>'
-                       '<node text="QA 데모 · 몸의 변화"/></hierarchy>')
+        title_attributes = 'package="com.haebi.photoguide" visible-to-user="true"'
+        upper_xml = (f'<hierarchy>{selected}<node {title_attributes} text="QA 데모 · 몸의 변화"/>'
+                     f'<node {title_attributes} text="수치 기록"/></hierarchy>')
+        history_xml = (f'<hierarchy><node {title_attributes} content-desc="프로젝트로 돌아가기" '
+                       f'clickable="true" enabled="true" bounds="[32,96][128,192]"/>'
+                       f'<node {title_attributes} text="수치 기록"/>'
+                       f'<node {title_attributes} text="QA 데모 · 몸의 변화"/></hierarchy>')
         minimum = (48 * density + 159) // 160
         bounds = [48, height // 2, width - 48, height // 2 + minimum + 16]
         rectangle = f"[{bounds[0]},{bounds[1]}][{bounds[2]},{bounds[3]}]"
@@ -59,7 +79,9 @@ class FrameJournalC7Test(unittest.TestCase):
                       "click-target-bounds": rectangle, "activation-policy": "strict-full-visible",
                       "click-window-package": "com.haebi.photoguide", "click-action-count": "1",
                       "preclick-screenshot-at-ms": "1797408001000"}
-        action_xml = ET.tostring(ET.Element("hierarchy", attributes), encoding="unicode")
+        action_root = ET.Element("hierarchy", attributes)
+        action_root.append(ET.fromstring(button_xml)[0])
+        action_xml = ET.tostring(action_root, encoding="unicode")
         action_xml_path = action_dir / "action-0005.xml"
         action_png = action_dir / "action-0005.preclick.png"
         action_xml_path.write_text(action_xml, encoding="utf-8")
@@ -96,6 +118,7 @@ class FrameJournalC7Test(unittest.TestCase):
         (directory / record["variant"] / "project-metrics.json").write_text(
             json.dumps(record, ensure_ascii=False), encoding="utf-8")
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_metrics_evidence_is_required_for_every_profile_and_variant(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
             root = Path(tmp)
@@ -112,6 +135,7 @@ class FrameJournalC7Test(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             c7.verify_project_metrics_evidence(directory, bad, (width, height, density))
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_metrics_rejects_missing_or_inconsistent_action_proof(self):
         def drop_upper(row): del row["actionEvidence"]["upper"]
         def wrong_path(row): row["actionEvidence"]["button"]["frame"]["png"] = "../button.png"
@@ -135,6 +159,7 @@ class FrameJournalC7Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_metrics_rejects_real_sub_48dp_bounds_even_when_metadata_agrees(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
             directory, record, _, strings = self.metrics_fixture(Path(tmp))
@@ -152,13 +177,152 @@ class FrameJournalC7Test(unittest.TestCase):
             activation = record["actionEvidence"]["activation"]
             activation["preactionAttributes"]["click-target-bounds"] = small
             proof = activation["hierarchyAction"]
-            action_xml = ET.tostring(ET.Element("hierarchy", activation["preactionAttributes"]), encoding="unicode")
-            (directory / record["variant"] / proof["preactionXml"]).write_text(action_xml, encoding="utf-8")
+            action_path = directory / record["variant"] / proof["preactionXml"]
+            action_root = ET.parse(action_path).getroot()
+            action_root.attrib.update(activation["preactionAttributes"])
+            action_target = action_root.find("node")
+            action_target.set("bounds", small)
+            action_target.set("raw-bounds", small)
+            action_xml = ET.tostring(action_root, encoding="unicode")
+            action_path.write_text(action_xml, encoding="utf-8")
             proof["xmlSha256"] = hashlib.sha256(action_xml.encode()).hexdigest()
             self.write_metrics_record(directory, record)
             with self.assertRaisesRegex(ValueError, "too small"):
                 c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
+    def test_metrics_rejects_invalid_preaction_targets_even_with_matching_hash(self):
+        def empty(root, node):
+            root.remove(node)
+
+        def duplicate(root, node):
+            root.append(copy.deepcopy(node))
+
+        def wrong_label(root, node):
+            node.set("content-desc", "다른 버튼")
+
+        def wrong_package(root, node):
+            node.set("package", "other.package")
+
+        def disabled(root, node):
+            node.set("enabled", "false")
+
+        def not_clickable(root, node):
+            node.set("clickable", "false")
+
+        def hidden(root, node):
+            node.set("visible-to-user", "false")
+
+        def clipped(root, node):
+            node.set("raw-bounds", "[48,799][672,912]")
+
+        def missing_raw_bounds(root, node):
+            del node.attrib["raw-bounds"]
+
+        def moved(root, node):
+            node.set("bounds", "[49,800][672,912]")
+            node.set("raw-bounds", "[49,800][672,912]")
+
+        for change in (empty, duplicate, wrong_label, wrong_package, disabled, not_clickable,
+                       hidden, clipped, missing_raw_bounds, moved):
+            with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(c7.os_qa, "decode_png"):
+                directory, record, _, _ = self.metrics_fixture(Path(tmp))
+                proof = record["actionEvidence"]["activation"]["hierarchyAction"]
+                path = directory / record["variant"] / proof["preactionXml"]
+                root = ET.parse(path).getroot()
+                node = root.find("node")
+                change(root, node)
+                altered = ET.tostring(root, encoding="utf-8")
+                path.write_bytes(altered)
+                proof["xmlSha256"] = hashlib.sha256(altered).hexdigest()
+                self.write_metrics_record(directory, record)
+                with self.assertRaisesRegex(ValueError, "native action target"):
+                    c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
+    def test_metrics_rejects_hidden_or_foreign_titles_even_with_matching_hash(self):
+        for frame_name, label, attribute, replacement in (
+            ("upper", "QA 데모", "visible-to-user", "false"),
+            ("upper", "수치 기록", "visible-to-user", "false"),
+            ("upper", "QA 데모", "package", "other.package"),
+            ("history", "QA 데모", "visible-to-user", "false"),
+            ("history", "수치 기록", "package", "other.package"),
+        ):
+            with self.subTest(frame=frame_name, label=label, attribute=attribute), \
+                    tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+                directory, record, _, strings = self.metrics_fixture(Path(tmp))
+                frame = record["actionEvidence"][frame_name]
+                path = directory / record["variant"] / frame["xml"]
+                root = ET.parse(path).getroot()
+                node = next(node for node in root.iter("node") if label in node.get("text", ""))
+                node.set(attribute, replacement)
+                altered = ET.tostring(root, encoding="unicode")
+                path.write_text(altered, encoding="utf-8")
+                frame["xmlSha256"] = hashlib.sha256(altered.encode()).hexdigest()
+                frame["visibleText"] = strings(altered)
+                self.write_metrics_record(directory, record)
+                with self.assertRaises(ValueError):
+                    c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
+    def test_metrics_rejects_invalid_history_back_action_even_with_matching_hash(self):
+        def duplicate(root, node): root.append(copy.deepcopy(node))
+        def missing(root, node): root.remove(node)
+        def hidden(root, node): node.set("visible-to-user", "false")
+        def disabled(root, node): node.set("enabled", "false")
+        def not_clickable(root, node): node.set("clickable", "false")
+        def foreign(root, node): node.set("package", "other.package")
+        def missing_bounds(root, node): del node.attrib["bounds"]
+        def outside_screen(root, node): node.set("bounds", "[32,96][721,192]")
+
+        for change in (duplicate, missing, hidden, disabled, not_clickable, foreign, missing_bounds, outside_screen):
+            with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(c7.os_qa, "decode_png"):
+                directory, record, _, strings = self.metrics_fixture(Path(tmp))
+                frame = record["actionEvidence"]["history"]
+                path = directory / record["variant"] / frame["xml"]
+                root = ET.parse(path).getroot()
+                node = next(node for node in root.iter("node")
+                            if node.get("content-desc") == "프로젝트로 돌아가기")
+                change(root, node)
+                altered = ET.tostring(root, encoding="unicode")
+                path.write_text(altered, encoding="utf-8")
+                frame["xmlSha256"] = hashlib.sha256(altered.encode()).hexdigest()
+                frame["visibleText"] = strings(altered)
+                self.write_metrics_record(directory, record)
+                with self.assertRaisesRegex(ValueError, "history back action"):
+                    c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
+
+    def test_metrics_requires_nonuniform_pixels_in_all_four_frames(self):
+        width, height, density = 720, 1600, 320
+        with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
+            root = Path(tmp)
+            varied = patterned_png(width, height)
+            directory, record, _, _ = self.metrics_fixture(root / "valid", png=varied)
+            c7.verify_project_metrics_evidence(directory, record, (width, height, density))
+            for name in ("upper", "button", "history", "preclick"):
+                with self.subTest(frame=name):
+                    directory, record, _, _ = self.metrics_fixture(root / name, png=varied)
+                    evidence = record["actionEvidence"]
+                    if name == "preclick":
+                        frame = evidence["activation"]["hierarchyAction"]["preclickScreenshot"]
+                        hash_key = "sha256"
+                    else:
+                        frame = evidence["button"]["frame"] if name == "button" else evidence[name]
+                        hash_key = "pngSha256"
+                    blank = valid_png(width, height)
+                    (directory / record["variant"] / frame["png"]).write_bytes(blank)
+                    frame[hash_key] = hashlib.sha256(blank).hexdigest()
+                    self.write_metrics_record(directory, record)
+                    with self.assertRaisesRegex(ValueError, "blank or uniform"):
+                        c7.verify_project_metrics_evidence(directory, record, (width, height, density))
+            solid = root / "solid-red.png"
+            solid.write_bytes(patterned_png(64, 64, solid=True))
+            with self.assertRaisesRegex(ValueError, "blank or uniform"):
+                c7.verify_project_metrics_pixels(solid)
+
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_metrics_rejects_xml_tampering_even_with_matching_hash(self):
         for frame_name, original, replacement in (
             ("upper", 'selected="true"', 'selected="false"'),
@@ -179,6 +343,7 @@ class FrameJournalC7Test(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_metrics_rejects_case_manifest_disagreement_and_corrupt_png(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
             directory, record, _, _ = self.metrics_fixture(Path(tmp))
@@ -209,6 +374,7 @@ class FrameJournalC7Test(unittest.TestCase):
             with self.assertRaises(ValueError):
                 c7.verify_project_metrics_evidence(directory, record, (720, 1600, 320))
 
+    @patch.object(c7, "verify_project_metrics_pixels", new=lambda path: None)
     def test_profile_reports_missing_project_metrics_navigation_evidence(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(c7.os_qa, "decode_png"):
             directory, record, _, _ = self.metrics_fixture(Path(tmp))

@@ -1017,6 +1017,7 @@ export default function SettingsScreen() {
         title="기본값 설정"
         description="가이드, 저장 품질과 세부 기본값을 관리합니다."
         safeTop
+        safeBottom
         onBack={() => router.back()}
         backLabel="설정"
       >

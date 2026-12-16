@@ -17,6 +17,7 @@ type ScreenShellProps = {
   title: string;
   description?: string;
   safeTop?: boolean;
+  safeBottom?: boolean;
   onBack?: () => void;
   backLabel?: string;
   scrollRef?: Ref<ScrollView>;
@@ -28,6 +29,7 @@ export function ScreenShell({
   title,
   description,
   safeTop = false,
+  safeBottom = false,
   onBack,
   backLabel = "뒤로가기",
   scrollRef,
@@ -39,13 +41,14 @@ export function ScreenShell({
   const screenPadding = Math.round(bodyFrameDesign.horizontalPadding * layoutScale);
   const sectionGap = Math.round(bodyFrameDesign.sectionGap * layoutScale);
   const extraTabLabelHeight = Math.max(0, Math.ceil(16 * fontSizeScale * systemFontScale) - 16);
+  const bottomMargin = safeBottom ? insets.bottom : 0;
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
         ref={scrollRef}
         contentInsetAdjustmentBehavior="automatic"
-        style={[styles.screen, { marginTop: safeTop ? insets.top : 0 }]}
+        style={[styles.screen, { marginTop: safeTop ? insets.top : 0, marginBottom: bottomMargin }]}
         contentContainerStyle={[
           styles.content,
           {
@@ -55,7 +58,8 @@ export function ScreenShell({
             paddingBottom:
               TAB_BAR_CONTENT_RESERVE_HEIGHT +
               extraTabLabelHeight +
-              Math.max(insets.bottom + 8, TAB_BAR_MIN_BOTTOM_PADDING)
+              Math.max(insets.bottom + 8, TAB_BAR_MIN_BOTTOM_PADDING) -
+              bottomMargin
           }
         ]}
       >
