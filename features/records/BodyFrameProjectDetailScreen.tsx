@@ -1186,6 +1186,7 @@ export default function BodyFrameProjectDetailScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         scrollEnabled={!isPhotoDragging}
         scrollEventThrottle={64}
         onScroll={({ nativeEvent }) => {
@@ -1197,7 +1198,7 @@ export default function BodyFrameProjectDetailScreen() {
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 16, 24),
+            paddingTop: Math.max(16, 24 - insets.top),
             paddingBottom: insets.bottom + 36
           }
         ]}

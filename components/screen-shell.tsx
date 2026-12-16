@@ -41,72 +41,74 @@ export function ScreenShell({
   const extraTabLabelHeight = Math.max(0, Math.ceil(16 * fontSizeScale * systemFontScale) - 16);
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      contentInsetAdjustmentBehavior="automatic"
-      style={[styles.screen, { backgroundColor: palette.background }]}
-      contentContainerStyle={[
-        styles.content,
-        {
-          padding: screenPadding,
-          gap: sectionGap,
-          paddingTop: safeTop ? insets.top + screenPadding : screenPadding,
-          paddingBottom:
-            TAB_BAR_CONTENT_RESERVE_HEIGHT +
-            extraTabLabelHeight +
-            Math.max(insets.bottom + 8, TAB_BAR_MIN_BOTTOM_PADDING)
-        }
-      ]}
-    >
-      <View style={styles.header}>
-        {onBack ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={backLabel}
-            onPress={onBack}
-            style={styles.backButton}
-          >
-            <Feather name="chevron-left" size={24} color={palette.text} />
-            <Text style={[styles.backButtonText, { color: palette.text, fontFamily, fontSize: Math.round(bodyFrameTypography.button * fontSizeScale) }]}>
-              {backLabel}
+    <View style={[styles.screen, { backgroundColor: palette.background }]}>
+      <ScrollView
+        ref={scrollRef}
+        contentInsetAdjustmentBehavior="automatic"
+        style={[styles.screen, { marginTop: safeTop ? insets.top : 0 }]}
+        contentContainerStyle={[
+          styles.content,
+          {
+            padding: screenPadding,
+            gap: sectionGap,
+            paddingTop: screenPadding,
+            paddingBottom:
+              TAB_BAR_CONTENT_RESERVE_HEIGHT +
+              extraTabLabelHeight +
+              Math.max(insets.bottom + 8, TAB_BAR_MIN_BOTTOM_PADDING)
+          }
+        ]}
+      >
+        <View style={styles.header}>
+          {onBack ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={backLabel}
+              onPress={onBack}
+              style={styles.backButton}
+            >
+              <Feather name="chevron-left" size={24} color={palette.text} />
+              <Text style={[styles.backButtonText, { color: palette.text, fontFamily, fontSize: Math.round(bodyFrameTypography.button * fontSizeScale) }]}>
+                {backLabel}
+              </Text>
+            </Pressable>
+          ) : null}
+          {eyebrow ? (
+            <Text selectable style={[styles.eyebrow, { color: palette.muted, fontFamily }]}>
+              {eyebrow}
             </Text>
-          </Pressable>
-        ) : null}
-        {eyebrow ? (
-          <Text selectable style={[styles.eyebrow, { color: palette.muted, fontFamily }]}>
-            {eyebrow}
-          </Text>
-        ) : null}
-        <Text
-          selectable
-          style={[
-            styles.title,
-            { color: palette.text },
-            getTitleStyle(settings.fontStyle, fontSizeScale, fontFamily)
-          ]}
-        >
-          {title}
-        </Text>
-        {description ? (
+          ) : null}
           <Text
             selectable
             style={[
-              styles.description,
-              {
-                color: palette.muted,
-                fontSize: Math.round(typography.body * fontSizeScale),
-                lineHeight: Math.round(21 * fontSizeScale),
-                fontFamily,
-                fontWeight: settings.fontStyle === "noto_sans_kr" ? "700" : "400"
-              }
+              styles.title,
+              { color: palette.text },
+              getTitleStyle(settings.fontStyle, fontSizeScale, fontFamily)
             ]}
           >
-            {description}
+            {title}
           </Text>
-        ) : null}
-      </View>
-      {children}
-    </ScrollView>
+          {description ? (
+            <Text
+              selectable
+              style={[
+                styles.description,
+                {
+                  color: palette.muted,
+                  fontSize: Math.round(typography.body * fontSizeScale),
+                  lineHeight: Math.round(21 * fontSizeScale),
+                  fontFamily,
+                  fontWeight: settings.fontStyle === "noto_sans_kr" ? "700" : "400"
+                }
+              ]}
+            >
+              {description}
+            </Text>
+          ) : null}
+        </View>
+        {children}
+      </ScrollView>
+    </View>
   );
 }
 

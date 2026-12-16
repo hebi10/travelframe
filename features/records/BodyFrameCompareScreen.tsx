@@ -321,9 +321,10 @@ export default function BodyFrameCompareScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         contentContainerStyle={[
           styles.content,
-          { paddingTop: Math.max(insets.top + 8, 16), paddingBottom: insets.bottom + 28 }
+          { paddingTop: Math.max(8, 16 - insets.top), paddingBottom: insets.bottom + 28 }
         ]}
       >
         <View style={styles.header}>

@@ -284,11 +284,12 @@ export default function BodyFrameVideoHomeScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 20, 28),
+            paddingTop: Math.max(insets.top + 20, 28) - insets.top,
             paddingBottom: insets.bottom + 36
           }
         ]}
