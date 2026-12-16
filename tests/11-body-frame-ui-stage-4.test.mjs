@@ -33,7 +33,7 @@ for (const token of [
   "archiveBodyProject",
   '"latest"',
   '"first"',
-  'router.push("/camera")',
+  'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })',
   'router.push("/video-create")',
   "setLastActiveProjectId"
 ]) {

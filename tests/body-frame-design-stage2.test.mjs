@@ -43,7 +43,7 @@ assert.ok(records.includes("width: projectCardWidth"), "responsive card widths m
 assert.ok(records.includes("flexDirection: \"row\"") && !records.includes("singleProjectCard"), "all projects use photo-first row cards");
 assert.ok(records.includes("styles.projectGrid") && records.includes("styles.coverFrame"));
 assert.ok(records.includes('accessibilityRole="progressbar"'));
-assert.ok(records.includes("styles.coverEmptyArtwork") && records.includes("empty-project.png"));
+assert.ok(records.includes('<Feather name="image"') && records.includes('<Feather name="folder"'));
 assert.ok(records.includes("archiveBodyProject") && records.includes("restoreProject"));
 
 assert.ok(detail.includes("sortProjectPhotos(getBodyProjectPhotos(photos, project.id))"));
@@ -55,7 +55,7 @@ assert.ok(detail.includes('accessibilityLabel="프로젝트 첫 사진과 마지
 assert.ok(detail.includes("contentFit=\"contain\""), "body photo preview must not crop the user");
 assert.ok(detail.includes('accessibilityRole="progressbar"'));
 assert.ok(detail.includes("primaryBackground: primaryColor"));
-assert.ok(detail.includes('router.push("/camera")'));
+assert.ok(detail.includes('router.push({ pathname: "/camera", params: { captureProjectId: project.id } })'));
 assert.ok(detail.indexOf("<BodyMeasurementSummaryCard") <
           detail.indexOf('accessibilityLabel="프로젝트 촬영 알림 설정"'),
           "measurement summary should lead secondary information ahead of reminders");

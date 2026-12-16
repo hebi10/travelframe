@@ -19,7 +19,7 @@ test("UI-R03 preserves parseable TSX and original data and navigation contracts"
     "getBodyProjectProgressSummary(photos, project)",
     "createOnly",
     "archiveBodyProject(project.id, false)",
-    "router.push(\"/camera\")"
+    'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })'
   ]) assert.ok(records.includes(contract), contract);
 
   for (const contract of [
@@ -44,8 +44,8 @@ test("UI-R03 project list prioritizes uncropped photo and progress with existing
   assert.ok(records.includes('accessibilityLabel={`${project.name} 프로젝트 열기`}'));
   assert.ok(records.includes("accessibilityHint={`기록 ${summary.photoCount}장"));
   assert.ok(records.includes("기록 {summary.photoCount} / {summary.targetPhotoCount}장"));
-  const card = records.slice(records.indexOf("style={styles.projectStatsRow}"), records.indexOf("</Pressable>", records.indexOf("style={styles.projectStatsRow}")));
-  assert.ok(card.indexOf("styles.progressTrack") < card.indexOf("styles.projectDuration"), "progress should precede secondary video duration");
+  const card = records.slice(records.indexOf("style={styles.projectStatsRow}"), records.indexOf("styles.captureButton", records.indexOf("style={styles.projectStatsRow}")));
+  assert.ok(card.indexOf("styles.progressTrack") >= 0 && card.indexOf("styles.progressTrack") < card.indexOf("styles.projectDuration"), "progress should precede secondary video duration");
   assert.match(records, /projectMeta:\s*\{[^}]*fontWeight:\s*"600"/);
   assert.match(records, /projectPercent:\s*\{[^}]*fontSize:\s*bodyFrameTypography\.body/);
 });

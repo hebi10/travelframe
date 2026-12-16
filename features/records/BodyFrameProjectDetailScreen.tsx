@@ -13,6 +13,7 @@ import { router,
 import { useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState } from "react";
 import {
   ActivityIndicator,
@@ -486,10 +487,11 @@ function SortableProjectPhotoTile({
           contentFit="contain"
           cachePolicy="memory-disk"
         />
-        <View style={styles.photoMetaOverlay}>
+        <View pointerEvents="none" style={[styles.photoMetaOverlay, orderMode && styles.photoMetaAboveAction]}>
           <Text style={styles.photoMetaText}>
             {photo.sequence ? `#${photo.sequence}` : "기록"}
           </Text>
+          <Text style={styles.photoMetaText}>{formatDate(photo.createdAt)}</Text>
         </View>
       </Animated.View>
     </GestureDetector>
@@ -499,7 +501,7 @@ function SortableProjectPhotoTile({
         accessibilityLabel={`${photo.sequence ?? count - index}번째 사진 순번 이동`}
         disabled={disabled}
         accessibilityState={{ disabled }}
-        style={{ position: "absolute", bottom: 0, left: 0, right: 0, minHeight: bodyFrameDesign.minTouchSize, justifyContent: "center", alignItems: "center", backgroundColor: palette.surface }}
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, minHeight: bodyFrameDesign.primaryButtonHeight, justifyContent: "center", alignItems: "center", backgroundColor: palette.surface }}
         onPress={onMoveToPosition}
       >
         <Text style={{ color: palette.text, fontSize: bodyFrameTypography.caption }}>순번 이동</Text>
@@ -519,6 +521,7 @@ export default function BodyFrameProjectDetailScreen() {
     : PROJECT_PHOTO_PHONE_COLUMNS;
   const { palette, fontSizeScale } = useAppAppearance();
   const compactActions = windowWidth / (fontScale * fontSizeScale) < 300;
+  const stackActions = fontScale * fontSizeScale >= 1.3 || windowWidth / (fontScale * fontSizeScale) < 320;
   const accent = palette.text;
   const { selected: modalSelectionColor, primaryText: modalSelectionText } =
     getBodyFrameControlColors(palette);
@@ -531,6 +534,8 @@ export default function BodyFrameProjectDetailScreen() {
   );
   const upgradePlanLabel = getBodyFrameUpgradeLabel(planEntitlements.tier);
   const [project, setProject] = useState<BodyProject | null | undefined>(undefined);
+  const projectActionRef = useRef<symbol | null>(null);
+  const [openingProjectAction, setOpeningProjectAction] = useState(false);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [nameDraft, setNameDraft] = useState("");
   const [targetDraft, setTargetDraft] = useState("");
@@ -574,7 +579,7 @@ export default function BodyFrameProjectDetailScreen() {
     useState<ProjectReminderWeekday[]>([0, 1, 2, 3, 4, 5, 6]);
   const [reminderSaving, setReminderSaving] = useState(false);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (isCurrent: () => boolean = () => true) => {
     if (!projectId) {
       setProject(null);
       return;
@@ -598,6 +603,7 @@ export default function BodyFrameProjectDetailScreen() {
       getProjectReminderSettings(projectId)
     ]);
 
+    if (!isCurrent()) return;
     setProject(storedProject);
     setPhotos(storedPhotos);
     setMeasurementSettings(storedMeasurementSettings);
@@ -612,7 +618,17 @@ export default function BodyFrameProjectDetailScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void reload();
+      let focused = true;
+      setOpeningProjectAction(false);
+      void reload(() => focused).catch(() => {
+        if (!focused) return;
+        setProject((current) => current ?? null);
+        Alert.alert("프로젝트", "프로젝트를 불러오지 못했어요. 다시 시도해 주세요.");
+      });
+      return () => {
+        focused = false;
+        projectActionRef.current = null;
+      };
     }, [reload])
   );
 
@@ -915,11 +931,32 @@ export default function BodyFrameProjectDetailScreen() {
     );
   }, [project]);
 
-  const openCamera = useCallback(async () => {
-    if (!project || project.archived) return;
-    await setLastActiveProjectId(project.id);
-    router.push("/camera");
-  }, [project]);
+  const openProjectAction = useCallback(async (destination: "camera" | "video") => {
+    if (!project || project.id !== projectId || project.archived || projectActionRef.current) return;
+    const request = Symbol();
+    projectActionRef.current = request;
+    setOpeningProjectAction(true);
+    try {
+      const stored = await getBodyProjectById(project.id);
+      if (projectActionRef.current !== request) return;
+      if (!stored || stored.archived || stored.id !== project.id) throw new Error("Project unavailable");
+      const selectedId = await setLastActiveProjectId(project.id);
+      if (projectActionRef.current !== request) return;
+      if (selectedId !== project.id) throw new Error("Project selection mismatch");
+      if (destination === "camera") {
+        router.push({ pathname: "/camera", params: { captureProjectId: project.id } });
+      } else {
+        router.push("/video-create");
+      }
+    } catch {
+      if (projectActionRef.current !== request) return;
+      projectActionRef.current = null;
+      setOpeningProjectAction(false);
+      Alert.alert("프로젝트 선택", "프로젝트를 선택하지 못했어요. 다시 시도해 주세요.");
+    }
+  }, [project, projectId]);
+  const openCamera = () => openProjectAction("camera");
+  const openVideo = () => openProjectAction("video");
 
   const importProjectPhotos = useCallback(async () => {
     if (!project || project.archived || isImportingPhotos) return;
@@ -1105,12 +1142,6 @@ export default function BodyFrameProjectDetailScreen() {
     [photoOrderSaving, project, projectPhotos, reload]
   );
 
-  const openVideo = useCallback(async () => {
-    if (!project || project.archived) return;
-    await setLastActiveProjectId(project.id);
-    router.push("/video-create");
-  }, [project]);
-
   if (project === undefined) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
@@ -1143,6 +1174,7 @@ export default function BodyFrameProjectDetailScreen() {
     summary.photoCount / Math.max(1, summary.targetPhotoCount)
   );
   const progressPercent = Math.round(progress * 100);
+  const actionsDisabled = project.archived || openingProjectAction || isImportingPhotos || photoOrderSaving;
   const storedSaveMode = project.cloudResumeMode ? null : project.saveMode ?? null;
   const selectedSaveMode = saveModeDraft ?? storedSaveMode;
   const comparisonPreview = getBodyFrameComparisonPhotos(projectPhotos, project.id);
@@ -1172,7 +1204,7 @@ export default function BodyFrameProjectDetailScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="기록으로 돌아가기"
-            style={[styles.iconButton, { borderColor: palette.line }]}
+            style={[styles.iconButton, { borderColor: palette.controlBorder }]}
             onPress={() => router.back()}
           >
             <Feather name="chevron-left" size={bodyFrameDesign.iconSize} color={palette.text} />
@@ -1182,7 +1214,7 @@ export default function BodyFrameProjectDetailScreen() {
             accessibilityRole="button"
             accessibilityLabel="프로젝트 설정 열기"
             disabled={project.archived}
-            style={[styles.settingsButton, { borderColor: palette.line }]}
+            style={[styles.settingsButton, { borderColor: palette.controlBorder }]}
             onPress={openProjectSettings}
           >
             <Text style={[styles.settingsButtonText, { color: palette.text }]}>설정</Text>
@@ -1292,75 +1324,91 @@ export default function BodyFrameProjectDetailScreen() {
         </View>
 
 
-        <View style={[styles.recordsFooterActions, compactActions && styles.recordsFooterActionsLargeFont]}>
+        <View style={[styles.recordsFooterActions, stackActions && styles.recordsFooterActionsLargeFont]}>
           <Pressable
             accessibilityRole="button"
-            disabled={project.archived}
-            style={[styles.primaryAction, { backgroundColor: primaryColor, opacity: project.archived ? 0.5 : 1 }]}
+            accessibilityLabel="오늘 사진 찍기"
+            disabled={actionsDisabled}
+            accessibilityState={{ disabled: actionsDisabled, busy: openingProjectAction }}
+            style={[
+              styles.primaryAction,
+              !stackActions && styles.sideBySideAction,
+              { backgroundColor: primaryColor, opacity: actionsDisabled ? 0.5 : 1 }
+            ]}
             onPress={() => void openCamera()}
           >
+            <Feather name="camera" size={bodyFrameDesign.iconSize} color={primaryTextColor} />
             <Text style={[styles.primaryActionText, { color: primaryTextColor }]}>
               오늘 사진 찍기
             </Text>
           </Pressable>
           <Pressable
-            disabled={project.archived || isImportingPhotos}
             accessibilityRole="button"
-            accessibilityState={{ disabled: project.archived || isImportingPhotos, busy: isImportingPhotos }}
-            style={[styles.photoAddAction, { borderColor: palette.line }]}
-            onPress={() => void importProjectPhotos()}
+            accessibilityLabel="변화 영상 만들기"
+            accessibilityState={{ disabled: actionsDisabled, busy: openingProjectAction }}
+            disabled={actionsDisabled}
+            style={[
+              styles.videoAction,
+              !stackActions && styles.sideBySideAction,
+              { borderColor: palette.controlBorder, opacity: actionsDisabled ? 0.5 : 1 }
+            ]}
+            onPress={() => void openVideo()}
           >
-            <Feather name="upload" size={bodyFrameDesign.iconSize} color={palette.text} />
-            <Text style={[styles.sectionActionText, { color: palette.text }]}>
-              {isImportingPhotos ? "추가 중" : "사진 추가"}
+            <Feather name="film" size={bodyFrameDesign.iconSize} color={palette.text} />
+            <Text style={[styles.videoActionText, { color: palette.text }]}>
+              변화 영상 만들기
             </Text>
           </Pressable>
         </View>
 
         <View style={styles.recordsSection}>
           <View style={styles.sectionHeader}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="변화 영상 만들기"
-              accessibilityState={{ disabled: project.archived }}
-              disabled={project.archived}
-              style={[styles.videoAction, { opacity: project.archived ? 0.5 : 1 }]}
-              onPress={() => void openVideo()}
-            >
-              <Feather name="film" size={bodyFrameDesign.iconSize} color={palette.text} />
-              <Text style={[styles.videoActionText, { color: palette.text }]}>
-                {compactActions ? "영상 만들기" : "변화 영상 만들기"}
-              </Text>
-            </Pressable>
-            {!project.archived && projectPhotos.length > 1 ? (
+            <Text accessibilityRole="header" style={[styles.sectionTitle, { color: palette.text }]}>
+              기록 {projectPhotos.length}장
+            </Text>
+            <View style={styles.sectionActions}>
               <Pressable
+                disabled={actionsDisabled}
                 accessibilityRole="button"
-                accessibilityHint="사진을 길게 누르거나 순번을 입력해 순서를 변경합니다."
-                accessibilityState={{ selected: photoOrderMode, disabled: photoOrderSaving }}
-                style={[
-                  styles.sectionAction,
-                  {
-                    borderColor: photoOrderMode ? palette.text : palette.line,
-                    opacity: photoOrderSaving ? 0.5 : 1
-                  }
-                ]}
-                disabled={photoOrderSaving}
-                onPress={() => {
-                  setPhotoOrderMode((current) => !current);
-                  setPhotoDragSourceIndex(null);
-                  setPhotoDropTargetIndex(null);
-                }}
+                accessibilityState={{ disabled: actionsDisabled, busy: isImportingPhotos }}
+                style={[styles.sectionAction, { borderColor: palette.controlBorder, opacity: actionsDisabled ? 0.5 : 1 }]}
+                onPress={() => void importProjectPhotos()}
               >
-                <Feather
-                  name={photoOrderMode ? "check" : "move"}
-                  size={15}
-                  color={palette.text}
-                />
+                <Feather name="plus" size={16} color={palette.text} />
                 <Text style={[styles.sectionActionText, { color: palette.text }]}>
-                  {photoOrderMode ? "완료" : "순서 조정"}
+                  {isImportingPhotos ? "추가 중" : "사진 추가"}
                 </Text>
               </Pressable>
-            ) : null}
+              {!project.archived && projectPhotos.length > 1 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint="사진을 길게 누르거나 순번을 입력해 순서를 변경합니다."
+                  accessibilityState={{ selected: photoOrderMode, disabled: actionsDisabled }}
+                  style={[
+                    styles.sectionAction,
+                    {
+                      borderColor: photoOrderMode ? palette.text : palette.controlBorder,
+                      opacity: actionsDisabled ? 0.5 : 1
+                    }
+                  ]}
+                  disabled={actionsDisabled}
+                  onPress={() => {
+                    setPhotoOrderMode((current) => !current);
+                    setPhotoDragSourceIndex(null);
+                    setPhotoDropTargetIndex(null);
+                  }}
+                >
+                  <Feather
+                    name={photoOrderMode ? "check" : "move"}
+                    size={15}
+                    color={palette.text}
+                  />
+                  <Text style={[styles.sectionActionText, { color: palette.text }]}>
+                    {photoOrderMode ? "완료" : "순서 조정"}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
 
           {!project.archived && (photoOrderMode || photoOrderSaving) ? (
@@ -1424,12 +1472,7 @@ export default function BodyFrameProjectDetailScreen() {
                 { borderColor: palette.line, backgroundColor: palette.surface }
               ]}
             >
-              <Image
-                source={require("../../assets/ui/illustrations/empty-photos.png")}
-                style={styles.emptyIllustration}
-                contentFit="contain"
-                accessibilityLabel="첫 사진 기록을 시작하는 안내 이미지"
-              />
+              <Feather name="image" size={32} color={palette.muted} accessible={false} />
               <Text style={[styles.emptyTitle, { color: palette.text }]}>
                 아직 기록된 사진이 없습니다.
               </Text>
@@ -1445,7 +1488,7 @@ export default function BodyFrameProjectDetailScreen() {
             accessibilityRole="button"
             accessibilityState={{ disabled: isPhotoDragging || photoOrderSaving }}
             disabled={isPhotoDragging || photoOrderSaving}
-            style={[styles.photoAddAction, { borderColor: palette.line }]}
+            style={[styles.photoAddAction, { borderColor: palette.controlBorder }]}
             onPress={loadMorePhotos}
           >
             <Text style={[styles.sectionActionText, { color: palette.text }]}>
@@ -2580,9 +2623,12 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600"
   },
+  sideBySideAction: { flex: 1 },
   primaryAction: {
-    flex: 1,
     minHeight: bodyFrameDesign.primaryButtonHeight,
+    flexDirection: "row",
+    gap: 6,
+    paddingVertical: 10,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: bodyFrameDesign.buttonRadius
@@ -2596,7 +2642,6 @@ const styles = StyleSheet.create({
     flexDirection: "column"
   },
   photoAddAction: {
-    flex: 1,
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
@@ -2607,17 +2652,14 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   primaryActionText: {
+    flexShrink: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "700"
   },
   secondaryInfoSection: {
     marginTop: 28,
     gap: 12
-  },
-  emptyIllustration: {
-    width: 96,
-    height: 96,
-    alignSelf: "center"
   },
   recordsSection: {
     gap: 8
@@ -2629,6 +2671,12 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 10
   },
+  sectionActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    maxWidth: "100%",
+    gap: 8
+  },
   sectionAction: {
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
@@ -2636,6 +2684,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 5,
     paddingHorizontal: 10,
+    borderRadius: bodyFrameDesign.buttonRadius,
     borderWidth: bodyFrameDesign.borderWidth
   },
   sectionActionText: {
@@ -2673,9 +2722,17 @@ const styles = StyleSheet.create({
     right: 4,
     bottom: 4,
     minHeight: 22,
-    justifyContent: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
+    columnGap: 6,
+    paddingVertical: 3,
     paddingHorizontal: 5,
     backgroundColor: "rgba(0,0,0,0.62)"
+  },
+  photoMetaAboveAction: {
+    bottom: bodyFrameDesign.primaryButtonHeight + 4
   },
   photoMetaText: {
     color: "#F5F5F5",
@@ -2694,11 +2751,15 @@ const styles = StyleSheet.create({
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     gap: 6,
+    paddingVertical: 10,
+    borderWidth: bodyFrameDesign.borderWidth,
+    borderRadius: bodyFrameDesign.buttonRadius,
     alignItems: "center",
     justifyContent: "center"
   },
   videoActionText: {
     flexShrink: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.body,
     fontWeight: "600"
   },
