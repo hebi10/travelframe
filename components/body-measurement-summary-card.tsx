@@ -1,3 +1,4 @@
+import { Feather } from "@expo/vector-icons";
 import { AppText as Text } from "@/components/app-text";
 import {
   useMemo,
@@ -55,6 +56,7 @@ function Sparkline({
     const minimum = Math.min(...values);
     const maximum = Math.max(...values);
     const formatter = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+    if (minimum === maximum) return [formatter.format(minimum)];
     return [maximum, (maximum + minimum) / 2, minimum].map((value) => formatter.format(value));
   }, [series]);
   const points = useMemo(
@@ -74,7 +76,7 @@ function Sparkline({
       accessibilityRole="image"
       accessibilityLabel={`${metricLabel} 변화 그래프, 시작 ${series[0]?.value}${unit}, 최근 ${series[series.length - 1]?.value}${unit}, 총 ${series.length}회 기록`}
     >
-      <View style={styles.chartAxis} accessible={false}>
+      <View style={[styles.chartAxis, axisLabels.length === 1 && styles.constantAxis]} accessible={false}>
         {axisLabels.map((label, index) => (
           <Text key={index} numberOfLines={1} style={[styles.chartAxisText, { color: axisLabelColor }]}>
             {label}
@@ -132,7 +134,8 @@ export function BodyMeasurementSummaryCard({
   onAddMeasurement,
   onOpenHistory,
   compact = false,
-  chartOnly = false
+  chartOnly = false,
+  headerContent
 }: {
   metric: BodyMeasurementMetric;
   series: BodyMeasurementSeriesPoint[];
@@ -140,6 +143,7 @@ export function BodyMeasurementSummaryCard({
   onOpenHistory?: () => void;
   compact?: boolean;
   chartOnly?: boolean;
+  headerContent?: React.ReactNode;
 }) {
   const { palette } = useAppAppearance();
   const meta = bodyMeasurementMetricMeta[metric];
@@ -168,6 +172,7 @@ export function BodyMeasurementSummaryCard({
         }
       ]}
     >
+      {headerContent}
       {!chartOnly ? (
       <View style={styles.header}>
         <View style={styles.headerCopy}>
@@ -213,7 +218,7 @@ export function BodyMeasurementSummaryCard({
 
       {series.length >= 2 ? (
         <>
-          {compact && range ? (
+          {compact && !chartOnly && range ? (
             <View style={styles.chartContext}>
               <Text style={[styles.chartContextText, { color: palette.muted }]}>
                 변화 추이 · {meta.unit}
@@ -238,7 +243,7 @@ export function BodyMeasurementSummaryCard({
                   ? `시작 ${formatRangeDate(summary.first.recordedAt)}`
                   : "시작"}
               </Text>
-              {compact && summary.first ? (
+              {compact && !chartOnly && summary.first ? (
                 <Text style={[styles.rangeValue, { color: palette.text }]}>
                   {summary.first.value}{meta.unit}
                 </Text>
@@ -250,7 +255,7 @@ export function BodyMeasurementSummaryCard({
                   ? `최근 ${formatRangeDate(summary.latest.recordedAt)}`
                   : "최근"}
               </Text>
-              {compact && summary.latest ? (
+              {compact && !chartOnly && summary.latest ? (
                 <Text style={[styles.rangeValue, { color: palette.text }]}>
                   {summary.latest.value}{meta.unit}
                 </Text>
@@ -266,13 +271,14 @@ export function BodyMeasurementSummaryCard({
         </View>
       ) : (
         <View style={styles.emptyState}>
+          {chartOnly ? <Feather name="bar-chart-2" size={32} color={palette.muted} accessible={false} /> : null}
           <Text style={[styles.emptyText, { color: palette.muted }]}>
             아직 {meta.label} 기록이 없습니다.
           </Text>
           {onAddMeasurement ? (
             <Pressable
               accessibilityRole="button"
-              style={[styles.addButton, { borderColor: palette.line }]}
+              style={[styles.addButton, { borderColor: palette.controlBorder }]}
               onPress={onAddMeasurement}
             >
               <Text style={[styles.addButtonText, { color: palette.text }]}>
@@ -374,14 +380,14 @@ const styles = StyleSheet.create({
     alignItems: "stretch",
     gap: 8
   },
+  constantAxis: { justifyContent: "center" },
   chartAxis: {
-    width: 40,
     minWidth: 40,
     alignItems: "flex-end",
     justifyContent: "space-between"
   },
   chartAxisText: {
-    fontSize: 11,
+    fontSize: bodyFrameTypography.caption,
     fontVariant: ["tabular-nums"]
   },
   chart: {
@@ -447,7 +453,7 @@ const styles = StyleSheet.create({
     lineHeight: 20
   },
   addButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
