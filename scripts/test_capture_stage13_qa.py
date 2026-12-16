@@ -64,6 +64,8 @@ class Stage13CaptureTest(unittest.TestCase):
             with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
                     patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}) as prepare, \
                     patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm_ok) as gsm, \
+                    patch.object(stage13.qa, "hosted_emulator_serial", return_value="emulator-5554"), \
+                    patch.object(stage13.qa, "disable_wifi_for_android_qa", return_value=""), \
                     patch.object(stage13.time, "sleep"):
                 result = stage13.emulator_preflight(device, root / "pass", apk, "26", source, apk_sha)
                 self.assertEqual(result["status"], "PASS")
@@ -134,6 +136,104 @@ class Stage13CaptureTest(unittest.TestCase):
                 device.shell.side_effect = lambda *args, **kwargs: next(reads) if args == ("dumpsys", "connectivity") else replies.get(args, "")
                 with self.assertRaisesRegex(RuntimeError, "Offline emulator not verified"):
                     stage13.emulator_preflight(device, root / "not-stable", apk, "26", source, apk_sha)
+
+    def test_observed_wifi_reactivation_has_one_hosted_retry_and_requires_two_offline_reads(self):
+        source = "c" * 40
+        active = "Active default network: 101\nCurrent Networks:\n  NetworkAgentInfo{ WIFI }\nStatus for known UIDs:\n"
+        offline = "Active default network: none\nCurrent Networks:\nStatus for known UIDs:\n"
+        disabled = "Wi-Fi is disabled\n"
+        enabled = "Wi-Fi is enabled\n"
+        conflicting = "Wi-Fi is enabled\nWi-Fi is disabled\n"
+        cases = [
+            ("recovers", [(disabled, active), (enabled, active), (disabled, offline), (disabled, offline)], None, 1),
+            ("stays-enabled", [(enabled, active)], "Offline emulator not verified", 1),
+            ("reactivates-again", [(enabled, active), (disabled, active), (enabled, active)], "reactivated again", 1),
+            ("contradictory-wifi", [(conflicting, active)], "Offline emulator not verified", 0),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            gsm = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            for name, snapshots, error, request_count in cases:
+                with self.subTest(name=name):
+                    cursor = [0]
+                    device = Mock()
+                    def shell(*args, **kwargs):
+                        wifi, connectivity = snapshots[min(cursor[0], len(snapshots) - 1)]
+                        if args == ("dumpsys", "wifi"): return wifi
+                        if args == ("dumpsys", "connectivity"):
+                            cursor[0] += 1
+                            return connectivity
+                        if args == ("settings", "get", "global", "wifi_on"):
+                            return "0" if wifi == disabled else "1"
+                        return {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "35",
+                                ("getprop", "ro.build.version.release"): "15", ("getprop", "ro.build.fingerprint"): "fixture",
+                                ("settings", "get", "global", "mobile_data"): "1",
+                                ("settings", "list", "global"): "mobile_data1=1\n"}.get(args, "")
+                    device.shell.side_effect = shell
+                    folder = root / name
+                    with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                            patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}), \
+                            patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm), \
+                            patch.object(stage13.qa, "hosted_emulator_serial", return_value="emulator-5554") as guard, \
+                            patch.object(stage13.qa, "disable_wifi_for_android_qa", return_value="") as disable, \
+                            patch.object(stage13.time, "sleep"):
+                        if error:
+                            with self.assertRaisesRegex(RuntimeError, error):
+                                stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                        else:
+                            proof = stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                            self.assertEqual(proof["networkStableObservations"], 2)
+                            self.assertTrue(all(item["inspection"]["verified"] for item in proof["networkAttempts"][-2:]))
+                            self.assertEqual(proof["wifiReassertions"][0]["afterObservation"], 2)
+                            self.assertTrue((folder / "wifi-before-app-02.txt").is_file())
+                        self.assertEqual(disable.call_count, request_count)
+                        self.assertEqual(guard.call_count, request_count)
+                        if request_count:
+                            disable.assert_called_once_with(device, "35")
+                    proof = json.loads((folder / "emulator-preflight.json").read_text())
+                    self.assertEqual(len(proof["wifiReassertions"]), request_count)
+                    if request_count:
+                        self.assertEqual(proof["wifiReassertions"][0]["outcome"], "success")
+                        self.assertTrue(proof["wifiReassertions"][0]["requestedAt"])
+                        self.assertTrue(proof["wifiReassertions"][0]["completedAt"])
+                    if error:
+                        self.assertEqual(proof["status"], "FAIL")
+
+    def test_wifi_reactivation_request_failure_preserves_diagnostics_and_stops(self):
+        source = "d" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            apk = root / "app.apk"
+            apk.write_bytes(b"synthetic apk")
+            apk_sha = hashlib.sha256(apk.read_bytes()).hexdigest()
+            device = Mock()
+            replies = {("getprop", "ro.kernel.qemu"): "1", ("getprop", "ro.build.version.sdk"): "35",
+                       ("getprop", "ro.build.version.release"): "15", ("getprop", "ro.build.fingerprint"): "fixture",
+                       ("settings", "get", "global", "wifi_on"): "1", ("settings", "get", "global", "mobile_data"): "0",
+                       ("settings", "list", "global"): "mobile_data1=0\n", ("dumpsys", "wifi"): "Wi-Fi is enabled\n",
+                       ("dumpsys", "connectivity"): "Active default network: none\nCurrent Networks:\nStatus for known UIDs:\n"}
+            device.shell.side_effect = lambda *args, **kwargs: replies.get(args, "")
+            gsm = {"raw": "gsm data state: unregistered\nOK\n", "dataState": "unregistered", "dataStateUnambiguous": True}
+            for failure in ("guard", "command"):
+                folder = root / failure
+                with patch.dict(stage13.os.environ, {"GITHUB_SHA": source}), \
+                        patch.object(stage13.qa, "prepare_hosted_emulator_radios", return_value={"status": "COMMANDS_COMPLETE"}), \
+                        patch.object(stage13.qa, "hosted_emulator_gsm_status", return_value=gsm), \
+                        patch.object(stage13.qa, "hosted_emulator_serial", side_effect=RuntimeError("guard failed") if failure == "guard" else None) as guard, \
+                        patch.object(stage13.qa, "disable_wifi_for_android_qa", side_effect=RuntimeError("command failed") if failure == "command" else None) as disable, \
+                        patch.object(stage13.time, "sleep"):
+                    with self.assertRaisesRegex(RuntimeError, "Bounded Wi-Fi disable request failed"):
+                        stage13.emulator_preflight(device, folder, apk, "35", source, apk_sha)
+                    guard.assert_called_once_with(device)
+                    self.assertEqual(disable.call_count, 0 if failure == "guard" else 1)
+                proof = json.loads((folder / "emulator-preflight.json").read_text())
+                self.assertEqual(proof["status"], "FAIL")
+                self.assertEqual(proof["wifiReassertions"][0]["outcome"], "failure")
+                self.assertIn(failure + " failed", proof["wifiReassertions"][0]["error"])
+                self.assertTrue((folder / "wifi-before-app-01.txt").is_file())
 
     def test_active_network_needs_real_disconnection_after_one_airplane_attempt(self):
         source = "b" * 40

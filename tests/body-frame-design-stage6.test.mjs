@@ -101,12 +101,38 @@ for (const token of [
   "'dark-100'", "'light-130'", "'dark-150'", "'light-150'",
   "def capture_design_matrix(", "scenario == 'visual'",
   "themeMode=theme_mode", "system_scale",
-  "device.shell('svc', 'wifi', 'disable')",
   "device.shell('svc', 'data', 'disable')",
   "if device.shell('getprop', 'ro.kernel.qemu').strip() != '1'",
   "'designGuideMatchRequiresVisualReview': True",
   "onboarding-large-font", "empty-projects"
 ]) assert.ok(capture.includes(token), "native capture guard missing: " + token);
+const captureMain = capture.split("\ndef main():")[1] ?? "";
+assert.match(captureMain, /if args\.scenario != 'project-capture':\s*\n\s*disable_wifi_for_android_qa\(device\)\s*\n\s*device\.shell\('svc', 'data', 'disable'\)/);
+const wifiHelper = capture.split("def disable_wifi_for_android_qa(device, sdk=None):")[1]?.split("\nclass EmulatorConsoleError")[0] ?? "";
+const api26Wifi = wifiHelper.split("if str(sdk) == '26':")[1]?.split("\n    return device.shell('svc'")[0] ?? "";
+const emulatorGuard = capture.split("def hosted_emulator_serial(device):")[1]?.split("\ndef disable_wifi_for_android_qa")[0] ?? "";
+assert.ok(wifiHelper.includes("return device.shell('svc', 'wifi', 'disable', timeout=30)"));
+assert.ok(api26Wifi.includes("hosted_emulator_serial(device)"));
+assert.ok(api26Wifi.includes("build_type != 'userdebug' or debuggable != '1'"));
+assert.ok(api26Wifi.includes("device.shell('getprop', 'ro.build.type', timeout=10)"));
+assert.ok(api26Wifi.includes("device.shell('getprop', 'ro.debuggable', timeout=10)"));
+assert.ok(api26Wifi.includes("device.shell('su', '0', 'svc', 'wifi', 'disable', timeout=30)"));
+assert.ok(api26Wifi.indexOf("hosted_emulator_serial(device)") < api26Wifi.indexOf("device.shell('su'"));
+assert.ok(api26Wifi.indexOf("build_type != 'userdebug'") < api26Wifi.indexOf("device.shell('su'"));
+for (const required of [
+  "os.environ.get('GITHUB_ACTIONS') != 'true'",
+  "os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'",
+  "os.environ.get('GITHUB_REPOSITORY') != 'hebi10/travelframe'",
+  "os.environ.get('GITHUB_EVENT_NAME') != 'workflow_dispatch'",
+  "os.environ.get('GITHUB_WORKFLOW') not in allowed_workflows",
+  "Body Frame recapture verified existing APK", "Body Frame exact-main Android OS QA",
+  "os.environ.get('ANDROID_SERIAL', '')", "if not match", "device.prefix not in",
+  "device.shell('getprop', 'ro.kernel.qemu', timeout=10).strip() != '1'",
+  "device.run('get-state', timeout=10).strip() != 'device'",
+]) {
+  assert.ok(emulatorGuard.includes(required), "emulator guard missing: " + required);
+}
+assert.ok(emulatorGuard.includes("re.fullmatch(r'emulator-(\\d+)', serial)"));
 assert.ok(workflow.includes("stage6-design-matrix:"));
 assert.ok(workflow.includes("needs: build-apk"));
 assert.ok(workflow.includes("--scenario visual"));

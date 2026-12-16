@@ -295,8 +295,10 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
         evidence["radioPreparation"] = qa.prepare_hosted_emulator_radios(device, output / "radio-preflight")
         network_device = RecordingNetworkDevice()
         evidence["networkAttempts"] = []
+        evidence["wifiReassertions"] = []
         consecutive_verified = 0
         airplane_attempted = False
+        wifi_disabled_after_reassertion = False
         for attempt in range(20):
             network_device.attempt = attempt + 1
             network = qa.inspect_project_capture_network(network_device)
@@ -335,6 +337,28 @@ def emulator_preflight(device, output, apk, expected_sdk, expected_source, expec
             )
             if console_error is not None:
                 raise RuntimeError("GSM status console response rejected") from console_error
+            wifi_state = wifi_states[0].lower() if len(wifi_states) == 1 else None
+            if wifi_state in ("enabled", "enabling"):
+                if evidence["wifiReassertions"] and wifi_disabled_after_reassertion:
+                    raise RuntimeError("Wi-Fi reactivated again after the bounded disable request")
+                if not evidence["wifiReassertions"]:
+                    reassertion = {"afterObservation": attempt + 1, "observedWifiState": wifi_state,
+                                   "requestedAt": datetime.now(timezone.utc).isoformat(), "outcome": "pending"}
+                    evidence["wifiReassertions"].append(reassertion)
+                    try:
+                        qa.hosted_emulator_serial(device)
+                        response = qa.disable_wifi_for_android_qa(device, str(evidence["androidDevice"]["sdk"]))
+                        reassertion.update(outcome="success", response=response)
+                    except Exception as error:
+                        reassertion.update(outcome="failure", error=str(error))
+                        raise RuntimeError(f"Bounded Wi-Fi disable request failed: {error}") from error
+                    finally:
+                        reassertion["completedAt"] = datetime.now(timezone.utc).isoformat()
+                        (output / "emulator-preflight.json").write_text(
+                            json.dumps(evidence, indent=2, ensure_ascii=False), encoding="utf-8"
+                        )
+            elif wifi_state == "disabled" and evidence["wifiReassertions"]:
+                wifi_disabled_after_reassertion = True
             if network.get("verified") is True:
                 consecutive_verified += 1
             else:

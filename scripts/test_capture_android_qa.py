@@ -411,6 +411,10 @@ class CaptureScenarioTest(unittest.TestCase):
         self.assertEqual([call.args for call in default[2].seed.call_args_list],[call.args for call in explicit[2].seed.call_args_list])
         self.assertEqual(default[1][0][1],'create-project')
         self.assertIn(('mobile','camera',None,True),default[1]);self.assertIn(('tablet','video-create',None,True),default[1])
+        self.assertIn('disable requested', default[0]['network'])
+        self.assertIn('separate preflight evidence', default[0]['network'])
+        self.assertIn('continuous isolation not verified', default[0]['network'])
+        self.assertNotIn('mobile data disabled', default[0]['network'])
 
     def test_unknown_scenario_is_rejected_before_device_or_fixture_access(self):
         import contextlib
@@ -993,6 +997,8 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
                     qa.main()
             manifest = json.loads((folder / 'out' / 'capture-manifest.json').read_text())
         self.assertFalse(manifest['networkEvidence']['verified'])
+        self.assertIn('not independently verified', manifest['network'])
+        self.assertNotIn('verified twice', manifest['network'])
         self.assertEqual(manifest['projectCaptureVerification']['outcome'], 'failed')
         self.assertFalse(any(item.args and item.args[0] == 'install' for item in device.run.call_args_list))
         device.seed.assert_not_called()
@@ -1062,6 +1068,9 @@ class ProjectCaptureScenarioTest(unittest.TestCase):
         self.assertFalse(verification['queueCompletionVerified'])
         self.assertFalse(verification['deviceAlbumVerified'])
         self.assertFalse(verification['physicalDeviceVerified'])
+        self.assertIn('verified twice before app launch', manifest['network'])
+        self.assertIn('continuous isolation not verified', manifest['network'])
+        self.assertNotIn('mobile data disabled', manifest['network'])
         self.assertIn('later changes are unverified', verification['integrityScope'])
         self.assertEqual((manifest['captured'], manifest['failed']), (1, 0))
 

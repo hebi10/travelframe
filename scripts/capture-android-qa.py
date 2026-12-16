@@ -1937,7 +1937,7 @@ def wait_for_visual_profile(device, size, density, timeout_seconds=25):
 
 
 def capture_design_matrix(device, output, records, manifest):
-    """Capture actual Android UI on disposable offline guest fixtures at four dp widths."""
+    """Capture actual Android UI on disposable synthetic guest fixtures at four dp widths."""
     screens = [
         ('camera', 'camera', ['프로젝트 선택', '사진 촬영'], None),
         ('records', 'studio', ['QA 데모', '내 프로젝트'], None),
@@ -2043,7 +2043,7 @@ def main():
                     fixture=('empty synthetic guest library; no user images' if args.scenario == 'keyboard' else
                              'two synthetic projects and numbered cards; no user images' if args.scenario == 'project-capture' else
                              'host-generated synthetic monochrome numbered cards1/2/3; no user images'),
-                    network='emulator Wi-Fi and mobile data disabled; no authentication configured',
+                    network='Network state not independently verified by this capture; refer to separate preflight evidence if available; continuous isolation not verified',
                     limits=['No signed-in/cloud/billing operations', 'No actual Health Connect import',
                             'Photo editor requires login: guest capture shows the real login-required alert'], captures=records)
     if args.scenario == 'project-capture':
@@ -2071,12 +2071,16 @@ def main():
             manifest['networkEvidence'] = wait_for_project_capture_network_off(device)
             if not manifest['networkEvidence']['verified']:
                 raise RuntimeError('Project capture network isolation could not be verified')
+            manifest['network'] = ('Wi-Fi service disabled, GSM data unregistered and no active default or current '
+                                   'networks verified twice before app launch; continuous isolation not verified')
             manifest['limits'].append('QA APK uses -g; permission-denial behavior is not verified')
         device.run('install', '-r', '-g', args.apk.resolve())
         manifest['hierarchyBackend']=prepare_native_hierarchy(device,args.output)
         if args.scenario != 'project-capture':
             disable_wifi_for_android_qa(device)
             device.shell('svc', 'data', 'disable')
+            manifest['network'] = ('Wi-Fi and mobile data disable requested; refer to separate preflight evidence '
+                                   'if available; continuous isolation not verified')
         device.shell('input', 'keyevent', 'KEYCODE_WAKEUP')
         device.shell('wm', 'dismiss-keyguard')
         manifest['systemLauncherHealth'] = recover_launcher_anr(device, args.output / 'system-diagnostics')
