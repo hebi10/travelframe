@@ -711,6 +711,20 @@ run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}}
             else:
                 self.assertEqual(data['authenticatedCalls'], 0)
                 self.assertIn('Invalid Android API level', data['error'])
+        for scenario, profile, accepted in [('all', 'all', True), ('all', 'mobile', True), ('all', 'tablet', True),
+                                             ('keyboard', 'all', True), ('project-capture', 'all', True),
+                                             ('keyboard', 'mobile', False), ('project-capture', 'tablet', False),
+                                             ('all', 'mobile;echo unsafe', False), ('all', '../mobile', False)]:
+            env={'APK_RUN_ID':'123','APK_SHA256':'a'*64,'CAPTURE_SCENARIO':scenario,
+                 'CAPTURE_API_LEVEL':'26','CAPTURE_PROFILE':profile}
+            result=subprocess.run(['node','-e',harness,json.dumps(dict(script=script,selection={},env=env))],capture_output=True,text=True,check=True)
+            data=json.loads(result.stdout)
+            if accepted:
+                self.assertEqual(data['outputs']['capture_profile'], profile)
+                self.assertEqual(data['authenticatedCalls'], 1)
+            else:
+                self.assertEqual(data['authenticatedCalls'], 0)
+                self.assertIn('single profile', data['error'])
         self.assertIn('--scenario "$CAPTURE_SCENARIO"',workflow)
         self.assertIn('CAPTURE_SCENARIO: ${{ steps.selected.outputs.capture_scenario }}',workflow)
         self.assertIn('api-level: ${{ steps.selected.outputs.platform_api_level }}',workflow)
@@ -723,7 +737,7 @@ run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}}
         self.assertIn('EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}',workflow)
         self.assertIn('scripts/capture-stage13-android.py --preflight',workflow)
         self.assertIn('--output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py',workflow)
-        self.assertIn("github.event.pull_request.number || format('{0}-{1}-{2}', github.ref, inputs.api_level || '35', inputs.capture_scenario || 'all')", workflow)
+        self.assertIn("github.event.pull_request.number || format('{0}-{1}-{2}-{3}', github.ref, inputs.api_level || '35', inputs.capture_scenario || 'all', inputs.capture_profile || 'all')", workflow)
         self.assertIn('cancel-in-progress: true', workflow)
 
 
