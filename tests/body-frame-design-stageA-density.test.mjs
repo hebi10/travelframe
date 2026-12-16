@@ -76,6 +76,6 @@ test("Stage A project cards increase photo/record prominence with original owner
     "cover.previewUri ?? cover.uri", "accessibilityRole=\"progressbar\"",
     "width: projectCardWidth", "getBodyFrameProjectCreationLimitState",
     "archiveBodyProject(project.id, false)", "createOnly",
-    "onCreateProject={handleCreateProject}", 'router.push("/camera")'
+    "onCreateProject={handleCreateProject}", 'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })'
   ]) assert.ok(records.includes(token), token);
 });

@@ -26,10 +26,10 @@ assert.ok(
   records.includes("Math.min(144, Math.max(116, Math.round(projectCardWidth * 0.40)))"),
   "thumbnail width must remain bounded for normal and enlarged font scales"
 );
-assert.ok(records.includes('projectCard: {\n    minHeight: 154,\n    flexDirection: "row"'), "every card remains a readable photo-led row");
+assert.ok(records.includes('projectBody: {\n    minHeight: 154,\n    flexDirection: "row"'), "every card remains a readable photo-led row");
 assert.ok(records.includes("formatProjectDate(project.createdAt)"));
 assert.ok(!records.includes("singleProjectCard") && !records.includes("singleProjectCopy"));
-assert.ok(records.includes('accessibilityLabel="바로 촬영"'));
+assert.ok(records.includes('accessibilityLabel={`${project.name} 프로젝트 촬영`}'));
 assert.ok(records.includes("createOnly") && records.includes("onCreateProject={handleCreateProject}"));
 assert.ok(records.includes("getProjectCover(project, photos)") && records.includes("cover.previewUri ?? cover.uri"));
 assert.ok(records.includes("getBodyProjectProgressSummary(photos, project)"));

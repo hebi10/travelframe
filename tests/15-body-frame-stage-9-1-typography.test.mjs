@@ -43,15 +43,9 @@ for (const [name, source] of [
 }
 
 assert.ok(
-  recordsSource.includes(
-    "projectPercent: {\n    fontSize: bodyFrameTypography.body"
-  ) &&
-    recordsSource.includes(
-      "projectMeta: {\n    flexShrink: 1,\n    fontSize: bodyFrameTypography.body"
-    ) &&
-    recordsSource.includes(
-      "projectDuration: {\n    fontSize: bodyFrameTypography.caption"
-    ),
+  /projectPercent:\s*\{[^}]*fontSize:\s*bodyFrameTypography\.body/.test(recordsSource) &&
+    /projectMeta:\s*\{[^}]*flexShrink:\s*1,[^}]*fontSize:\s*bodyFrameTypography\.body/.test(recordsSource) &&
+    /projectDuration:\s*\{[^}]*fontSize:\s*bodyFrameTypography\.caption/.test(recordsSource),
   "project cards should distinguish primary record progress from secondary duration"
 );
 
@@ -68,8 +62,8 @@ assert.ok(
 assert.ok(
   detailSource.includes(
     '{photo.sequence ? `#${photo.sequence}` : "기록"}'
-  ),
-  "3-column photo tiles should show a short sequence label"
+  ) && detailSource.includes('<Text style={styles.photoMetaText}>{formatDate(photo.createdAt)}</Text>'),
+  "photo tiles show the sequence and full date in separate text nodes"
 );
 assert.equal(
   detailSource.includes(

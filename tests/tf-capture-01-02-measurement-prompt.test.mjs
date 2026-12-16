@@ -126,7 +126,7 @@ assert.ok(wrapper.includes("activeCapturePrompt.photo.id"));
 assert.ok(wrapper.includes("<BodyMeasurementEditorSheet"));
 assert.ok(wrapper.includes("onPhotoSaved={handleCapturedPhotoSaved}"));
 assert.ok(wrapper.includes("setMeasurementPromptPhotoId(null)"), "each shot clears a previous suggestion");
-assert.match(wrapper, /if \(!measurementSettings.enabled\) return null;\s*setMeasurementPromptPhotoId\(photo.id\);\s*if \(!measurementSettings.promptAfterCapture\)/,
+assert.match(wrapper, /if \(!measurementSettings.enabled\) return null;\s*if \(latestSavedPhotoId.current === photo.id &&\s*getBodyFrameCameraSessionSnapshot\(\).projectId === projectId\) \{\s*setMeasurementPromptPhotoId\(photo.id\);\s*\}\s*if \(!measurementSettings.promptAfterCapture\)/,
   "disabling auto-open must preserve the manual action when measurements are enabled");
 assert.ok(wrapper.includes("visible={isScreenFocused}"), "navigation must hide the camera prompt without losing the photo");
 for (const source of [wrapper, projectList]) {

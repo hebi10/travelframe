@@ -8,6 +8,11 @@ export type CaptureMeasurementPrompt = {
   entry: BodyMeasurementEntry | null;
 };
 
+export const getProjectCapturePrompt = (
+  prompts: CaptureMeasurementPrompt[],
+  projectId: string | null
+) => projectId ? prompts.find((prompt) => prompt.photo.projectId === projectId) ?? null : null;
+
 export const createCaptureMeasurementPromptQueue = ({
   load,
   onChange

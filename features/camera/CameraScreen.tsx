@@ -203,6 +203,7 @@ import type {
 } from "@/types/body-pose-alignment";
 import type { PhotoItem, PhotoRatioLabel, SaveCapturedPhotoInput } from "@/types/photo";
 type CameraScreenProps = {
+  captureTargetReady?: boolean;
   projectReferenceMode?: "first" | "latest";
   onProjectReferenceModeChange?: (projectId: string, mode: "first" | "latest") => Promise<void>;
   projectSaveMode?: ProjectSaveMode | null;
@@ -219,6 +220,7 @@ const CAMERA_PERMISSION_RECOVERY_TIMEOUT_MS = 3_000;
 const CAMERA_PERMISSION_RECOVERY_POLL_MS = 50;
 
 export default function CameraScreen({
+  captureTargetReady = true,
   projectReferenceMode = "latest",
   onProjectReferenceModeChange,
   projectSaveMode = null,
@@ -255,6 +257,7 @@ export default function CameraScreen({
   const ownerCaptures = isAuthLoading ? [] : failedCaptures.filter(item => item.ownerId === captureOwnerId);
   const failedCapture = ownerCaptures.find(item => item.projectId === bodyFrameCameraSession.projectId) ?? ownerCaptures[0];
   const bodyFrameCaptureBlocked =
+    !captureTargetReady ||
     Boolean(bodyFrameCameraSession.captureBlockedReason) ||
     isBodyFrameCameraCaptureBlocked();
   const bodyFrameCaptureAllowed = !bodyFrameCaptureBlocked;
@@ -605,10 +608,12 @@ export default function CameraScreen({
   }, []);
   const canCaptureWithCurrentSession = useCallback(
     () =>
+      captureTargetReady &&
+      bodyFrameCameraSession.projectId === getBodyFrameCameraSessionSnapshot().projectId &&
       isCameraReadyRef.current &&
       isCameraSessionActiveRef.current &&
       !isBodyFrameCameraCaptureBlocked(),
-    []
+    [bodyFrameCameraSession.projectId, captureTargetReady]
   );
   const waitForCameraSessionReadyForCapture = useCallback(async () => {
     const startedAt = Date.now();

@@ -128,7 +128,7 @@ for (const token of [
   "getBodyProjects",
   "getLastActiveProjectId",
   "setLastActiveProjectId",
-  "selectActiveBodyProject",
+  "resolveCaptureProject",
   "selectBodyProjectReferencePhoto",
   "getNextBodyProjectSequence",
   "projectId: activeProject.id",
