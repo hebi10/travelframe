@@ -28,11 +28,14 @@ const useSelectedFontStyle = (style: StyleProp<TextStyle>): TextStyle | undefine
     return fontScaleStyle;
   }
 
+  const weight = resolvedStyle?.fontWeight;
+  const requestedWeight = weight === "bold" ? 700 : Number(weight);
+  const notoWeight = requestedWeight >= 700 ? "700" : requestedWeight >= 600 ? "600" : "500";
   return {
     ...fontScaleStyle,
     fontFamily,
-    ...(settings.fontStyle === "noto_sans_kr" && resolvedStyle?.fontWeight
-      ? {}
+    ...(settings.fontStyle === "noto_sans_kr"
+      ? { fontWeight: notoWeight }
       : { fontWeight: "400" as const })
   };
 };

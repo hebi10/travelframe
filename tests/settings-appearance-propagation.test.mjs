@@ -29,16 +29,16 @@ assert.ok(
   "appearance hook should expose font style weight"
 );
 for (const darkColor of [
-  'background: "#0B0B0C"',
-  'chrome: "#0B0B0C"',
-  'surface: "#1A1A1D"',
+  'background: "#0E0E10"',
+  'chrome: "#0E0E10"',
+  'surface: "#1A1A1E"',
   'surfaceStrong: "#292D31"',
-  'text: "#F5F5F5"',
-  'muted: "#A0A0A6"',
-  'faint: "#88888F"',
-  'line: "#323437"',
-  'inverse: "#111111"',
-  'ink: "#F5F5F5"'
+  'text: "#F5F5F7"',
+  'muted: "#B0B0BA"',
+  'faint: "#9494A0"',
+  'line: "#2C2C34"',
+  'inverse: "#111114"',
+  'ink: "#F5F5F7"'
 ]) {
   assert.ok(appTheme.includes(darkColor), `Body Frame dark palette should include ${darkColor}`);
 }

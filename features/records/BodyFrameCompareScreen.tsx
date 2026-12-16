@@ -694,7 +694,7 @@ export default function BodyFrameCompareScreen() {
         onRequestClose={() => setPickerOpen(false)}
       >
         <View style={styles.pickerBackdrop}>
-          <View style={[styles.pickerSheet, { backgroundColor: palette.surface, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}>
+          <View style={[styles.pickerSheet, { backgroundColor: palette.surfaceElevated, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}>
             <View style={styles.pickerTitleRow}>
               <Text style={[styles.pickerTitle, { color: palette.text }]}>비교할 사진 선택</Text>
               <Pressable accessibilityRole="button" accessibilityLabel="사진 선택 취소"

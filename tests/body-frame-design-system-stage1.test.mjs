@@ -26,7 +26,13 @@ for (const palette of [theme.bodyFrameDarkColors, theme.colors]) {
   assert.equal(ui.primaryBackground, palette.text);
   assert.equal(ui.primaryText, palette.inverse);
   assert.equal(ui.secondaryBackground, palette.surface);
-  assert.equal(ui.secondaryBorder, palette.line);
+  assert.equal(ui.secondaryBorder, palette.controlBorder);
+  for (const surface of [palette.background, palette.chrome, palette.surface, palette.surfaceElevated]) {
+    for (const foreground of [palette.text, palette.muted, palette.faint, ui.unselected]) {
+      assert.ok(contrast(foreground, surface) >= 4.5, foreground + " text on " + surface);
+    }
+    assert.ok(contrast(ui.secondaryBorder, surface) >= 3, "control outline on " + surface);
+  }
   assert.equal(ui.selected, palette.text);
   assert.equal(ui.unselected, palette.faint);
   assert.ok(contrast(ui.primaryBackground, ui.primaryText) >= 4.5, "primary label must retain text contrast");
@@ -44,6 +50,8 @@ assert.equal(theme.bodyFrameDesign.minTouchSize, 44);
 assert.equal(theme.bodyFrameDesign.primaryButtonHeight, 48);
 assert.equal(theme.bodyFrameDesign.iconSize, 20);
 assert.equal(theme.bodyFrameDesign.contentMaxWidth, 750);
+assert.equal(theme.bodyFrameDesign.listMaxWidth, 640);
+assert.equal(theme.bodyFrameDesign.gridMaxWidth, 680);
 
 const sheet = read("components/body-frame-sheet.tsx");
 const tabs = read("app/(tabs)/_layout.tsx");

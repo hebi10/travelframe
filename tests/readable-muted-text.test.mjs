@@ -8,7 +8,7 @@ const actionRowSource = readFileSync("components/action-row.tsx", "utf8");
 const screenShellSource = readFileSync("components/screen-shell.tsx", "utf8");
 
 assert.ok(
-  appThemeSource.includes('muted: "#5D6269"') &&
+  appThemeSource.includes('muted: "#52525B"') &&
     appThemeSource.includes('faint: "#5D6269"') &&
     !appThemeSource.includes('muted: "#666666"') &&
     !appThemeSource.includes('faint: "#999999"'),

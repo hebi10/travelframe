@@ -11,12 +11,12 @@ const accountComponentsSource = readFileSync("features/account/account-screen.co
 const accountScreenSource = readFileSync("features/account/AccountScreen.tsx", "utf8");
 
 assert.ok(
-  appAppearanceSource.includes('export type AppFontWeight = "400" | "700" | "800" | "900"'),
+  appAppearanceSource.includes('export type AppFontWeight = "400" | "500" | "600" | "700"'),
   "font weights should allow regular custom fonts without Android fallback"
 );
 assert.ok(
   appAppearanceSource.includes('fontStyle === "noto_sans_kr"') &&
-    appAppearanceSource.includes('return "800"') &&
+    appAppearanceSource.includes('return "700"') &&
     appAppearanceSource.includes('return "400"'),
   "single-weight bundled fonts should avoid unsupported bold weights"
 );

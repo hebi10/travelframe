@@ -98,7 +98,7 @@ export function BodyFrameVideoOptionsSheet({
           onPress={onCancel}
         />
         <View
-          style={[styles.sheet, { backgroundColor: palette.surface, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}
+          style={[styles.sheet, { backgroundColor: palette.surfaceElevated, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}
           accessibilityViewIsModal
         >
           <BodyFrameSheetHandle />
