@@ -1,5 +1,5 @@
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -9,9 +9,14 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Text,
-  TextInput,
+  StyleSheet,
+  Text as NativeText,
+  TextInput as NativeTextInput,
   View,
+  type StyleProp,
+  type TextInputProps,
+  type TextProps,
+  type TextStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -50,6 +55,7 @@ import {
   type AppSettings,
   type CameraSaveTarget,
   type CloudBackupTarget,
+  type FontStyle,
   type StorageMode,
 } from "@/lib/app-settings";
 import {
@@ -61,7 +67,7 @@ import {
   isGoogleSignInConfigured,
   signInWithGoogleAuthSession
 } from "@/lib/google-auth";
-import { APP_FONT_OPTIONS } from "@/lib/app-fonts";
+import { APP_FONT_OPTIONS, getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 import { useAuth } from "@/lib/auth-context";
 import { GIB, getPlanEntitlements } from "@/lib/plan-entitlements";
 import { getProjectCloudBackupStatuses, type ProjectCloudBackupStatus } from "@/lib/project-cloud-backup-status";
@@ -123,11 +129,41 @@ import {
 import { createThemedStyles, styles } from "@/features/settings/settings-screen.styles";
 import { backupTargetOptions, cameraRatioOptions, cameraSaveScopeOptions, fontSizeOptions, getBackupTargetsSummary, getCameraSaveScopeLabel, guideColorOptions, guideLineOpacityOptions, guideSizeOptions, guideStrokeWidthOptions, imageQualityLabel, imageSaveFormatLabel, imageSaveFormatOptions, themeOptions, tripClipExportFormatLabel, tripClipExportFormatOptions, videoQualityLabel, type SettingKey } from "@/features/settings/settings-screen.model";
 
+const SettingsFontContext = createContext<{
+  fontStyle: FontStyle;
+  fontsReady: boolean;
+} | null>(null);
+
+function useSettingsFontStyle(style: StyleProp<TextStyle>): TextStyle | undefined {
+  const appearance = useContext(SettingsFontContext);
+  if (!appearance) return undefined;
+  return getResolvedFontStyle(
+    appearance.fontStyle,
+    appearance.fontsReady,
+    StyleSheet.flatten(style)?.fontWeight
+  );
+}
+
+function Text({ style, ...props }: TextProps) {
+  const fontStyle = useSettingsFontStyle(style);
+  return <NativeText {...props} style={[style, fontStyle]} />;
+}
+
+function TextInput({ style, ...props }: TextInputProps) {
+  const fontStyle = useSettingsFontStyle(style);
+  return <NativeTextInput {...props} style={[style, fontStyle]} />;
+}
+
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const { initialSection } = useLocalSearchParams<{ initialSection?: string }>();
   const { scrollRef, anchor } = useInitialSectionScroll(initialSection);
-  const { palette, fontFamily } = useAppAppearance();
+  const { palette, fontFamily, settings: appearanceSettings } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const settingsFont = useMemo(
+    () => ({ fontStyle: appearanceSettings.fontStyle, fontsReady }),
+    [appearanceSettings.fontStyle, fontsReady]
+  );
   const themed = useMemo(
     () => createThemedStyles(palette, fontFamily),
     [palette, fontFamily]
@@ -970,7 +1006,7 @@ export default function SettingsScreen() {
   };
 
   return (
-    <>
+    <SettingsFontContext.Provider value={settingsFont}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -2303,6 +2339,6 @@ export default function SettingsScreen() {
         </View>
       </Modal>
       <AppGuideOverlay tabKey="settings" replaySignal={guideReplaySignal} />
-    </>
+    </SettingsFontContext.Provider>
   );
 }

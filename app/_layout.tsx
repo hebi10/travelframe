@@ -11,11 +11,13 @@ import { bodyFrameDarkColors, getNavigationPalette } from "@/constants/app-theme
 import { useAppAppearance } from "@/lib/app-appearance";
 import { initializeAdMob } from "@/lib/admob-config";
 import { shouldShowAds } from "@/lib/ad-entitlement";
-import { FontLoadProvider } from "@/lib/app-fonts";
+import { FontLoadProvider, getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 import { ensureBodyFrameStage2Migration } from "@/lib/body-frame-stage2-migration";
 
 function AppStack() {
-  const { palette, fontSizeScale, emphasisWeight, fontFamily } = useAppAppearance();
+  const { palette, fontSizeScale, settings, emphasisWeight } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const headerFontStyle = getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight);
   const navigationPalette = getNavigationPalette(usePathname(), palette);
   const { subscription, subscriptionStatus, isAuthLoading, isLoggedIn } = useAuth();
   const eligibleForAds = isLoggedIn && !isAuthLoading && shouldShowAds(subscription, subscriptionStatus);
@@ -39,8 +41,7 @@ function AppStack() {
           headerTintColor: palette.text,
           headerTitleStyle: {
             fontSize: Math.round(14 * fontSizeScale),
-            fontFamily,
-            fontWeight: emphasisWeight
+            ...headerFontStyle
           },
           contentStyle: { backgroundColor: palette.background }
         }}

@@ -1,9 +1,10 @@
 import { Feather } from "@expo/vector-icons";
 import type { ReactNode, Ref } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions, type TextStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { bodyFrameDesign, bodyFrameTypography, spacing, typography } from "@/constants/app-theme";
+import { AppFontText as Text } from "@/components/app-text";
 import { type FontStyle } from "@/lib/app-settings";
 import { getFontWeightForStyle, useAppAppearance } from "@/lib/app-appearance";
 

@@ -5,12 +5,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { TabGlyph } from "@/components/tab-glyph";
 import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors, getNavigationPalette } from "@/constants/app-theme";
 import { useAppAppearance } from "@/lib/app-appearance";
+import { getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { fontScale: systemFontScale } = useWindowDimensions();
-  const { palette: appPalette, fontSizeScale, layoutScale, emphasisWeight, fontFamily } = useAppAppearance();
+  const { palette: appPalette, fontSizeScale, layoutScale, settings, emphasisWeight } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const tabFontStyle = getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight);
   const palette = getNavigationPalette(usePathname(), appPalette);
   const { selected: activeTabColor, unselected: inactiveTabColor } = getBodyFrameControlColors(palette);
   const tabBarBottomPadding = Math.max(insets.bottom + 8, 16);
@@ -46,8 +49,7 @@ export default function TabsLayout() {
         },
         tabBarLabelStyle: {
           fontSize: Math.round(bodyFrameTypography.caption * fontSizeScale),
-          fontFamily,
-          fontWeight: emphasisWeight,
+          ...tabFontStyle,
           lineHeight: Math.round(tabLabelLineHeight * fontSizeScale),
           letterSpacing: 0
         }
