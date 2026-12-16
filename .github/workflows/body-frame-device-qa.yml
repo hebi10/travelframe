@@ -29,7 +29,7 @@ concurrency:
 jobs:
   build-apk:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
       EXPO_NO_DOTENV: '1'
@@ -216,7 +216,7 @@ jobs:
   stage13-design-captures:
     needs: build-apk
     if: github.event_name == 'workflow_dispatch' || startsWith(github.head_ref, 'feat/body-frame-design-stage13-') || startsWith(github.head_ref, 'feat/body-frame-design-stage14-') || startsWith(github.head_ref, 'ui/ui-r03-') || startsWith(github.head_ref, 'ui/ui-r04-') || startsWith(github.head_ref, 'ui/ui-r05-') || startsWith(github.head_ref, 'ui/ui-r06-') || startsWith(github.head_ref, 'ui/ui-r07-') || startsWith(github.head_ref, 'feat/body-frame-design-stageA-') || startsWith(github.head_ref, 'feat/body-frame-design-stageB-') || startsWith(github.head_ref, 'feat/body-frame-design-stageC-') || startsWith(github.head_ref, 'feat/body-frame-design-stageD-') || startsWith(github.head_ref, 'feat/r3-frame-journal-') || startsWith(github.head_ref, 'fix/body-frame-stage13-') || startsWith(github.head_ref, 'ops/tf-release-auto-01-') || startsWith(github.head_ref, 'feature/tf-pay-ux-05-')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 65
     strategy:
       fail-fast: false
@@ -867,7 +867,7 @@ jobs:
   stage6-design-matrix:
     needs: build-apk
     if: github.event_name == 'workflow_dispatch' || (startsWith(github.head_ref, 'feat/body-frame-design-stage6-') || startsWith(github.head_ref, 'fix/body-frame-stage7-'))
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
