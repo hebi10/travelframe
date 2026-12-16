@@ -9,6 +9,7 @@ const settingsScreenSource = readFileSync("features/settings/SettingsScreen.tsx"
 const accountStylesSource = readFileSync("features/account/account-screen.styles.ts", "utf8");
 const accountComponentsSource = readFileSync("features/account/account-screen.components.tsx", "utf8");
 const accountScreenSource = readFileSync("features/account/AccountScreen.tsx", "utf8");
+const rootLayoutSource = readFileSync("app/_layout.tsx", "utf8");
 
 assert.ok(
   appAppearanceSource.includes('export type AppFontWeight = "400" | "500" | "600" | "700"'),
@@ -24,6 +25,11 @@ assert.ok(
   screenShellSource.includes("getFontWeightForStyle(fontStyle)"),
   "screen titles should use the same Android-safe font weight helper"
 );
+assert.ok(
+  rootLayoutSource.includes("getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight)") &&
+    rootLayoutSource.includes("...headerFontStyle"),
+  "navigation headers should retain selected font and loading fallback weight"
+);
 
 for (const source of [settingsStylesSource, accountStylesSource]) {
   assert.ok(
@@ -38,10 +44,12 @@ for (const source of [settingsStylesSource, accountStylesSource]) {
 }
 
 assert.ok(
-  settingsScreenSource.includes("const { palette, fontFamily } = useAppAppearance();") &&
+  settingsScreenSource.includes("settings: appearanceSettings") &&
     settingsScreenSource.includes("createThemedStyles(palette, fontFamily)") &&
-    settingsScreenSource.includes("[palette, fontFamily]"),
-  "settings screen should pass selected font family into local themed styles"
+    settingsScreenSource.includes("[palette, fontFamily]") &&
+    settingsScreenSource.includes("<SettingsFontContext.Provider") &&
+    settingsScreenSource.includes("getResolvedFontStyle("),
+  "settings screen should apply selected weights through its shared context"
 );
 assert.ok(
   accountScreenSource.includes("const { palette, fontFamily } = useAppAppearance();") &&
@@ -56,8 +64,9 @@ assert.ok(
 );
 assert.ok(
   settingsComponentsSource.includes("fontFamily, emphasisWeight") &&
-    settingsComponentsSource.includes("fontFamily: previewFontFamily") &&
-    settingsComponentsSource.includes("fontWeight: previewFontWeight"),
+    settingsComponentsSource.includes("getResolvedFontStyle(") &&
+    settingsComponentsSource.includes("fontFamilyPreview ?? settings.fontStyle") &&
+    settingsComponentsSource.includes("...previewFont"),
   "settings custom controls should apply the selected font family directly"
 );
 

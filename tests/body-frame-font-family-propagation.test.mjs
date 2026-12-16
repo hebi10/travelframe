@@ -6,10 +6,10 @@ const appTextSource = fs.readFileSync("components/app-text.tsx", "utf8");
 for (const snippet of [
   "AppText",
   "AppTextInput",
+  "AppFontText",
   "useAppAppearance",
   "fontFamily",
-  'settings.fontStyle === "noto_sans_kr"',
-  'fontWeight: "400" as const'
+  "getResolvedFontStyle(settings.fontStyle, Boolean(fontFamily), resolvedStyle?.fontWeight)"
 ]) {
   assert.ok(appTextSource.includes(snippet), `shared app typography missing: ${snippet}`);
 }

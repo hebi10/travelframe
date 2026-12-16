@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import ts from "typescript";
 
 const appAppearance = readFileSync("lib/app-appearance.ts", "utf8");
 const appTheme = readFileSync("constants/app-theme.ts", "utf8");
@@ -68,8 +71,8 @@ assert.ok(
 assert.ok(
   tabsLayout.includes("fontSizeScale") &&
     tabsLayout.includes("layoutScale") &&
-    tabsLayout.includes("emphasisWeight") &&
-    tabsLayout.includes("fontFamily"),
+    tabsLayout.includes("getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight)") &&
+    tabsLayout.includes("...tabFontStyle"),
   "bottom tabs should apply font size, selected font family, and layout settings"
 );
 assert.ok(
@@ -90,5 +93,94 @@ assert.ok(
     !sectionBlock.includes("fontSizeScale"),
   "section headers should use AppText for one font-scale pass while retaining layout settings"
 );
+
+// Run the real settings persistence and the active settings screen's save callback.
+// Only the native storage adapter is replaced with an in-memory implementation.
+const stored = new Map();
+const modules = new Map();
+let rejectWrite = false;
+const storage = {
+  async getItem(key) { return stored.get(key) ?? null; },
+  async setItem(key, value) {
+    if (rejectWrite) throw new Error("storage unavailable");
+    stored.set(key, value);
+  }
+};
+function loadModule(relativePath) {
+  if (modules.has(relativePath)) return modules.get(relativePath);
+  const exports = {};
+  modules.set(relativePath, exports);
+  const js = ts.transpileModule(readFileSync(relativePath, "utf8"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
+  }).outputText;
+  vm.runInNewContext(js, {
+    exports,
+    require(name) {
+      if (name === "@/lib/local-storage") return { localStorageAdapter: storage };
+      if (name.startsWith("@/")) return loadModule(path.posix.normalize(`${name.slice(2)}.ts`));
+      throw new Error(`Unexpected settings dependency: ${name}`);
+    }
+  }, { filename: relativePath });
+  return exports;
+}
+
+const bodySettings = readFileSync("features/settings/BodyFrameSettingsScreen.tsx", "utf8");
+const settingsRoute = readFileSync("app/(tabs)/settings.tsx", "utf8");
+assert.ok(settingsRoute.includes("BodyFrameSettingsScreen"));
+assert.ok(bodySettings.includes('activeSetting === "fontStyle"'));
+assert.ok(bodySettings.includes("APP_FONT_OPTIONS.map((font)"));
+assert.ok(bodySettings.includes("onPress={() => void updateSetting({ fontStyle: font.value })}"));
+
+const parsed = ts.createSourceFile("BodyFrameSettingsScreen.tsx", bodySettings, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+let callback;
+const visit = node => {
+  if (ts.isVariableDeclaration(node) && node.name.getText(parsed) === "updateSetting") {
+    callback = node.initializer.getText(parsed);
+  }
+  ts.forEachChild(node, visit);
+};
+visit(parsed);
+assert.ok(callback);
+const settingsModel = loadModule("lib/app-settings.ts");
+const notifications = [];
+const unsubscribe = settingsModel.subscribeAppSettings(next => notifications.push(next.fontStyle));
+const transitions = [];
+const alerts = [];
+const context = {
+  settings: { ...settingsModel.defaultAppSettings, cameraFacing: "front" },
+  saving: false,
+  saveAppSettings: settingsModel.saveAppSettings,
+  setSaving(value) { context.saving = value; transitions.push(value); },
+  setActiveSetting(value) { context.closed = value === null; },
+  Alert: { alert(...args) { alerts.push(args); } }
+};
+const updateSetting = vm.runInNewContext(ts.transpileModule(
+  "(" + callback + ")",
+  { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
+).outputText, context);
+for (const fontStyle of ["noto_sans_kr", "nanum_gothic", "gowun_dodum", "gugi", "black_han_sans"]) {
+  context.closed = false;
+  await updateSetting({ fontStyle });
+  assert.equal(JSON.parse(stored.get("travel-frame.settings.v1")).fontStyle, fontStyle);
+  const restored = await settingsModel.getAppSettings();
+  assert.equal(restored.fontStyle, fontStyle);
+  assert.equal(restored.cameraFacing, "front");
+  assert.equal(notifications.at(-1), fontStyle);
+  assert.equal(context.closed, true);
+  assert.equal(context.saving, false);
+  context.settings = restored;
+}
+assert.equal(notifications.length, 5);
+assert.equal(transitions.length, 10);
+const previous = stored.get("travel-frame.settings.v1");
+rejectWrite = true;
+context.closed = false;
+await updateSetting({ fontStyle: "noto_sans_kr" });
+assert.equal(stored.get("travel-frame.settings.v1"), previous);
+assert.equal(notifications.length, 5);
+assert.equal(context.closed, false);
+assert.equal(context.saving, false);
+assert.equal(alerts.length, 1);
+unsubscribe();
 
 console.log("ok - app appearance settings propagate to shared UI");

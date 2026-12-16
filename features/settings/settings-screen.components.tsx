@@ -4,7 +4,7 @@ import { Pressable, Text, View } from "react-native";
 import { typography } from "@/constants/app-theme";
 import { getFontSizeScale, type FontSize, type FontStyle } from "@/lib/app-settings";
 import { getFontWeightForStyle, useAppAppearance } from "@/lib/app-appearance";
-import { getFontFamilyForStyle, useAppFontsReady } from "@/lib/app-fonts";
+import { getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 import { createThemedStyles, styles } from "@/features/settings/settings-screen.styles";
 
 export function OptionButton({
@@ -28,7 +28,7 @@ export function OptionButton({
   fontSizePreview?: FontSize;
   onPress: () => void;
 }) {
-  const { palette, fontSizeScale, layoutScale, fontFamily, emphasisWeight } = useAppAppearance();
+  const { settings, palette, fontSizeScale, layoutScale, fontFamily, emphasisWeight } = useAppAppearance();
   const fontsReady = useAppFontsReady();
   const themed = useMemo(
     () => createThemedStyles(palette, fontFamily),
@@ -37,8 +37,11 @@ export function OptionButton({
   const previewFontSizeScale = fontSizePreview ? getFontSizeScale(fontSizePreview) : fontSizeScale;
   const previewFontStyle = fontStylePreview ?? fontFamilyPreview;
   const previewFontWeight = previewFontStyle ? getFontWeightForStyle(previewFontStyle) : emphasisWeight;
-  const previewFontFamily =
-    fontFamilyPreview ? getFontFamilyForStyle(fontFamilyPreview, fontsReady) : fontFamily;
+  const previewFont = getResolvedFontStyle(
+    fontFamilyPreview ?? settings.fontStyle,
+    fontsReady,
+    previewFontWeight
+  );
 
   return (
     <Pressable
@@ -67,8 +70,7 @@ export function OptionButton({
             {
               fontSize: Math.round(typography.body * previewFontSizeScale),
               lineHeight: Math.round(20 * previewFontSizeScale),
-              fontFamily: previewFontFamily,
-              fontWeight: previewFontWeight
+              ...previewFont
             }
           ]}
         >
@@ -82,8 +84,7 @@ export function OptionButton({
             {
               fontSize: Math.round(typography.small * previewFontSizeScale),
               lineHeight: Math.round(17 * previewFontSizeScale),
-              fontFamily: previewFontFamily,
-              fontWeight: previewFontWeight
+              ...previewFont
             }
           ]}
         >

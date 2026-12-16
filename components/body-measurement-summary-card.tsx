@@ -5,6 +5,7 @@ import {
   useState } from "react";
 import { Pressable,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 
@@ -21,6 +22,7 @@ import {
 } from "@/types/body-measurement";
 
 const CHART_HEIGHT = 92;
+const AXIS_LABEL_GAP = 4;
 const POINT_SIZE = 6;
 const LINE_HEIGHT = 2;
 
@@ -41,7 +43,8 @@ function Sparkline({
   mutedColor,
   axisLabelColor,
   metricLabel,
-  unit
+  unit,
+  fontSizeScale
 }: {
   series: BodyMeasurementSeriesPoint[];
   lineColor: string;
@@ -49,8 +52,12 @@ function Sparkline({
   axisLabelColor: string;
   metricLabel: string;
   unit: string;
+  fontSizeScale: number;
 }) {
   const [width, setWidth] = useState(0);
+  const [axisLabelHeights, setAxisLabelHeights] = useState<number[]>([]);
+  const [renderedChartHeight, setRenderedChartHeight] = useState(0);
+  const { fontScale } = useWindowDimensions();
   const axisLabels = useMemo(() => {
     const values = series.map((point) => point.value);
     const minimum = Math.min(...values);
@@ -59,32 +66,70 @@ function Sparkline({
     if (minimum === maximum) return [formatter.format(minimum)];
     return [maximum, (maximum + minimum) / 2, minimum].map((value) => formatter.format(value));
   }, [series]);
+  // AppText rounds the in-app font size before Android applies the system scale.
+  const estimatedLabelHeight = Math.ceil(
+    Math.round(bodyFrameTypography.caption * fontSizeScale) * fontScale * 1.5
+  );
+  const axisSlotHeight = 2 * Math.ceil(Math.max(
+    16,
+    estimatedLabelHeight,
+    ...axisLabels.map((_, index) => axisLabelHeights[index] ?? 0)
+  ) / 2);
+  const reservedChartHeight = Math.max(
+    CHART_HEIGHT,
+    axisSlotHeight * axisLabels.length +
+      Math.max(0, axisLabels.length - 1) * AXIS_LABEL_GAP
+  );
+  const chartHeight = Math.max(reservedChartHeight, renderedChartHeight);
+  const verticalPadding = axisSlotHeight / 2;
   const points = useMemo(
     () =>
       normalizeBodyMeasurementSparklinePoints({
         series,
         width,
-        height: CHART_HEIGHT
+        height: chartHeight,
+        verticalPadding
       }),
-    [series, width]
+    [series, width, chartHeight, verticalPadding]
   );
 
   return (
     <View
-      style={styles.chartRow}
+      style={[styles.chartRow, { minHeight: reservedChartHeight }]}
       accessible
       accessibilityRole="image"
       accessibilityLabel={`${metricLabel} 변화 그래프, 시작 ${series[0]?.value}${unit}, 최근 ${series[series.length - 1]?.value}${unit}, 총 ${series.length}회 기록`}
     >
       <View style={[styles.chartAxis, axisLabels.length === 1 && styles.constantAxis]} accessible={false}>
         {axisLabels.map((label, index) => (
-          <Text key={index} numberOfLines={1} style={[styles.chartAxisText, { color: axisLabelColor }]}>
-            {label}
-          </Text>
+          <View key={index} style={[styles.chartAxisSlot, { minHeight: axisSlotHeight }]}>
+            <Text
+              numberOfLines={1}
+              onLayout={(event) => {
+                const measuredHeight = event.nativeEvent.layout.height;
+                if (!Number.isFinite(measuredHeight) || measuredHeight <= 0) return;
+                setAxisLabelHeights((previous) => {
+                  if (Math.abs((previous[index] ?? 0) - measuredHeight) < 0.5) return previous;
+                  const next = previous.slice();
+                  next[index] = measuredHeight;
+                  return next;
+                });
+              }}
+              style={[styles.chartAxisText, { color: axisLabelColor }]}
+            >
+              {label}
+            </Text>
+          </View>
         ))}
       </View>
-      <View style={styles.chart} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-        <View style={[styles.chartGuide, { backgroundColor: mutedColor }]} />
+      <View
+        style={[styles.chart, { minHeight: reservedChartHeight }]}
+        onLayout={(event) => {
+          setWidth(event.nativeEvent.layout.width);
+          setRenderedChartHeight(event.nativeEvent.layout.height);
+        }}
+      >
+        <View style={[styles.chartGuide, { backgroundColor: mutedColor, top: chartHeight / 2 }]} />
 
       {points.slice(0, -1).map((point, index) => {
         const next = points[index + 1];
@@ -145,7 +190,7 @@ export function BodyMeasurementSummaryCard({
   chartOnly?: boolean;
   headerContent?: React.ReactNode;
 }) {
-  const { palette } = useAppAppearance();
+  const { palette, fontSizeScale } = useAppAppearance();
   const meta = bodyMeasurementMetricMeta[metric];
   const summary = getBodyMeasurementSeriesSummary(series);
   const currentValue = summary.latest?.value;
@@ -235,6 +280,7 @@ export function BodyMeasurementSummaryCard({
             axisLabelColor={palette.muted}
             metricLabel={meta.label}
             unit={meta.unit}
+            fontSizeScale={fontSizeScale}
           />
           <View style={styles.rangeRow}>
             <View style={styles.rangeEndpoint}>
@@ -375,7 +421,6 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   chartRow: {
-    height: CHART_HEIGHT,
     flexDirection: "row",
     alignItems: "stretch",
     gap: 8
@@ -384,7 +429,13 @@ const styles = StyleSheet.create({
   chartAxis: {
     minWidth: 40,
     alignItems: "flex-end",
-    justifyContent: "space-between"
+    justifyContent: "space-between",
+    gap: AXIS_LABEL_GAP
+  },
+  chartAxisSlot: {
+    alignSelf: "stretch",
+    alignItems: "flex-end",
+    justifyContent: "center"
   },
   chartAxisText: {
     fontSize: bodyFrameTypography.caption,
@@ -394,14 +445,12 @@ const styles = StyleSheet.create({
     position: "relative",
     flex: 1,
     minWidth: 0,
-    height: CHART_HEIGHT,
     overflow: "hidden"
   },
   chartGuide: {
     position: "absolute",
     left: 0,
     right: 0,
-    top: CHART_HEIGHT / 2,
     height: 1,
     opacity: 0.65
   },
