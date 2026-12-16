@@ -72,12 +72,25 @@ const backScreens = [
   "features/records/BodyFrameProjectDetailScreen.tsx",
   "features/records/BodyMeasurementHistoryScreen.tsx"
 ];
+const minimum = Number(theme.match(/\bminTouchSize:\s*(\d+)/)?.[1]);
+const primary = Number(theme.match(/\bprimaryButtonHeight:\s*(\d+)/)?.[1]);
+assert.ok(minimum >= 44 && primary >= 48, "back controls need the shared Android touch sizes");
 for (const file of backScreens) {
   const src = read(file);
   const parsed = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   assert.equal(parsed.parseDiagnostics.length, 0, file + " must parse");
   assert.ok(src.includes('<Feather name="chevron-left" size={bodyFrameDesign.iconSize}'), file + " must use shared 20dp icon");
-  assert.ok(src.includes("bodyFrameDesign.minTouchSize"), file + " must retain >=44dp tap target");
+  const control = src.match(/styles\.(iconButton|backButton)[^<]*<Feather name="chevron-left"/)?.[1];
+  assert.ok(control, file + " must style its back button");
+  const style = src.split(control + ": {")[1]?.split("}")[0] ?? "";
+  for (const axis of ["width", "height"]) {
+    const size = style.split(axis + ": ")[1]?.split("\n")[0].trim().replace(/,$/, "");
+    assert.ok([
+      "bodyFrameDesign.minTouchSize",
+      "bodyFrameDesign.primaryButtonHeight",
+      "Math.max(bodyFrameDesign.minTouchSize, bodyFrameDesign.primaryButtonHeight)"
+    ].includes(size), file + " needs a shared >=44dp back button " + axis);
+  }
 }
 assert.ok(theme.includes("iconSize: 20"));
 assert.ok(read("components/tab-glyph.tsx").includes("size={bodyFrameDesign.iconSize}"));
