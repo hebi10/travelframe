@@ -79,10 +79,10 @@ test("UI-R07 project sheet keeps keyboard-aware fixed create/cancel footer at 15
 test("UI-R07 settings row wraps current values on small screens and modal remains scrollable", () => {
   for (const token of [
     "useWindowDimensions",
-    "const wrapValue = width <= 412 && fontSizeScale * systemFontScale >= 1.3;",
+    "const wrapValue = width <= 360 || fontSizeScale * systemFontScale >= 1.3;",
     "styles.settingRowLargeText",
     "styles.settingRowValueLargeText",
-    'numberOfLines={wrapValue ? 2 : 1}',
+    'styles.settingRowMark',
     'flexWrap: "wrap"',
     "maxWidth: \"100%\"",
     "accessibilityHint={onPress ? detail : undefined}",

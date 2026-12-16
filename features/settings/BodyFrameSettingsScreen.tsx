@@ -99,17 +99,19 @@ function BodyFrameSettingRow({
   detail,
   showDetail = false,
   mark = "›",
+  action = false,
   onPress
 }: {
   label: string;
   detail?: string;
   showDetail?: boolean;
   mark?: string;
+  action?: boolean;
   onPress?: () => void;
 }) {
   const { palette, fontSizeScale } = useAppAppearance();
   const { width, fontScale: systemFontScale } = useWindowDimensions();
-  const wrapValue = width <= 412 && fontSizeScale * systemFontScale >= 1.3;
+  const wrapValue = width <= 360 || fontSizeScale * systemFontScale >= 1.3;
   const iconName = settingRowIcons[label];
 
   return (
@@ -134,7 +136,7 @@ function BodyFrameSettingRow({
         </View>
       ) : null}
       <View style={styles.settingRowCopy}>
-        <Text style={[styles.settingRowLabel, { color: palette.text }]}>
+        <Text style={[styles.settingRowLabel, { color: palette.muted }]}>
           {label}
         </Text>
         {showDetail && detail ? (
@@ -146,10 +148,10 @@ function BodyFrameSettingRow({
       <View style={[styles.settingRowValue, wrapValue && styles.settingRowValueLargeText]}>
         {mark !== "›" ? (
           <Text
-            numberOfLines={wrapValue ? 2 : 1}
             style={[
               styles.settingRowMark,
-              { color: onPress ? palette.text : palette.muted }
+              action && styles.settingRowAction,
+              { color: action ? palette.muted : palette.text }
             ]}
           >
             {mark}
@@ -309,6 +311,7 @@ export default function BodyFrameSettingsScreen() {
               ? "백업 중지·재개와 원본 복원"
               : "Pro 이상에서 프로젝트별로 선택"}
             mark={isLoggedIn ? "관리" : "플랜 보기"}
+            action
             onPress={() => isLoggedIn
               ? router.push({ pathname: "/account", params: { initialSection: "backup" } })
               : openPlans("backup", "Pro")}
@@ -337,6 +340,7 @@ export default function BodyFrameSettingsScreen() {
             label="사용 가이드"
             detail="바디 프레임의 핵심 사용 방법을 다시 확인합니다."
             mark="다시 보기"
+            action
             onPress={() => setGuideReplaySignal((value) => value + 1)}
           />
         </SettingsSectionBlock>
@@ -352,6 +356,7 @@ export default function BodyFrameSettingsScreen() {
             label="촬영 세부 설정"
             detail="가이드, 줌과 카메라 옵션"
             mark="열기"
+            action
             onPress={() => router.push({ pathname: "/advanced-settings", params: { initialSection: "camera" } })}
           />
           <BodyFrameSettingRow
@@ -365,6 +370,7 @@ export default function BodyFrameSettingsScreen() {
             label="저장·백업 세부 설정"
             detail="사진 화질, 저장 범위, 백업 대상과 복원"
             mark="열기"
+            action
             onPress={() => router.push({ pathname: "/advanced-settings", params: { initialSection: "backup" } })}
           />
         </SettingsSectionBlock>
@@ -400,12 +406,14 @@ export default function BodyFrameSettingsScreen() {
             label="개인정보처리방침"
             detail="권한 사용과 데이터 처리 안내"
             mark="열기"
+            action
             onPress={() => void Linking.openURL(PRIVACY_POLICY_URL)}
           />
           <BodyFrameSettingRow
             label="이용약관"
             detail="서비스 이용과 Google Play 결제·구독 조건"
             mark="열기"
+            action
             onPress={() => void Linking.openURL(TERMS_OF_SERVICE_URL)}
           />
         </SettingsSectionBlock>
@@ -571,7 +579,7 @@ const styles = StyleSheet.create({
   },
   content: {
     width: "100%",
-    maxWidth: bodyFrameDesign.contentMaxWidth,
+    maxWidth: bodyFrameDesign.listMaxWidth + bodyFrameDesign.horizontalPadding * 2,
     alignSelf: "center",
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
     gap: 10
@@ -644,7 +652,7 @@ const styles = StyleSheet.create({
   },
   settingRowLabel: {
     fontSize: bodyFrameTypography.rowTitle,
-    fontWeight: "600"
+    fontWeight: "500"
   },
   settingRowDetail: {
     fontSize: bodyFrameTypography.caption,
@@ -652,9 +660,12 @@ const styles = StyleSheet.create({
   },
   settingRowMark: {
     flexShrink: 1,
-    fontSize: bodyFrameTypography.caption,
+    fontSize: bodyFrameTypography.body,
     fontWeight: "600",
     textAlign: "right"
+  },
+  settingRowAction: {
+    fontWeight: "500"
   },
   pageTitle: {
     fontSize: bodyFrameTypography.pageTitle,

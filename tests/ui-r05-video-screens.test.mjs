@@ -30,10 +30,10 @@ test("UI-R05 shows remaining quota at creation, then saved videos ahead of plan 
   assert.equal(home.split("{savedVideosSection}").length, 2, "show saved or empty library exactly once");
   assert.ok(home.indexOf("guestUsage.remaining") > home.indexOf("styles.primaryButton"));
   assert.ok(home.indexOf("guestUsage.remaining") < home.indexOf("{savedVideosSection}"));
-  assert.ok(home.includes("projects.length !== 1"));
+  assert.ok(home.includes("projects.length > 1"));
   for (const text of [
     'router.push("/video-library")',
-    'router.push("/video-create")',
+    'router.push({ pathname: "/video-create", params: { projectId: target.id } })',
     "startVideo(project)",
     "video.coverUri",
     "video.duration",

@@ -56,7 +56,7 @@ test("Stage A video home prioritizes existing saves without breaking empty proje
     videos.indexOf('>프로젝트</Text>'));
   assert.equal(videos.split("{savedVideosSection}").length, 2);
   assert.ok(videos.includes("아직 저장한 영상이 없습니다."));
-  assert.ok(videos.includes("projects.length !== 1"));
+  assert.ok(videos.includes("projects.length > 1"));
   assert.ok(videos.includes("guestUsage.remaining"));
   assert.ok(videos.includes('router.push("/video-library")'));
   assert.ok(videos.includes("startVideo(project)"));

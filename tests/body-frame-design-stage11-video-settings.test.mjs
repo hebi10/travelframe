@@ -32,7 +32,7 @@ assert.ok(settings.includes("saveAppSettings("));
 assert.ok(settings.includes('setActiveSetting("fontStyle")'));
 assert.ok(settings.includes("minHeight: bodyFrameDesign.minTouchSize"));
 
-assert.ok(videoHome.includes('require("../../assets/ui/illustrations/feature-video.png")'));
+assert.ok(videoHome.includes('<Feather name="folder"') && !videoHome.includes("feature-video.png"));
 assert.ok(videoHome.includes("styles.heroHeader") && videoHome.includes("styles.heroIllustration"));
 assert.ok(videoHome.includes('router.push("/video-library")'));
 assert.ok(videoHome.includes("styles.projectCoverImage"));

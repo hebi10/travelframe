@@ -948,7 +948,7 @@ export default function BodyFrameProjectDetailScreen() {
       if (destination === "camera") {
         router.push({ pathname: "/camera", params: { captureProjectId: project.id } });
       } else {
-        router.push("/video-create");
+        router.push({ pathname: "/video-create", params: { projectId: project.id } });
       }
     } catch {
       if (projectActionRef.current !== request) return;
