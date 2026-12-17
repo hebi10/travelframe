@@ -2245,6 +2245,24 @@ class ImeVisibilityTest(unittest.TestCase):
 
 
 class FreshHierarchyTest(unittest.TestCase):
+    @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='28')
+    def test_android9_transient_root_loss_can_recover_but_never_replays_a_click(self):
+        timeout = RuntimeError('BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: '
+                               'No refreshed visible active-window root within 8 seconds')
+        fresh = '<hierarchy><node text="프로젝트 이름"/></hierarchy>'
+        device = qa.Device()
+        device.native_hierarchy_jar = '/data/local/tmp/qa.jar'
+        with patch.object(qa.time, 'sleep'), patch.object(device, '_dump_once',
+                                                       side_effect=[timeout, timeout, fresh]):
+            self.assertEqual(device.dump(), fresh)
+        for label, limit in [(None, 4), ('프로젝트 만들기', 1)]:
+            with self.subTest(label=label), patch.object(qa.time, 'sleep'), \
+                    patch.object(device, '_dump_once', side_effect=timeout) as read:
+                with self.assertRaisesRegex(RuntimeError, 'No refreshed visible'):
+                    device.dump(click_label=label)
+                self.assertEqual(read.call_count, limit)
+
+    @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='35')
     def test_one_new_connection_only_for_read_only_root_timeout(self):
         timeout='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
         device=qa.Device();device.native_hierarchy_jar='/data/local/tmp/qa.jar'
