@@ -907,6 +907,23 @@ class CaptureHelpersTest(unittest.TestCase):
 
 
 class CaptureScenarioTest(unittest.TestCase):
+    def test_camera_waits_for_seeded_project_before_checking_header(self):
+        # On API 28 both controls can be visible while the project is still loading.
+        controls = '<node content-desc="프로젝트 선택"/><node content-desc="사진 촬영"/>'
+        loading = f'<hierarchy>{controls}<node text="촬영할 프로젝트를 확인하고 있어요."/></hierarchy>'
+        ready = (f'<hierarchy>{controls}<node text="3 / 100 · 0.3초" bounds="[158,118][562,146]"/>'
+                 '<node text="프로젝트 4번째 사진" bounds="[260,1062][460,1098]"/></hierarchy>')
+        device = qa.Device()
+        device.dump = Mock(side_effect=[loading, ready])
+        device.shell = Mock(return_value=f'mResumedActivity: {qa.PACKAGE}/.MainActivity')
+        device.run = Mock(return_value=b'\x89PNG\r\n\x1a\n' + b'\0' * 8 + struct.pack('>II', 720, 1600))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(qa.time, 'sleep'):
+            result = qa.capture(device, Path(tmp), 'camera', 'camera',
+                                ['프로젝트 선택', '사진 촬영'], open_route=False)
+            self.assertEqual(result['status'], 'captured', result.get('error'))
+            self.assertEqual((Path(tmp) / 'camera.xml').read_text(), ready)
+            self.assertEqual(result['cameraHeaderEvidence']['hintBounds'], [260, 1062, 460, 1098])
+
     def test_ambiguous_adb_failure_checks_selected_emulator_state(self):
         device = qa.Device('emulator-5554')
         failed_command = subprocess.CompletedProcess([], 1, b'', b'')
