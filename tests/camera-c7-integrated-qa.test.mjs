@@ -66,7 +66,8 @@ test("C7 expands only the create-project confirmation CTA and checks native sing
   assert.ok(sheets.includes("confirmFlex?: number;"));
   assert.ok(sheets.includes("confirmFlex = 1"));
   assert.ok(sheets.includes("{ flex: confirmFlex, borderColor: primaryBackground"));
-  assert.ok(projectSwitcher.includes("confirmFlex={1.6}"));
+  assert.ok(projectSwitcher.includes("const { width: windowWidth, fontScale: systemFontScale } = useWindowDimensions();"));
+  assert.ok(projectSwitcher.includes("confirmFlex={getProjectCreateConfirmFlex(windowWidth, systemFontScale * fontSizeScale)}"));
   assert.ok(projectSwitcher.includes('confirmLabel={submitting ? "생성 중..." : "프로젝트 만들기"}'));
   assert.ok(validator.includes("def project_create_button_text_height_dp("));
   assert.ok(validator.includes('variant.endswith("-150") and screen in ("camera-new-project", "records")'));
