@@ -244,16 +244,24 @@ def usable_viewport(width,height,density,window_state):
     # Actual InsetsState is authoritative; gesture-navigation fallback matches
     # this Pixel2 API35 runner when a system build omits dumpable inset sources.
     top=round(24*density/160);bottom=height-round(24*density/160)
+    status_edges=[];nav_edges=[]
     for line in window_state.splitlines():
         if re.search(r'(?:mVisible|visible)=false',line):continue
         kind='status' if re.search(r'(?:mType|type)=statusBars',line) else 'nav' if re.search(r'(?:mType|type)=navigationBars',line) else None
+        # Android 12L reports an actual 16dp navigation bar as ITYPE_NAVIGATION_BAR.
+        # Only the visible, full-width system bar determines the usable edge.
+        legacy=re.match(r'^\s*InsetsSource type=(ITYPE_STATUS_BAR|ITYPE_NAVIGATION_BAR|TYPE_TOP_BAR|TYPE_SIDE_BAR_1)\s',line)
+        if legacy and re.search(r'\svisible=true(?:\s|$)',line):
+            kind='status' if legacy[1] in ('ITYPE_STATUS_BAR','TYPE_TOP_BAR') else 'nav'
         if not kind:continue
         match=re.search(r'(?:mFrame|frame)=\[(\d+),(\d+)\]\[(\d+),(\d+)\]',line)
         if not match:continue
         x1,y1,x2,y2=map(int,match.groups())
         if x1!=0 or x2!=width:continue
-        if kind=='status' and y1==0 and 0<y2<height/4:top=y2
-        if kind=='nav' and y2==height and height*.75<y1<height:bottom=y1
+        if kind=='status' and y1==0 and 0<y2<height/4:status_edges.append(y2)
+        if kind=='nav' and y2==height and height*.75<y1<height:nav_edges.append(y1)
+    if status_edges:top=max(status_edges)
+    if nav_edges:bottom=min(nav_edges)
     return (0,top,width,bottom)
 
 
@@ -446,6 +454,20 @@ class Device:
         return record
 
     def dump(self,click_label=None):
+        try:
+            return self._dump_once(click_label)
+        except RuntimeError as error:
+            # On Android 9 the accessibility service can briefly lose its root during
+            # an activity transition. Reconnect once for observation only. Never
+            # replay an action, reuse XML, or recover from a missing acknowledgement.
+            marker='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
+            if (click_label is not None or not self.native_hierarchy_jar
+                    or isinstance(error,AdbTransportError) or marker not in str(error)):
+                raise
+            print(f'Fresh hierarchy unavailable at observation {self.hierarchy_sequence}; reconnecting once for a read-only dump',flush=True)
+            return self._dump_once(None)
+
+    def _dump_once(self,click_label):
         self.hierarchy_sequence+=1
         target='/data/local/tmp/body-frame-qa-'+uuid.uuid4().hex+'.xml'
         backend='native-no-idle' if self.native_hierarchy_jar else 'legacy-uiautomator'
@@ -1559,8 +1581,8 @@ def open_project_reminder(device):
 
 def creation_keyboard(device):
     device.ready(['내 프로젝트'])
-    device.tap('새 프로젝트 만들기')
     device.shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1')
+    device.open_control('새 프로젝트 만들기',['프로젝트 이름','목표 기록 수'])
     xml = device.ready(['프로젝트 이름', '목표 기록 수'])
     for node in ET.fromstring(xml).iter('node'):
         if node.get('class') == 'android.widget.EditText':
@@ -2132,27 +2154,73 @@ def validate_video_probe(probe):
 
 
 
-def actual_ime_visibility(window_displays,input_method):
+def api29_drawn_input_method(window_displays,input_method,windows):
+    """Confirm a drawn keyboard for the focused app, never infer a hidden one."""
+    def fields(text,name):
+        return re.findall(r'(?<!\S)'+re.escape(name)+r'=(\S*)',text)
+
+    # Keep all display and surface evidence inside one WindowState. Adjacent
+    # application windows also report isVisible=true, even with a hidden IME.
+    blocks=re.findall(r'(?m)^  Window #\d+ (Window\{[^\r\n]* InputMethod\}):\r?\n((?:    [^\n]*(?:\n|$))*)',windows)
+    if len(blocks)!=1:return False
+    window,body=blocks[0]
+    if (not re.fullmatch(r'Window\{[0-9a-f]+ u0 InputMethod\}',window)
+            or re.findall(r'(?m)^  mInputMethodWindow=([^\r\n]*)',windows)!=[window]
+            or fields(windows,'ty').count('INPUT_METHOD')!=1):return False
+    required={'ty':'INPUT_METHOD','mDisplayId':'0','mIsImWindow':'true','mViewVisibility':'0x0',
+              'mObscured':'false','mHasSurface':'true','isReadyForDisplay()':'true','mDrawState':'HAS_DRAWN',
+              'mLastHidden':'false','isOnScreen':'true','isVisible':'true','shown':'true','alpha':'1.0'}
+    if any(fields(body,key)!=[value] for key,value in required.items()):return False
+    surfaces=fields(body,'mSurface')
+    if (len(surfaces)!=1 or not re.fullmatch(r'Surface\(name=InputMethod\)/@0x[0-9a-f]+',surfaces[0])
+            or not re.search(r'(?m)^ +Surface: shown=true ',body)):return False
+    focus=re.findall(r'(?m)^  mCurrentFocus=([^\r\n]*)',window_displays)
+    if (len(focus)!=1 or not re.fullmatch(r'Window\{[0-9a-f]+ u0 '+re.escape(PACKAGE+'/'+PACKAGE+'.MainActivity')+r'\}',focus[0])
+            or re.findall(r'(?m)^  mInputMethodTarget ([^\r\n]*)',windows)!=['in display# 0 '+focus[0]]):return False
+
+    # Match the active IME owner and its current editor, not historic inputs.
+    methods=fields(input_method,'mCurMethodId')
+    if len(methods)!=1 or not re.fullmatch(r'[\w.]+/[\w.$]+',methods[0]):return False
+    if (fields(body,'package')!=[methods[0].split('/')[0]] or set(fields(input_method,'mCurId'))!=set(methods)
+            or fields(input_method,'mCurTokenDisplayId')!=['0']):return False
+    for key in ('mWindowVisible','mDecorViewVisible','mInputStarted','mInputViewStarted','mIsInputViewShown'):
+        if fields(input_method,key)!=['true']:return False
+    editors=re.findall(r'(?m)^  mInputEditorInfo:\r?\n((?:    [^\n]*(?:\n|$))*)',input_method)
+    if len(editors)!=1 or fields(editors[0],'packageName')!=[PACKAGE]:return False
+    types=fields(editors[0],'inputType')
+    # The low nibble is the editor's input class. Require TYPE_CLASS_TEXT.
+    return len(types)==1 and re.fullmatch(r'0x[0-9a-fA-F]{0,7}1',types[0]) is not None
+
+
+def actual_ime_visibility(window_displays,input_method,windows='',sdk=None):
     """Use actual window/source status; requested InputShown flags are not evidence."""
+    unknown=dict(visible=None,source='unknown-actual-ime-visibility')
     sources=[]
     for line in window_displays.splitlines():
-        if re.search(r'(?:mType|type)=ime(?=[\s,}])',line):
-            state=re.search(r'(?:mVisible|visible)=(true|false)',line)
-            if state:sources.append(state[1]=='true')
-    if sources:return dict(visible=any(sources),source='WindowManager.InsetsSource.ime',sourceStates=sources)
+        if (re.search(r'\b(?:mType|type)=ime(?=[\s,}]|$)',line)
+                or re.search(r'\bInsetsSource\b.*\btype=ITYPE_IME(?=[\s,}]|$)',line)):
+            states=re.findall(r'\b(?:mVisible|visible)=([^,\s}]*)',line)
+            if not states and not re.search(r'\bInsetsSource\b',line):continue
+            if states not in (['true'],['false']):return unknown
+            sources.append(states==['true'])
+    if len(set(sources))>1:return unknown
+    if sources:return dict(visible=sources[0],source='WindowManager.InsetsSource.ime',sourceStates=sources)
     matches=list(re.finditer(r'\bmImeWindowVis=([^\s]*)',input_method))
+    if len(matches)!=len(re.findall(r'\bmImeWindowVis\b',input_method)):return unknown
+    if not matches and sdk=='29' and api29_drawn_input_method(window_displays,input_method,windows):
+        return dict(visible=True,source='WindowManager.InputMethodWindow',androidSdk=29)
     bits=[];symbolic=False
     for match in matches:
         value=match.group(1)
         # A truncated or separated bitfield must not be mistaken for a complete token.
         if re.match(r'[ \t]*\|',input_method[match.end():]):
-            return dict(visible=None,source='unknown-actual-ime-visibility')
+            return unknown
         if re.fullmatch(r'(?:0[xX][0-9a-fA-F]+|\d+)',value):
             bits.append(int(value,16 if value.lower().startswith('0x') else 10))
             continue
         tokens=value.split('|')
         if not tokens or len(set(tokens))!=len(tokens) or any(token not in ('Active','Visible') for token in tokens):
-            return dict(visible=None,source='unknown-actual-ime-visibility')
+            return unknown
         symbolic=True
         bits.append((1 if 'Active' in tokens else 0)|(2 if 'Visible' in tokens else 0))
     if bits and len(set(bits))==1 and (not symbolic or len(bits)==1):
@@ -2160,7 +2228,7 @@ def actual_ime_visibility(window_displays,input_method):
         evidence=dict(visible=bool(status&0x2),source='InputMethodManagerService.mImeWindowVis',statusBits=status)
         if symbolic:evidence['statusEncoding']='symbolic'
         return evidence
-    return dict(visible=None,source='unknown-actual-ime-visibility')
+    return unknown
 
 
 def ensure_keyboard_hidden(device):
@@ -2196,7 +2264,10 @@ def record_ime_visibility(device,stage):
     displays=device.shell('dumpsys','window','displays')
     windows=device.shell('dumpsys','window','windows')
     method=device.shell('dumpsys','input_method')
-    record=dict(stage=stage,capturedAt=datetime.now(timezone.utc).isoformat(),**actual_ime_visibility(displays,method))
+    sdk=None
+    if 'mInputMethodWindow=' in windows and 'mImeWindowVis' not in method:
+        sdk=device.shell('getprop','ro.build.version.sdk').strip()
+    record=dict(stage=stage,capturedAt=datetime.now(timezone.utc).isoformat(),**actual_ime_visibility(displays,method,windows,sdk))
     directory=getattr(device,'capture_directory',None)
     if directory:
         folder=Path(directory)/'diagnostics/ime-visibility';folder.mkdir(parents=True,exist_ok=True)

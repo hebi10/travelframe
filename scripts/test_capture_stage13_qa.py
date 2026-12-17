@@ -516,14 +516,56 @@ class Stage13CaptureTest(unittest.TestCase):
         for case in ("camera-settings", "camera-settings-storage"):
             self.assertIn(case, names)
 
+    guide_header = ('<hierarchy><node text="가이드 설정"/><node content-desc="가이드 설정 닫기" '
+                    'clickable="true" enabled="true" bounds="[674,374][762,462]"/>')
+    guide_open = guide_header + '<node text="가이드라인"/></hierarchy>'
+
     def test_c4_camera_guide_settings_opens_from_native_camera_tools(self):
         device = Mock()
-        stage13.open_camera_guide_settings(device)
+        device.viewport.return_value = (0, 48, 824, 1736)
+        device.open_control.return_value = self.guide_open
+        self.assertEqual(stage13.open_camera_guide_settings(device)["guideScrollsToTop"], 0)
+        device.scroll_down.assert_not_called()
         self.assertEqual(device.open_control.call_args_list, [
             call("촬영 설정 열기", ["촬영 도구", "촬영 옵션"]),
-            call("라인 가이드 설정 열기", ["가이드 설정", "가이드라인"]),
+            call("라인 가이드 설정 열기", ["가이드 설정 닫기"]),
         ])
         self.assertIn("camera-guide-settings", [item[0] for item in stage13.CASES])
+
+    def test_guide_scroll_never_reopens_an_already_open_sheet(self):
+        device = Mock()
+        device.viewport.return_value = (0, 48, 824, 1736)
+        device.open_control.return_value = self.guide_header + "</hierarchy>"
+        device.dump.return_value = self.guide_open
+        self.assertEqual(stage13.open_camera_guide_settings(device)["guideScrollsToTop"], 1)
+        device.scroll_down.assert_called_once_with(reverse=True)
+        self.assertEqual(device.open_control.call_count, 2)
+        device.dump.return_value = self.guide_header + "</hierarchy>"
+        with self.assertRaises(RuntimeError):
+            stage13.open_camera_guide_settings(device)
+        device.open_control.return_value = '<hierarchy><node text="가이드 설정"/><node text="가이드라인"/></hierarchy>'
+        with self.assertRaises(RuntimeError):
+            stage13.open_camera_guide_settings(device)
+
+    def test_stats_preserves_top_and_requires_all_markers_after_short_scroll(self):
+        xml = ('<hierarchy><node class="android.widget.ScrollView" scrollable="true" '
+               'package="com.haebi.photoguide" bounds="[0,48][720,1504]">'
+               '<node text="QA 데모"/><node text="기록 달성률"/></node></hierarchy>')
+        device = Mock()
+        device.viewport.return_value = (0, 48, 720, 1504)
+        device.open_control.return_value = xml.replace("기록 달성률", "기록 달성률 촬영 알림")
+        self.assertEqual(stage13.open_project_stats(device)["scrolls"], 0)
+        device.shell.assert_not_called()
+        device.open_control.return_value = xml
+        with patch.object(stage13, "save_project_metrics_frame", return_value={"png": "top.png"}), \
+                patch.object(stage13.time, "sleep"):
+            self.assertEqual(stage13.open_project_stats(device)["top"]["png"], "top.png")
+            device.shell.assert_called_once_with("input", "swipe", 360, 776, 360, 655, 550)
+            device.ready.assert_called_with(["QA 데모", "기록 달성률", "촬영 알림"])
+            device.open_control.return_value = xml.replace('scrollable="true"', 'scrollable="false"')
+            with self.assertRaises(RuntimeError):
+                stage13.open_project_stats(device)
+            self.assertEqual(device.shell.call_count, 1)
 
     def test_c4_reference_adjustment_uses_existing_accessible_opacity_control(self):
         device = Mock()
