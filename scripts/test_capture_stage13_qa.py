@@ -702,6 +702,32 @@ class Stage13CaptureTest(unittest.TestCase):
             self.assertTrue((folder / "records.failure.png").exists())
             self.assertFalse(screenshot.exists())
 
+    def test_persistent_api35_launcher_anr_stops_before_the_first_capture(self):
+        device = Mock()
+        device.shell.side_effect = lambda *args, **kw: {
+            ("getprop", "ro.kernel.qemu"): "1",
+            ("wm", "density"): "Physical density: 320",
+        }.get(args, "")
+        device.dump.return_value = ('<hierarchy><node text="Pixel Launcher isn&#39;t responding"/>'
+                                    '<node text="Close app"/><node text="Wait"/></hierarchy>')
+        device.run.side_effect = lambda *args, **kw: b"\x89PNG\r\n\x1a\n" if args[0] == "exec-out" else ""
+        device.seed.side_effect = AssertionError("Unexpected seed while the launcher is blocked")
+        with tempfile.TemporaryDirectory() as tmp:
+            args = ["capture", "--apk", str(SCRIPT), "--profile", "phone-360dp", "--output", tmp]
+            with patch.object(stage13.sys, "argv", args), patch.object(stage13.qa, "Device", return_value=device), \
+                    patch.object(stage13, "android_device_evidence", return_value={"sdk": 35}), \
+                    patch.object(stage13.qa, "prepare_native_hierarchy", return_value={}), \
+                    patch.object(stage13.qa, "disable_wifi_for_android_qa"), \
+                    patch.object(stage13.qa, "wait_for_visual_profile", return_value={}), \
+                    patch.object(stage13.qa.time, "sleep"), self.assertRaises(SystemExit):
+                stage13.main()
+            output = Path(tmp) / "phone-360dp"
+            report = json.loads((output / "capture-manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("Pixel Launcher ANR persisted", report["fatalError"])
+            self.assertEqual(report["captures"], [])
+            self.assertTrue((output / "system-diagnostics/launcher-anr.before.png").is_file())
+            device.seed.assert_not_called()
+
     def test_script_rejects_physical_devices_and_disables_network(self):
         contents = SCRIPT.read_text(encoding="utf-8")
         self.assertIn('device.shell("getprop", "ro.kernel.qemu")', contents)
