@@ -99,7 +99,13 @@ public final class BodyFrameQaHierarchy {
                 try { thread.join(2000); } catch (InterruptedException error) { Thread.currentThread().interrupt(); status = 1; }
             }
         }
-        if (status == 0) { System.out.println(acknowledgement); System.out.flush(); }
+        if (status == 0) {
+            System.out.println(acknowledgement);
+            System.out.flush();
+            // On Android 10, System.exit can tear down an ART mutex while a
+            // runtime worker owns it. Let app_process shut down its VM normally.
+            if (Build.VERSION.SDK_INT == 29) return;
+        }
         System.exit(status);
     }
 
