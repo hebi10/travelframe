@@ -804,7 +804,31 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertTrue(result['inputExactlySet'])
         self.assertEqual(device.shell.call_args_list[0].args,('input','keyevent','KEYCODE_MOVE_END'))
         self.assertEqual(device.shell.call_args_list[1].args,('input','keyevent',*(['KEYCODE_DEL']*40)))
-        self.assertEqual(device.shell.call_args_list[2].args,('input','text','QA_keyboard_large_font'))
+        chunks = [action.args[2] for action in device.shell.call_args_list if action.args[:2] == ('input', 'text')]
+        self.assertEqual(''.join(chunks), 'QA_keyboard_large_font')
+
+    def test_keyboard_preserves_full_name_when_long_input_events_expire(self):
+        class SlowInput:
+            text = ''
+
+            def shell(self, command, mode, *args):
+                if (command, mode) == ('input', 'text'):
+                    # Android 11 dropped every remaining event after QA_keyboard_lar.
+                    self.text += args[0][:15]
+
+            def dump(self):
+                return (f'<hierarchy><node class="android.widget.EditText" focused="true" '
+                        f'text="{self.text}"/></hierarchy>')
+
+        device = SlowInput()
+        qa.replace_focused_input(device, 'QA_keyboard_large_font')
+        self.assertEqual(device.text, 'QA_keyboard_large_font')
+
+    def test_truncated_keyboard_name_is_still_rejected(self):
+        device = Mock()
+        device.dump.return_value = '<hierarchy><node class="android.widget.EditText" focused="true" text="QA_keyboard_lar"/></hierarchy>'
+        with self.assertRaisesRegex(RuntimeError, 'did not exactly match'), patch.object(qa.time, 'sleep'):
+            qa.replace_focused_input(device, 'QA_keyboard_large_font')
 
     def test_focused_input_rejects_retained_default_prefix(self):
         xml='<hierarchy><node class="android.widget.EditText" focused="true" text="새 프로젝트QA_keyboard_large_font"/></hierarchy>'
