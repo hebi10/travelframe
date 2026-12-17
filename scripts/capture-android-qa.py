@@ -1557,7 +1557,7 @@ def project_card_capture(device, app_dir, directory):
 
 
 def replace_focused_input(device,value):
-    """Replace the whole40-character project field, then verify native exact text."""
+    """Replace the whole 40-character project field, then verify native exact text."""
     def focused_value(xml):
         for node in ET.fromstring(xml).iter('node'):
             if node.get('class')=='android.widget.EditText' and node.get('focused')=='true':
@@ -1566,7 +1566,10 @@ def replace_focused_input(device,value):
     focused_value(device.dump())
     device.shell('input','keyevent','KEYCODE_MOVE_END')
     device.shell('input','keyevent',*(['KEYCODE_DEL']*40))
-    device.shell('input','text',value)
+    # A single long key burst can expire in InputDispatcher on slower emulators.
+    # Generate fresh events for each part without ever replaying a partial edit.
+    for start in range(0, len(value), 4):
+        device.shell('input', 'text', value[start:start + 4])
     for attempt in range(3):
         actual=focused_value(device.dump())
         if actual==value:return dict(inputExactlySet=True,value=value)
