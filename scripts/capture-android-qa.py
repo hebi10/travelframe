@@ -454,18 +454,23 @@ class Device:
         return record
 
     def dump(self,click_label=None):
-        try:
+        if click_label is not None or not self.native_hierarchy_jar:
             return self._dump_once(click_label)
-        except RuntimeError as error:
-            # On Android 9 the accessibility service can briefly lose its root during
-            # an activity transition. Reconnect once for observation only. Never
-            # replay an action, reuse XML, or recover from a missing acknowledgement.
-            marker='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
-            if (click_label is not None or not self.native_hierarchy_jar
-                    or isinstance(error,AdbTransportError) or marker not in str(error)):
-                raise
-            print(f'Fresh hierarchy unavailable at observation {self.hierarchy_sequence}; reconnecting once for a read-only dump',flush=True)
-            return self._dump_once(None)
+        # Android 9 can lose the active root across successive modal observations.
+        # Each read starts a new connection and uses a unique path. Never replay actions.
+        marker = 'BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
+        retries = 3 if os.environ.get('EXPECTED_ANDROID_SDK') == '28' else 1
+        for attempt in range(retries):
+            try:
+                return self._dump_once(None)
+            except RuntimeError as error:
+                if (isinstance(error, AdbTransportError) or marker not in str(error)
+                        or 'BODY_FRAME_QA_HIERARCHY_DISCONNECT_FAILED' in str(error)):
+                    raise
+                print(f'Fresh hierarchy unavailable at observation {self.hierarchy_sequence}; '
+                      f'reconnecting for read-only dump {attempt + 1}/{retries}', flush=True)
+                time.sleep(0.5 * (attempt + 1))
+        return self._dump_once(None)
 
     def _dump_once(self,click_label):
         self.hierarchy_sequence+=1

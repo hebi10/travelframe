@@ -2252,8 +2252,8 @@ class FreshHierarchyTest(unittest.TestCase):
         fresh = '<hierarchy><node text="프로젝트 이름"/></hierarchy>'
         device = qa.Device()
         device.native_hierarchy_jar = '/data/local/tmp/qa.jar'
-        with patch.object(qa.time, 'sleep'), patch.object(device, '_dump_once',
-                                                       side_effect=[timeout, timeout, fresh]):
+        with patch.object(qa.time, 'sleep'), \
+                patch.object(device, '_dump_once', side_effect=[timeout, timeout, fresh]):
             self.assertEqual(device.dump(), fresh)
         for label, limit in [(None, 4), ('프로젝트 만들기', 1)]:
             with self.subTest(label=label), patch.object(qa.time, 'sleep'), \
@@ -2280,6 +2280,7 @@ class FreshHierarchyTest(unittest.TestCase):
         device.run.assert_called_once_with('exec-out','cat',paths[1],timeout=15)
         self.assertEqual(device.last_hierarchy_evidence['sequence'],2)
         for label,error,attempts in [('프로젝트 만들기',RuntimeError(timeout),1),
+                                     (None,RuntimeError(timeout + '\nBODY_FRAME_QA_HIERARCHY_DISCONNECT_FAILED'),1),
                                      (None,qa.AdbTransportError(timeout),1),
                                      (None,RuntimeError('missing acknowledgement'),1),
                                      (None,RuntimeError(timeout),2)]:
