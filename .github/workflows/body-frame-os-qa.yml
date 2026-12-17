@@ -212,7 +212,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 8
       matrix:
         api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
     env:
@@ -427,7 +427,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 16
       matrix:
         api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
         profile: [phone-360dp, phone-412dp, tablet-600dp, tablet-750dp]
