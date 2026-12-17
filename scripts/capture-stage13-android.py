@@ -645,6 +645,9 @@ def main():
         readback = density_evidence.parse_android_density(device.shell("wm", "density"))
         manifest["displayEvidence"]["densityReadback"] = readback
         require_expected_density(readback, density)
+        if manifest["androidDevice"]["sdk"] == 35:
+            # A stalled home screen can cover the entire suite before the app starts.
+            manifest["systemLauncherHealth"] = qa.recover_launcher_anr(device, output / "system-diagnostics")
         for variant in C7_VARIANTS:
             theme, font, scale = ALL_VARIANTS[variant]
             directory = output / variant
@@ -656,7 +659,7 @@ def main():
                 record.update(profile=args.profile, variant=variant, label=label)
                 manifest["captures"].append(record)
                 (directory / f"{name}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-                if "isn't responding" in record.get("error", ""):
+                if "isn't responding" in record.get("error", "") or "Pixel Launcher ANR" in record.get("error", ""):
                     raise RuntimeError("Android emulator System UI is not responding; review failure screenshot before retry")
                 if record.get("pixelEvidenceValid") is False:
                     raise RuntimeError("Aborting because the Android emulator produced a blank screenshot; see the failed PNG.")
