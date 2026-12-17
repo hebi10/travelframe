@@ -804,7 +804,31 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertTrue(result['inputExactlySet'])
         self.assertEqual(device.shell.call_args_list[0].args,('input','keyevent','KEYCODE_MOVE_END'))
         self.assertEqual(device.shell.call_args_list[1].args,('input','keyevent',*(['KEYCODE_DEL']*40)))
-        self.assertEqual(device.shell.call_args_list[2].args,('input','text','QA_keyboard_large_font'))
+        chunks = [action.args[2] for action in device.shell.call_args_list if action.args[:2] == ('input', 'text')]
+        self.assertEqual(''.join(chunks), 'QA_keyboard_large_font')
+
+    def test_keyboard_preserves_full_name_when_long_input_events_expire(self):
+        class SlowInput:
+            text = ''
+
+            def shell(self, command, mode, *args):
+                if (command, mode) == ('input', 'text'):
+                    # Android 11 dropped every remaining event after QA_keyboard_lar.
+                    self.text += args[0][:15]
+
+            def dump(self):
+                return (f'<hierarchy><node class="android.widget.EditText" focused="true" '
+                        f'text="{self.text}"/></hierarchy>')
+
+        device = SlowInput()
+        qa.replace_focused_input(device, 'QA_keyboard_large_font')
+        self.assertEqual(device.text, 'QA_keyboard_large_font')
+
+    def test_truncated_keyboard_name_is_still_rejected(self):
+        device = Mock()
+        device.dump.return_value = '<hierarchy><node class="android.widget.EditText" focused="true" text="QA_keyboard_lar"/></hierarchy>'
+        with self.assertRaisesRegex(RuntimeError, 'did not exactly match'), patch.object(qa.time, 'sleep'):
+            qa.replace_focused_input(device, 'QA_keyboard_large_font')
 
     def test_focused_input_rejects_retained_default_prefix(self):
         xml='<hierarchy><node class="android.widget.EditText" focused="true" text="새 프로젝트QA_keyboard_large_font"/></hierarchy>'
@@ -907,6 +931,23 @@ class CaptureHelpersTest(unittest.TestCase):
 
 
 class CaptureScenarioTest(unittest.TestCase):
+    def test_camera_waits_for_seeded_project_before_checking_header(self):
+        # On API 28 both controls can be visible while the project is still loading.
+        controls = '<node content-desc="프로젝트 선택"/><node content-desc="사진 촬영"/>'
+        loading = f'<hierarchy>{controls}<node text="촬영할 프로젝트를 확인하고 있어요."/></hierarchy>'
+        ready = (f'<hierarchy>{controls}<node text="3 / 100 · 0.3초" bounds="[158,118][562,146]"/>'
+                 '<node text="프로젝트 4번째 사진" bounds="[260,1062][460,1098]"/></hierarchy>')
+        device = qa.Device()
+        device.dump = Mock(side_effect=[loading, ready])
+        device.shell = Mock(return_value=f'mResumedActivity: {qa.PACKAGE}/.MainActivity')
+        device.run = Mock(return_value=b'\x89PNG\r\n\x1a\n' + b'\0' * 8 + struct.pack('>II', 720, 1600))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(qa.time, 'sleep'):
+            result = qa.capture(device, Path(tmp), 'camera', 'camera',
+                                ['프로젝트 선택', '사진 촬영'], open_route=False)
+            self.assertEqual(result['status'], 'captured', result.get('error'))
+            self.assertEqual((Path(tmp) / 'camera.xml').read_text(), ready)
+            self.assertEqual(result['cameraHeaderEvidence']['hintBounds'], [260, 1062, 460, 1098])
+
     def test_ambiguous_adb_failure_checks_selected_emulator_state(self):
         device = qa.Device('emulator-5554')
         failed_command = subprocess.CompletedProcess([], 1, b'', b'')
@@ -2204,6 +2245,24 @@ class ImeVisibilityTest(unittest.TestCase):
 
 
 class FreshHierarchyTest(unittest.TestCase):
+    @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='28')
+    def test_android9_transient_root_loss_can_recover_but_never_replays_a_click(self):
+        timeout = RuntimeError('BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: '
+                               'No refreshed visible active-window root within 8 seconds')
+        fresh = '<hierarchy><node text="프로젝트 이름"/></hierarchy>'
+        device = qa.Device()
+        device.native_hierarchy_jar = '/data/local/tmp/qa.jar'
+        with patch.object(qa.time, 'sleep'), \
+                patch.object(device, '_dump_once', side_effect=[timeout, timeout, fresh]):
+            self.assertEqual(device.dump(), fresh)
+        for label, limit in [(None, 4), ('프로젝트 만들기', 1)]:
+            with self.subTest(label=label), patch.object(qa.time, 'sleep'), \
+                    patch.object(device, '_dump_once', side_effect=timeout) as read:
+                with self.assertRaisesRegex(RuntimeError, 'No refreshed visible'):
+                    device.dump(click_label=label)
+                self.assertEqual(read.call_count, limit)
+
+    @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='35')
     def test_one_new_connection_only_for_read_only_root_timeout(self):
         timeout='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
         device=qa.Device();device.native_hierarchy_jar='/data/local/tmp/qa.jar'
@@ -2221,6 +2280,7 @@ class FreshHierarchyTest(unittest.TestCase):
         device.run.assert_called_once_with('exec-out','cat',paths[1],timeout=15)
         self.assertEqual(device.last_hierarchy_evidence['sequence'],2)
         for label,error,attempts in [('프로젝트 만들기',RuntimeError(timeout),1),
+                                     (None,RuntimeError(timeout + '\nBODY_FRAME_QA_HIERARCHY_DISCONNECT_FAILED'),1),
                                      (None,qa.AdbTransportError(timeout),1),
                                      (None,RuntimeError('missing acknowledgement'),1),
                                      (None,RuntimeError(timeout),2)]:
