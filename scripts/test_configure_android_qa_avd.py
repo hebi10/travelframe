@@ -68,6 +68,34 @@ class ConfigureAndroidQaAvdTest(unittest.TestCase):
             self.assertIn(item, configured)
         self.assertEqual(avd.configure_ini(configured, 'tablet-600dp'), configured)
 
+    def test_only_exact_api37_zero_target_is_corrected_before_boot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / 'test.avd'
+            directory.mkdir()
+            image = b'image.sysdir.1=system-images/android-37.0/google_apis/x86_64/\n'
+            (directory / 'config.ini').write_bytes(image)
+            descriptor = root / 'test.ini'
+            descriptor.write_bytes(b'path=keep\r\ntarget=android-0\r\n')
+            env = dict(self.environment, ANDROID_AVD_HOME=temporary, EXPECTED_ANDROID_SDK='37')
+            for original in ('target=android-0', 'target=android-37.0'):
+                result = avd.configure_avd('phone-412dp', 'test', env)
+                self.assertEqual(result['originalTarget'], original)
+                self.assertEqual(result['configuredTarget'], 'target=android-37.0')
+                self.assertEqual(descriptor.read_bytes(), b'path=keep\r\ntarget=android-37.0\r\n')
+            for content, config in ((b'target=android-36\n', image),
+                                    (b'target=android-0\ntarget=android-37.0\n', image),
+                                    (b'target=android-0\n', image.replace(b'37.0', b'36')),
+                                    (b'target=android-0\n', image + image)):
+                descriptor.write_bytes(content)
+                with self.assertRaises(ValueError):
+                    avd.configure_api37_target(descriptor, config)
+                self.assertEqual(descriptor.read_bytes(), content)
+            alias = root / 'alias.ini'
+            alias.symlink_to(descriptor)
+            with self.assertRaises(ValueError):
+                avd.configure_api37_target(alias, image)
+
     def test_invalid_profile_or_config_is_rejected(self):
         for profile in ('', 'phone-360dp/../../other', 'custom', 'Mobile'):
             with self.subTest(profile=profile), self.assertRaises(ValueError):
