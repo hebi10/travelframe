@@ -1294,6 +1294,11 @@ run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}}
                 self.assertIn('Invalid Android API level', data['error'])
         for scenario, profile, accepted in [('all', 'all', True), ('all', 'mobile', True), ('all', 'tablet', True),
                                              ('visual', 'tablet-750dp', True), ('visual', 'all', False),
+                                             ('visual', 'phone-412dp', True), ('stage13', 'phone-360dp', True),
+                                             ('stage13', 'phone-412dp', True), ('stage13', 'tablet-600dp', True),
+                                             ('stage13', 'tablet-750dp', True), ('stage13', 'all', False),
+                                             ('stage13', 'mobile', False), ('stage13', '../tablet-750dp', False),
+                                             ('all', 'phone-360dp', False), ('video', 'phone-412dp', False),
                                              ('visual', 'mobile', False), ('all', 'tablet-750dp', False),
                                              ('keyboard', 'all', True), ('project-capture', 'all', True), ('video', 'all', True),
                                              ('keyboard', 'mobile', False), ('project-capture', 'tablet', False),
@@ -1321,6 +1326,8 @@ run(()=>files,{env},{setOutput:(key,value)=>outputs[key]=value},{rest:{actions}}
         self.assertIn('EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}',workflow)
         self.assertIn('scripts/capture-stage13-android.py --preflight',workflow)
         self.assertIn('--output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py',workflow)
+        self.assertIn('--output artifacts/native-qa/preflight && python3 scripts/capture-stage13-android.py --profile "$CAPTURE_PROFILE"',workflow)
+        self.assertIn('--output artifacts/native-qa/preflight && python3 scripts/run_ui_r05_native_video.py',workflow)
         self.assertIn("github.event.pull_request.number || format('{0}-{1}-{2}-{3}', github.ref, inputs.api_level || '35', inputs.capture_scenario || 'all', inputs.capture_profile || 'all')", workflow)
         self.assertIn('cancel-in-progress: true', workflow)
 
