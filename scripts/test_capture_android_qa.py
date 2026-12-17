@@ -811,6 +811,15 @@ class CaptureHelpersTest(unittest.TestCase):
         device=Mock();device.dump=Mock(return_value=xml)
         with self.assertRaises(RuntimeError):qa.replace_focused_input(device,'QA_keyboard_large_font')
 
+    def test_keyboard_entry_uses_guarded_sheet_open_before_editing(self):
+        device=Mock()
+        device.ready.return_value='<hierarchy><node class="android.widget.EditText" bounds="[0,70][720,170]"/></hierarchy>'
+        device.shell.return_value='mInputShown=true'
+        with patch.object(qa,'replace_focused_input',return_value={}),patch.object(qa.time,'sleep'):
+            self.assertTrue(qa.creation_keyboard(device)['keyboardShown'])
+        device.open_control.assert_called_once_with('새 프로젝트 만들기',['프로젝트 이름','목표 기록 수'])
+        device.tap.assert_not_called()
+
     def test_creation_submission_requires_exact_persisted_name(self):
         import json
         device=Mock();device.storage.return_value={'body-frame.projects.v1':json.dumps([{'name':'새 프로젝트QA_keyboard_large_font'}])}
@@ -2188,6 +2197,31 @@ class ImeVisibilityTest(unittest.TestCase):
 
 
 class FreshHierarchyTest(unittest.TestCase):
+    def test_one_new_connection_only_for_read_only_root_timeout(self):
+        timeout='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
+        device=qa.Device();device.native_hierarchy_jar='/data/local/tmp/qa.jar'
+        paths=[]
+        def shell(*args,**kwargs):
+            if args[0]=='env':
+                paths.append(args[-1])
+                if len(paths)==1:raise RuntimeError(timeout)
+                return 'BODY_FRAME_QA_HIERARCHY_DUMPED '+paths[-1]
+            return ''
+        device.shell=Mock(side_effect=shell)
+        device.run=Mock(return_value='<hierarchy><node text="fresh"/></hierarchy>')
+        self.assertIn('fresh',device.dump())
+        self.assertEqual(len(set(paths)),2)
+        device.run.assert_called_once_with('exec-out','cat',paths[1],timeout=15)
+        self.assertEqual(device.last_hierarchy_evidence['sequence'],2)
+        for label,error,attempts in [('프로젝트 만들기',RuntimeError(timeout),1),
+                                     (None,qa.AdbTransportError(timeout),1),
+                                     (None,RuntimeError('missing acknowledgement'),1),
+                                     (None,RuntimeError(timeout),2)]:
+            with self.subTest(label=label,attempts=attempts):
+                with patch.object(device,'_dump_once',side_effect=error) as observe:
+                    with self.assertRaises(RuntimeError):device.dump(click_label=label)
+                    self.assertEqual(observe.call_count,attempts)
+
     def test_legacy_exit_zero_without_dump_ack_never_reads_any_old_xml(self):
         device=qa.Device();device.shell=Mock(return_value='');device.run=Mock(return_value='<hierarchy/>')
         with self.assertRaises(RuntimeError):device.dump()

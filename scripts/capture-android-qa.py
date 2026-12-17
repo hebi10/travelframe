@@ -454,6 +454,20 @@ class Device:
         return record
 
     def dump(self,click_label=None):
+        try:
+            return self._dump_once(click_label)
+        except RuntimeError as error:
+            # On Android 9 the accessibility service can briefly lose its root during
+            # an activity transition. Reconnect once for observation only. Never
+            # replay an action, reuse XML, or recover from a missing acknowledgement.
+            marker='BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
+            if (click_label is not None or not self.native_hierarchy_jar
+                    or isinstance(error,AdbTransportError) or marker not in str(error)):
+                raise
+            print(f'Fresh hierarchy unavailable at observation {self.hierarchy_sequence}; reconnecting once for a read-only dump',flush=True)
+            return self._dump_once(None)
+
+    def _dump_once(self,click_label):
         self.hierarchy_sequence+=1
         target='/data/local/tmp/body-frame-qa-'+uuid.uuid4().hex+'.xml'
         backend='native-no-idle' if self.native_hierarchy_jar else 'legacy-uiautomator'
@@ -1567,8 +1581,8 @@ def open_project_reminder(device):
 
 def creation_keyboard(device):
     device.ready(['내 프로젝트'])
-    device.tap('새 프로젝트 만들기')
     device.shell('settings', 'put', 'secure', 'show_ime_with_hard_keyboard', '1')
+    device.open_control('새 프로젝트 만들기',['프로젝트 이름','목표 기록 수'])
     xml = device.ready(['프로젝트 이름', '목표 기록 수'])
     for node in ET.fromstring(xml).iter('node'):
         if node.get('class') == 'android.widget.EditText':

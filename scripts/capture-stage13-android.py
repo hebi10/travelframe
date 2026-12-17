@@ -56,7 +56,17 @@ def open_camera_save_targets(device):
 
 def open_camera_guide_settings(device):
     open_camera_settings(device)
-    device.open_control("라인 가이드 설정 열기", ["가이드 설정", "가이드라인"])
+    # The focused size editor can scroll the body away from its first row.
+    # Confirm transition via the fixed close action before inspecting the body.
+    xml = device.open_control("라인 가이드 설정 열기", ["가이드 설정 닫기"])
+    for attempt in range(4):
+        qa.target_bounds(xml, "가이드 설정 닫기", viewport=device.viewport())
+        if {"가이드 설정", "가이드라인"}.issubset(qa.ui_strings(xml)):
+            return {"guideScrollsToTop": attempt}
+        if attempt == 3 or not device.scroll_down(reverse=True):
+            break
+        xml = device.dump()
+    raise RuntimeError("Guide settings opened without a reachable heading and guideline row")
 
 def open_camera_reference_setup(device):
     device.ready(["프로젝트 선택", "사진 촬영"])
@@ -142,13 +152,13 @@ def project_metrics_button(xml, viewport, minimum):
     return candidates[0] if candidates else None
 
 
-def save_project_metrics_frame(device, name, xml):
+def save_project_metrics_frame(device, name, xml, section="project-metrics"):
     """Retain the actual hierarchy and original pixels as ancillary evidence."""
     directory = getattr(device, "capture_directory", None)
     if directory is None or qa.ET.fromstring(xml).tag != "hierarchy":
         raise RuntimeError("Project metrics evidence directory or Android hierarchy is missing")
     directory = Path(directory)
-    folder = directory / "diagnostics" / "project-metrics"
+    folder = directory / "diagnostics" / section
     folder.mkdir(parents=True, exist_ok=True)
     image = device.run("exec-out", "screencap", "-p", binary=True)
     sizes = re.findall(r"(\d+)x(\d+)", device.shell("wm", "size"))
@@ -172,6 +182,33 @@ def save_project_metrics_frame(device, name, xml):
             "pngSha256": hashlib.sha256(image).hexdigest(), "xmlSha256": hashlib.sha256(xml_bytes).hexdigest(),
             "width": width, "height": height, "visibleText": qa.ui_strings(xml),
             "foreground": resumed, "capturedAt": datetime.now(timezone.utc).isoformat()}
+
+
+def open_project_stats(device):
+    device.ready(["QA 데모"])
+    xml = device.open_control("통계", ["QA 데모", "기록 달성률"])
+    if any("촬영 알림" in text for text in qa.ui_strings(xml)):
+        return {"scrolls": 0}
+    # A wrapped date can push the next row just below a 360dp display. Keep
+    # the initial frame as well as the final frame showing all three markers.
+    top = save_project_metrics_frame(device, "top", xml, section="project-stats")
+    root = qa.ET.fromstring(xml)
+    areas = [node.get("bounds", "") for node in root.iter("node")
+             if node.get("scrollable") == "true" and node.get("package") == qa.PACKAGE
+             and node.get("class") == "android.widget.ScrollView"]
+    area = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", areas[0]) if len(areas) == 1 else None
+    if not area:
+        raise RuntimeError("Expected one project statistics scroll view")
+    x1, y1, x2, y2 = map(int, area.groups())
+    left, upper, right, lower = device.viewport()
+    x, y = (x1 + x2) // 2, (y1 + y2) // 2
+    end = y - (y2 - y1) // 12
+    if not (max(x1, left) < x < min(x2, right) and max(y1, upper) < end < y < min(y2, lower)):
+        raise RuntimeError("Statistics gesture would be outside the visible app")
+    device.shell("input", "swipe", x, y, x, end, 550)
+    time.sleep(0.6)
+    device.ready(["QA 데모", "기록 달성률", "촬영 알림"])
+    return {"scrolls": 1, "top": top, "gesture": [x, y, x, end]}
 
 
 def open_project_metrics(device):
@@ -260,7 +297,7 @@ CASES = [
     ("records", "기록·프로젝트 목록", "studio", ["QA 데모", "내 프로젝트"], None),
     ("project", "프로젝트 상세·기록", f"project/{P}", ["QA 데모", "프로젝트 설정 열기"], None),
     ("project-metrics", "프로젝트 상세·수치 탭", f"project/{P}", ["QA 데모", "수치 기록"], open_project_metrics),
-    ("project-stats", "프로젝트 상세·통계 탭", f"project/{P}", ["QA 데모", "기록 달성률", "촬영 알림"], (["QA 데모"], "통계")),
+    ("project-stats", "프로젝트 상세·통계 탭", f"project/{P}", ["QA 데모", "기록 달성률", "촬영 알림"], open_project_stats),
     ("project-settings", "프로젝트 설정 시트", f"project/{P}", ["프로젝트 설정", "변경 저장", "이름"], (["프로젝트 설정 열기"], "프로젝트 설정 열기")),
     ("project-reminder", "촬영 알림 시트", f"project/{P}", ["촬영 알림 설정 닫기", "촬영 알림", "요일"], qa.open_project_reminder),
     ("photo", "사진 상세", f"photo/{F}", ["기록 상세"], None),
