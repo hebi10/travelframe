@@ -818,6 +818,23 @@ class CaptureHelpersTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError,'did not persist'):qa.creation_submit(device)
         device.activate.assert_called_once_with('프로젝트 만들기',prequery=False)
 
+    def test_android_12l_display_edges_require_a_fully_visible_control(self):
+        state=('  InsetsSource type=ITYPE_STATUS_BAR frame=[0,0][824,48] visible=true\n'
+               '  InsetsSource type=ITYPE_NAVIGATION_BAR frame=[0,1800][824,1832] visible=true\n')
+        viewport=qa.usable_viewport(824,1832,320,state)
+        self.assertEqual(viewport,(0,48,824,1800))
+        xml='<hierarchy><node content-desc="영상 만들기" clickable="true" enabled="true" bounds="[32,1704][792,1800]"/></hierarchy>'
+        self.assertEqual(qa.target_bounds(xml,'영상 만들기',viewport=viewport),(412,1752))
+        with self.assertRaises(qa.ControlOutsideViewport):
+            qa.target_bounds(xml.replace('1800','1801'),'영상 만들기',viewport=viewport)
+        api29='InsetsSource type=TYPE_SIDE_BAR_1 frame=[0,1504][720,1600] visible=true'
+        self.assertEqual(qa.usable_viewport(720,1600,320,api29),(0,48,720,1504))
+        for bad in (state.replace('visible=true','visible=false'), state.replace(' visible=true',''),
+                    state.replace('824,1832','823,1832'), state.replace('ITYPE_NAVIGATION_BAR','ITYPE_EXTRA_NAVIGATION_BAR'),
+                    state + state.replace('1800','1784')):
+            with self.subTest(state=bad):
+                self.assertEqual(qa.usable_viewport(824,1832,320,bad),(0,48,824,1784))
+
     def test_viewport_uses_observed_gesture_bar_instead_of_three_button_assumption(self):
         state='InsetsSource: {mType=statusBars mFrame=[0,0][720,48] mVisible=true}\nInsetsSource: {mType=navigationBars mFrame=[0,1552][720,1600] mVisible=true}'
         self.assertEqual(qa.usable_viewport(720,1600,320,state),(0,48,720,1552))
@@ -1995,6 +2012,92 @@ class KnownBelowSearchTest(unittest.TestCase):
 
 
 class ImeVisibilityTest(unittest.TestCase):
+    # Reduced from the API 29 Google APIs AVD's three submit-keyboard-before dumps.
+    displays29="""  mCurrentFocus=Window{ab67015 u0 com.haebi.photoguide/com.haebi.photoguide.MainActivity}
+      InsetsSource type=TYPE_UNKNOWN_10 frame=[0,1006][720,1600] visible=false
+"""
+    windows29="""  Window #4 Window{aa15006 u0 InputMethod}:
+    mDisplayId=0
+    mOwnerUid=10132 mShowToOwnerOnly=true package=com.google.android.inputmethod.latin appop=NONE
+    mAttrs={(0,0)(fillxfill) gr=BOTTOM CENTER_VERTICAL sim={adjust=pan forwardNavigation} ty=INPUT_METHOD fmt=TRANSPARENT}
+    mIsImWindow=true mIsWallpaper=false
+    mViewVisibility=0x0 mHaveFrame=true mObscured=false
+    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false
+    WindowStateAnimator{37d162f InputMethod}:
+       mAnimationIsEntrance=true      mSurface=Surface(name=InputMethod)/@0x5ef43c
+      Surface: shown=true layer=0 alpha=1.0 rect=(0.0,0.0) 720 x 1552
+      mDrawState=HAS_DRAWN       mLastHidden=false
+    isOnScreen=true
+    isVisible=true
+  Window #5 Window{ab67015 u0 com.haebi.photoguide/com.haebi.photoguide.MainActivity}:
+    isOnScreen=true
+    isVisible=true
+  mInputMethodTarget in display# 0 Window{ab67015 u0 com.haebi.photoguide/com.haebi.photoguide.MainActivity}
+  mInputMethodWindow=Window{aa15006 u0 InputMethod}
+"""
+    method29="""  mCurMethodId=com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME
+  mCurId=com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME mHaveConnection=true
+  mCurTokenDisplayId=0
+  mShowRequested=true mInputShown=true
+  mDecorViewVisible=true mDecorViewWasVisible=true mWindowVisible=true mInShowWindow=false
+  mInputStarted=true mInputViewStarted=true mCandidatesViewStarted=false
+  mInputEditorInfo:
+    inputType=0x4001 imeOptions=0xc000006 privateImeOptions=null
+    packageName=com.haebi.photoguide fieldId=306 fieldName=null
+  mShowInputRequested=true
+  mIsInputViewShown=true mStatusIcon=0
+"""
+
+    def test_api29_actual_drawn_keyboard_allows_direct_submit_without_back(self):
+        device=qa.Device()
+        dumps={('dumpsys','window','displays'):self.displays29,('dumpsys','window','windows'):self.windows29,
+               ('dumpsys','input_method'):self.method29,('getprop','ro.build.version.sdk'):'29\n'}
+        device.shell=Mock(side_effect=lambda *args,**kwargs:dumps[args])
+        device.activate=Mock(return_value={'nativeActionCount':1});device.ready=Mock()
+        device.storage=Mock(return_value={'body-frame.projects.v1':json.dumps([{'name':'QA_keyboard_large_font'}])})
+        evidence=qa.creation_submit(device)['imeVisibilityEvidence']['before']
+        self.assertIs(evidence['visible'],True)
+        self.assertEqual(evidence['source'],'WindowManager.InputMethodWindow')
+        device.activate.assert_called_once_with('프로젝트 만들기',prequery=False)
+        self.assertFalse(any(item.args[:2]==('input','keyevent') for item in device.shell.call_args_list))
+
+    def test_api29_requires_one_current_drawn_ime_window_and_matching_editor(self):
+        for old,new in [('ty=INPUT_METHOD','ty=INPUT_METHOD_DIALOG'),('mIsImWindow=true','mIsImWindow=false'),
+                        ('mDisplayId=0','mDisplayId=1'),('package=com.google.android.inputmethod.latin','package=other'),
+                        ('mViewVisibility=0x0','mViewVisibility=0x8'),('mHasSurface=true','mHasSurface=false'),
+                        ('Surface(name=InputMethod)','Surface(name=other)'),('shown=true','shown=false'),
+                        ('alpha=1.0','alpha=0.0'),('HAS_DRAWN','DRAW_PENDING'),
+                        ('isReadyForDisplay()=true','isReadyForDisplay()=false'),('isVisible=true',''),
+                        ('isOnScreen=true','isOnScreen=false'),('isVisible=true','isVisible=true isVisible=false'),
+                        ('mInputMethodWindow=Window{aa15006','mInputMethodWindow=Window{bbbbbbb'),
+                        ('display# 0 Window{ab67015','display# 0 Window{aaaaaaa'),
+                        ('  Window #5','  Window #3 Window{333 u0 InputMethod}:\n    isVisible=false\n  Window #5')]:
+            with self.subTest(old=old,new=new):
+                windows=self.windows29.replace(old,new,1)
+                self.assertIsNone(qa.actual_ime_visibility(self.displays29,self.method29,windows,'29')['visible'])
+        for method in ['mShowRequested=true mInputShown=true',self.method29.replace('mWindowVisible=true','mWindowVisible=false'),
+                       self.method29.replace('mInputViewStarted=true','mInputViewStarted=false'),
+                       self.method29.replace('packageName=com.haebi.photoguide','packageName=com.haebi.photoguide.other'),
+                       self.method29.replace('inputType=0x4001','inputType=0x0')]:
+            with self.subTest(method=method):
+                self.assertIsNone(qa.actual_ime_visibility(self.displays29,method,self.windows29,'29')['visible'])
+        for sdk in ('','30','37'):
+            self.assertIsNone(qa.actual_ime_visibility(self.displays29,self.method29,self.windows29,sdk)['visible'])
+
+    def test_actual_sources_and_bad_or_conflicting_fields_never_fall_through_to_window(self):
+        def observe(displays='',suffix=''):
+            return qa.actual_ime_visibility(self.displays29+displays,self.method29+suffix,self.windows29,'29')
+        self.assertIs(observe(suffix='mImeWindowVis=Active')['visible'],False)
+        for value in ('mImeWindowVis=', 'mImeWindowVis: Active', 'mImeWindowVis=Unknown',
+                      'mImeWindowVis=Active|Visible mImeWindowVis=Active','mImeWindowVis=0x3 mImeWindowVis=0x1'):
+            with self.subTest(value=value):self.assertIsNone(observe(suffix=value)['visible'])
+        for source in ('InsetsSource: {mType=ime mVisible=false}', 'InsetsSource type=ITYPE_IME frame=[0,1006][720,1600] visible=false'):
+            with self.subTest(source=source):
+                self.assertIs(observe(source,'mImeWindowVis=0x3')['visible'],False)
+                self.assertIs(observe(source.replace('false','true'))['visible'],True)
+                self.assertIsNone(observe(source.replace('false','broken'))['visible'])
+                self.assertIsNone(observe(source+'\n'+source.replace('false','true'))['visible'])
+
     def test_hidden_window_source_overrides_stale_requested_input_flags(self):
         state=qa.actual_ime_visibility('InsetsSource: {mType=ime mVisible=false}', 'mInputShown=true isInputViewShown=true')
         self.assertIs(state['visible'],False)
