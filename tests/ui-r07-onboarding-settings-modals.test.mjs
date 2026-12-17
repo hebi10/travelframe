@@ -63,7 +63,7 @@ test("UI-R07 project sheet keeps keyboard-aware fixed create/cancel footer at 15
     'keyboardDismissMode="on-drag"',
     "flexShrink: 0",
     "minHeight: 64",
-    "confirmFlex={1.6}",
+    "confirmFlex={getProjectCreateConfirmFlex(windowWidth, systemFontScale * fontSizeScale)}",
     'onConfirm={() => void submitProject()}',
     "referenceMode",
     "onCreateProject({"

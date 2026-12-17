@@ -17,6 +17,10 @@ type PhotoLike = {
 const isPositiveSequence = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value > 0;
 
+// Give the longer label more room from 360dp at 150% scaling, keeping both actions visible.
+export const getProjectCreateConfirmFlex = (windowWidth: number, fontScale: number) =>
+  windowWidth / fontScale <= 240 ? 2.6 : 1.6;
+
 export const selectActiveBodyProject = <T extends BodyProjectLike>(
   projects: T[],
   lastActiveProjectId?: string | null
