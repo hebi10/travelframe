@@ -771,6 +771,9 @@ def recover_launcher_anr(device, output):
 
 
 def capture(device, directory, name, route, expected, action=None, open_route=True):
+    if name == 'camera':
+        # Both controls are already mounted while the seeded project is loading.
+        expected = [*expected, '3 / 100', '프로젝트 4번째 사진']
     record = dict(profile=directory.name, screen=name, route=route, expected=expected, startedAt=datetime.now(timezone.utc).isoformat())
     device.capture_directory=directory
     device.search_diagnostics=[]
