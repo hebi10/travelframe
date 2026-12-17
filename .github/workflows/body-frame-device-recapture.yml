@@ -24,6 +24,8 @@ on:
       - 'scripts/test_combine_os_qa_captures.py'
       - 'scripts/verify_ui_r05_video_qa.py'
       - 'scripts/test_verify_ui_r05_video_qa.py'
+      - 'scripts/verify_android10_album.py'
+      - 'scripts/test_verify_android10_album.py'
       - 'scripts/android-qa-apk-selection.json'
       - 'tests/android-qa/BodyFrameQaHierarchy.java'
   workflow_dispatch:
@@ -112,6 +114,7 @@ jobs:
           python3 scripts/test_configure_android_qa_avd.py
           python3 scripts/test_combine_os_qa_captures.py
           python3 scripts/test_verify_ui_r05_video_qa.py
+          python3 scripts/test_verify_android10_album.py
   capture-existing-apk:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
@@ -241,6 +244,12 @@ jobs:
             if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile "$CAPTURE_PROFILE" > artifacts/native-qa/display-preflight.json; fi
             adb shell getprop ro.build.fingerprint > artifacts/native-qa/device-fingerprint.txt && grep -q '[^[:space:]]' artifacts/native-qa/device-fingerprint.txt && adb shell pm list packages com.google.android.gms > artifacts/native-qa/google-play-services-packages.txt
             if [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video; else if [ "$CAPTURE_PROFILE" != 'all' ]; then set -- --profile "$CAPTURE_PROFILE"; else set --; fi; python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa --trust-manifest artifacts/native-qa/apk-trust-manifest.json --scenario "$CAPTURE_SCENARIO" "$@"; fi
+            if [ "$CAPTURE_SCENARIO" = 'video' ] && [ "$EXPECTED_ANDROID_SDK" = '29' ]; then python3 scripts/verify_android10_album.py --root artifacts/native-qa/video --output artifacts/native-qa/album-check.json; fi
+      - name: Independently audit the Android 10 video and published copy
+        if: steps.selected.outputs.capture_scenario == 'video' && steps.selected.outputs.api_level == '29'
+        run: |
+          test -s artifacts/native-qa/album-check.json
+          python3 scripts/verify_ui_r05_video_qa.py --root artifacts/native-qa/video --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video-audit --expected-sdk 29
       - name: Independently audit the selected visual profile
         if: steps.selected.outputs.capture_scenario == 'visual'
         env:

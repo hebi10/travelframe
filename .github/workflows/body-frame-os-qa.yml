@@ -619,6 +619,7 @@ jobs:
           python3 scripts/test_capture_stage13_qa.py
           python3 scripts/test_configure_android_qa_avd.py
           python3 scripts/test_verify_ui_r05_video_qa.py
+          python3 scripts/test_verify_android10_album.py
       - name: Run complete native MP4 export, failures and cancellation
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -641,6 +642,7 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/video/preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
             && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/native
+            && if [ "$EXPECTED_ANDROID_SDK" = '29' ]; then python3 scripts/verify_android10_album.py --root artifacts/video/native --output artifacts/video/album-check.json; fi
       - name: Preserve original MP4, PNG, XML, result and failure evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -691,6 +693,11 @@ jobs:
             timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
           fi
           python3 scripts/verify_ui_r05_video_qa.py --root artifacts/video-original/native --apk artifacts/apk/app-qaRelease.apk --output artifacts/video-report --expected-sdk "$EXPECTED_ANDROID_SDK"
+          if [ "$EXPECTED_ANDROID_SDK" = '29' ]; then
+            file=artifacts/video-original/native/phone-412dp/native-video-smoke.mp4
+            jq -e --arg source "$EXPECTED_MAIN_SHA" --arg apk "$EXPECTED_APK_SHA256" --arg digest "$(sha256sum "$file" | cut -d' ' -f1)" \
+              '.status == "PASS" and .androidSdk == 29 and .sourceHead == $source and .apkSha256 == $apk and .sha256 == $digest and .publishedBytesEqual == true and .album.is_pending == "0"' artifacts/video-original/album-check.json >/dev/null
+          fi
       - name: Preserve independent MP4 audit
         if: always()
         uses: actions/upload-artifact@v4
