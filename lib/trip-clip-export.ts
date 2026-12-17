@@ -1,4 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
+import { requireOptionalNativeModule } from "expo-modules-core";
 import { manipulateAsync, SaveFormat, type Action } from "expo-image-manipulator";
 import { resolvePrivateMediaUri } from "@/lib/private-storage";
 import * as Sharing from "expo-sharing";
@@ -36,6 +37,22 @@ type ImageExportOptions = {
 let androidDownloadDirectoryUri: string | null = null;
 const TRIP_CLIP_ANDROID_DOWNLOAD_FOLDER = "Body Frame";
 const TRIP_CLIP_MEDIA_ALBUM = "Body Frame";
+
+// The legacy Expo album path creates a directory directly on Android 10.
+// Use MediaStore for that OS, keeping the original URI for in-app use.
+const saveAndroid10AlbumCopy = async (uri: string, kind: MediaPermissionKind) => {
+  const album = requireOptionalNativeModule<{
+    saveAsync(sourceUri: string, mediaKind: MediaPermissionKind): Promise<string>;
+  }>("BodyFrameAlbum");
+  if (!album) throw new Error(MEDIA_LIBRARY_SAVE_UNAVAILABLE_MESSAGE);
+  try {
+    const saved = await album.saveAsync(uri, kind);
+    if (!saved?.startsWith("content://media/")) throw new Error();
+    return uri;
+  } catch {
+    throw new Error("기기 앨범에 저장하지 못했습니다. 저장 공간과 앨범 접근 권한을 확인해 주세요.");
+  }
+};
 
 const getMediaLibrary = async (): Promise<MediaLibraryModule> =>
   import("expo-media-library");
@@ -214,6 +231,7 @@ const saveImageToAndroidAlbum = async (
   assertCanSaveToMediaLibrary(MediaLibrary);
 
   const saveUri = await prepareImageForLibrarySave(uri, format, options);
+  if (Platform.Version === 29) return saveAndroid10AlbumCopy(saveUri, "photo");
   const album = await MediaLibrary.getAlbumAsync(TRIP_CLIP_MEDIA_ALBUM);
 
   if (album) {
@@ -228,6 +246,7 @@ const saveImageToAndroidAlbum = async (
 const saveVideoToAndroidAlbum = async (uri: string) => {
   const MediaLibrary = await requestSavePermission("video");
   assertCanSaveToMediaLibrary(MediaLibrary);
+  if (Platform.Version === 29) return saveAndroid10AlbumCopy(uri, "video");
 
   const album = await MediaLibrary.getAlbumAsync(TRIP_CLIP_MEDIA_ALBUM);
 
@@ -359,6 +378,10 @@ const normalizeMediaSaveError = (error: unknown, fallback: string) => {
 
   if (message.includes("permission") || message.includes("Permission")) {
     return new Error("핸드폰 앨범 저장 권한이 필요합니다.");
+  }
+
+  if (/ExpoMediaLibrary\.|Could not create album directory|Call to function '/i.test(message)) {
+    return new Error(fallback);
   }
 
   return error instanceof Error ? error : new Error(fallback);

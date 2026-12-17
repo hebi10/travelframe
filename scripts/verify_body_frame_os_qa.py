@@ -33,7 +33,7 @@ NATIVE_ACTION_RESULTS = {
 }
 STAGE6_PROFILES = {"phone-360dp": 360, "phone-412dp": 412, "tablet-600dp": 600, "tablet-750dp": 750}
 STAGE6_GEOMETRY = {"phone-360dp": (720, 1600, 320), "phone-412dp": (824, 1832, 320),
-                   "tablet-600dp": (900, 1600, 240), "tablet-750dp": (1125, 1800, 240)}
+                   "tablet-600dp": (900, 1600, 240), "tablet-750dp": (1200, 1920, 256)}
 STAGE6_VARIANTS = {
     "dark-100": ("dark", "medium", 1.0), "light-130": ("light", "large", 1.3),
     "dark-150": ("dark", "large", 1.5), "light-150": ("light", "large", 1.5),
@@ -108,6 +108,36 @@ def verify_device_display(path, geometry, expected_sdk):
             f"Android display or SDK mismatch: {path}")
 
 
+def verify_physical_device_display(path, geometry, expected_sdk):
+    """Require the real physical and effective display to match the selected profile."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise ValueError(f"Missing Android device display evidence: {path}") from error
+    sizes, densities, sdks = {}, {}, []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        size = re.fullmatch(r"(Physical|Override) size:\s*(\d+)x(\d+)", line)
+        density = re.fullmatch(r"(Physical|Override) density:\s*(\d+)", line)
+        if size:
+            require(size[1] not in sizes, f"Duplicate Android display size: {path}")
+            sizes[size[1]] = (int(size[2]), int(size[3]))
+        elif density:
+            require(density[1] not in densities, f"Duplicate Android display density: {path}")
+            densities[density[1]] = int(density[2])
+        elif re.fullmatch(r"\d+", line):
+            sdks.append(int(line))
+        else:
+            raise ValueError(f"Malformed Android display evidence: {path}")
+    width, height, dpi = geometry
+    require(sizes.get("Physical") == (width, height)
+            and sizes.get("Override", (width, height)) == (width, height)
+            and densities.get("Physical") == dpi and densities.get("Override", dpi) == dpi
+            and sdks == [expected_sdk], f"Physical/effective Android display or SDK mismatch: {path}")
+
+
 def verify_screenshot(root, record, parts, expected_size):
     directory = root.joinpath(*parts)
     name = record["screen"]
@@ -128,24 +158,67 @@ def verify_screenshot(root, record, parts, expected_size):
     decode_png(png)
 
 
-def verify_api26_video_fd(record, mp4_data):
-    """Independently compare API 26 same-FD evidence with the received MP4."""
+def verify_single_visual(stage6, profile, apk_sha, expected_sdk, screenshot_check=verify_screenshot):
+    """Audit all original screenshots in one selected Stage 6 Android profile."""
+    require(profile in STAGE6_GEOMETRY, "A valid Stage6 profile is required")
+    require(isinstance(apk_sha, str) and SHA256.fullmatch(apk_sha), "Expected APK SHA-256 is required")
+    require(type(expected_sdk) is int and expected_sdk >= 26, "Expected Android SDK is required")
+    manifest = load_json(stage6 / "capture-manifest.json")
+    require(isinstance(manifest, dict) and manifest.get("scenario") == "visual"
+            and manifest.get("selectedProfile") == profile and manifest.get("apkSha256") == apk_sha,
+            "Single Stage6 capture identity or APK does not match")
+    records = manifest.get("captures")
+    require(type(manifest.get("captured")) is int and manifest["captured"] == 50
+            and type(manifest.get("failed")) is int and manifest["failed"] == 0
+            and not manifest.get("fatalError") and not manifest.get("fatalKind")
+            and not manifest.get("diagnosticErrors") and isinstance(records, list) and len(records) == 50
+            and all(isinstance(row, dict) and row.get("status") == "captured" for row in records),
+            "Single Stage6 capture failed or is incomplete")
+    expected = {(profile, variant, screen) for variant in STAGE6_VARIANTS for screen in STAGE6_SCREENS}
+    expected.update({(profile, "dark-100", "empty-projects"),
+                     (profile, "dark-150", "onboarding-large-font")})
+    seen = Counter((row.get("profile"), row.get("variant"), row.get("screen")) for row in records)
+    require(len(expected) == 50 and set(seen) == expected and all(count == 1 for count in seen.values()),
+            "Single Stage6 screenshot set is missing, duplicated or unexpected")
+    matrix = manifest.get("visualDesignMatrix")
+    require(isinstance(matrix, dict), "Single Stage6 visual matrix is missing")
+    width, height, density = STAGE6_GEOMETRY[profile]
+    declared = {"name": profile, "size": f"{width}x{height}", "density": density,
+                "widthDp": STAGE6_PROFILES[profile]}
+    settled = {"requestedPixels": [width, height], "observedPixels": [width, height], "density": density}
+    variants = [{"name": name, "theme": values[0], "appFont": values[1], "systemFontScale": values[2]}
+                for name, values in STAGE6_VARIANTS.items()]
+    require(matrix.get("profiles") == [declared] and matrix.get("displaySettleEvidence") == {profile: settled}
+            and matrix.get("variants") == variants and matrix.get("screens") == list(STAGE6_SCREENS)
+            and matrix.get("screenshotsAreActualAndroid") is True,
+            "Single Stage6 profile, display or matrix definitions differ")
+    verify_physical_device_display(stage6 / profile / "device.txt", (width, height, density), expected_sdk)
+    for record in records:
+        screenshot_check(stage6, record, (profile, record["variant"]), (width, height))
+    return {"profile": profile, "androidSdk": expected_sdk, "apkSha256": apk_sha,
+            "stage6Records": len(records), "physicalPixels": [width, height], "densityDpi": density}
+
+
+def verify_legacy_video_fd(record, mp4_data, expected_sdk):
+    """Compare API 26-28 same-FD evidence with the externally selected SDK and MP4."""
+    require(type(expected_sdk) is int and expected_sdk in (26, 27, 28),
+            "Expected Android SDK for same-FD verification must be 26, 27 or 28")
     evidence = record.get("videoPathEvidence") if isinstance(record, dict) else None
-    require(isinstance(evidence, dict) and evidence.get("status") == "verified-api26-fd"
+    require(isinstance(evidence, dict) and evidence.get("status") == f"verified-api{expected_sdk}-fd"
             and evidence.get("pathSyntaxValidated") is True
-            and type(evidence.get("androidSdk")) is int and evidence["androidSdk"] == 26
+            and type(evidence.get("androidSdk")) is int and evidence["androidSdk"] == expected_sdk
             and type(evidence.get("appUid")) is int and 10000 <= evidence["appUid"] <= 19999
             and evidence.get("appStopped") is True and evidence.get("shellTransportVerified") is True,
-            "API 26 FD video identity or safety evidence is incomplete")
+            f"API {expected_sdk} FD video identity or safety evidence is incomplete")
     negative = evidence.get("negativeProbes")
     require(isinstance(negative, dict) and negative.get("wrongUid") is True and negative.get("wrongFile") is True,
-            "API 26 FD negative probes are incomplete")
+            f"API {expected_sdk} FD negative probes are incomplete")
     capture = evidence.get("capture")
     video = record.get("video")
-    require(isinstance(capture, dict) and isinstance(video, dict), "API 26 FD capture or video record is missing")
+    require(isinstance(capture, dict) and isinstance(video, dict), f"API {expected_sdk} FD capture or video record is missing")
     video_id = video.get("id")
     require(isinstance(video_id, str) and re.fullmatch(r"[A-Za-z0-9_-]+", video_id)
-            and video.get("projectId") == "qa-demo-project", "API 26 synthetic video identity is invalid")
+            and video.get("projectId") == "qa-demo-project", f"API {expected_sdk} synthetic video identity is invalid")
     roots = ("/data/data/com.haebi.photoguide", "/data/user/0/com.haebi.photoguide")
     files = {root + "/files/made-videos/" + video_id + ".mp4" for root in roots}
     uri = evidence.get("persistedVideoUri")
@@ -155,21 +228,21 @@ def verify_api26_video_fd(record, mp4_data):
             and video.get("uri") == uri and evidence.get("uriVideoDirectory") == uri[7:].rsplit("/", 1)[0]
             and evidence.get("appVideoDirectory") == app + "/files/made-videos"
             and isinstance(fd3, str) and fd3 in files and isinstance(fd4, str) and fd4 in files,
-            "API 26 FD video paths do not match the recorded app-private video")
+            f"API {expected_sdk} FD video paths do not match the recorded app-private video")
     device, inode, mode = capture.get("device"), capture.get("inode"), capture.get("mode")
     require(isinstance(device, str) and re.fullmatch(r"[0-9]+", device)
             and isinstance(inode, str) and re.fullmatch(r"[0-9]+", inode) and int(inode) > 0
             and isinstance(mode, str) and re.fullmatch(r"8[0-9a-fA-F]{3}", mode)
             and type(capture.get("appUid")) is int and capture["appUid"] == evidence["appUid"]
             and type(capture.get("hardLinks")) is int and capture["hardLinks"] == 1,
-            "API 26 FD file identity or ownership is invalid")
+            f"API {expected_sdk} FD file identity or ownership is invalid")
     require(isinstance(mp4_data, bytes) and 0 < len(mp4_data) <= 16 * 1024 * 1024
             and type(capture.get("byteCount")) is int and capture["byteCount"] == len(mp4_data)
             and type(record.get("bytes")) is int and record["bytes"] == len(mp4_data),
-            "API 26 FD byte count does not match the MP4")
+            f"API {expected_sdk} FD byte count does not match the MP4")
     actual = hashlib.sha256(mp4_data).hexdigest()
     require(record.get("sha256") == actual and capture.get("sha256") == actual
-            and capture.get("remoteSha256") == actual, "API 26 FD remote or host MP4 hash mismatch")
+            and capture.get("remoteSha256") == actual, f"API {expected_sdk} FD remote or host MP4 hash mismatch")
 
 
 def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=verify_screenshot):
@@ -226,8 +299,8 @@ def verify_capture_sets(native, stage6, apk_sha, expected_sdk, screenshot_check=
                         and SHA256.fullmatch(record["sha256"])
                         and hashlib.sha256(mp4.read_bytes()).hexdigest() == record["sha256"],
                         f"Native MP4 hash mismatch: {profile}")
-                if expected_sdk == 26:
-                    verify_api26_video_fd(record, mp4.read_bytes())
+                if expected_sdk in (26, 27, 28):
+                    verify_legacy_video_fd(record, mp4.read_bytes(), expected_sdk)
         else:
             screenshot_check(native, record, (profile,), NATIVE_GEOMETRY[profile][:2])
 
@@ -294,7 +367,7 @@ def verify_source_reports(visual, video, native_video, mp4, source_sha, apk_sha)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("capture", "source"))
+    parser.add_argument("mode", choices=("capture", "single-visual", "source"))
     parser.add_argument("--native", type=Path)
     parser.add_argument("--stage6", type=Path)
     parser.add_argument("--visual-report", type=Path)
@@ -302,6 +375,7 @@ def main():
     parser.add_argument("--video-original", type=Path)
     parser.add_argument("--source-sha")
     parser.add_argument("--expected-sdk", type=int)
+    parser.add_argument("--profile", choices=tuple(STAGE6_GEOMETRY))
     parser.add_argument("--apk-sha", required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -311,6 +385,9 @@ def main():
         if args.mode == "capture":
             require(args.native is not None and args.stage6 is not None, "Both capture directories are required")
             details = verify_capture_sets(args.native, args.stage6, args.apk_sha, args.expected_sdk)
+        elif args.mode == "single-visual":
+            require(args.stage6 is not None, "Stage6 capture directory is required")
+            details = verify_single_visual(args.stage6, args.profile, args.apk_sha, args.expected_sdk)
         else:
             require(args.visual_report is not None and args.video_report is not None
                     and args.video_original is not None, "All prior API35 evidence paths are required")

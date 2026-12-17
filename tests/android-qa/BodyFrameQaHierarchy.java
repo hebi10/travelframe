@@ -99,7 +99,13 @@ public final class BodyFrameQaHierarchy {
                 try { thread.join(2000); } catch (InterruptedException error) { Thread.currentThread().interrupt(); status = 1; }
             }
         }
-        if (status == 0) { System.out.println(acknowledgement); System.out.flush(); }
+        if (status == 0) {
+            System.out.println(acknowledgement);
+            System.out.flush();
+            // On Android 10, System.exit can tear down an ART mutex while a
+            // runtime worker owns it. Let app_process shut down its VM normally.
+            if (Build.VERSION.SDK_INT == 29) return;
+        }
         System.exit(status);
     }
 
@@ -208,7 +214,7 @@ public final class BodyFrameQaHierarchy {
     }
 
     private static AccessibilityNodeInfo freshRoot(UiAutomation automation) throws IOException {
-        long deadline = SystemClock.uptimeMillis() + 3000;
+        long deadline = SystemClock.uptimeMillis() + 8000;
         do {
             AccessibilityNodeInfo root = automation.getRootInActiveWindow();
             if (root != null) {
@@ -218,7 +224,7 @@ public final class BodyFrameQaHierarchy {
             if (SystemClock.uptimeMillis() >= deadline) break;
             SystemClock.sleep(100);
         } while (true);
-        throw new IOException("No refreshed visible active-window root within 3 seconds");
+        throw new IOException("No refreshed visible active-window root within 8 seconds");
     }
 
     private static void appendNode(StringBuilder xml, AccessibilityNodeInfo node, int index, int depth, int[] count, Rect scrollClip, ClickTarget click, boolean ancestorsEnabled) throws IOException {

@@ -18,7 +18,7 @@ PROFILES = {
     'phone-360dp': (720, 1600, 320),
     'phone-412dp': (824, 1832, 320),
     'tablet-600dp': (900, 1600, 240),
-    'tablet-750dp': (1125, 1800, 240),
+    'tablet-750dp': (1200, 1920, 256),
 }
 ALLOWED_WORKFLOWS = {'Body Frame recapture verified existing APK', 'Body Frame exact-main Android OS QA'}
 AVD_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z')
@@ -87,6 +87,36 @@ def configure_ini(raw, profile):
     return b''.join(parts)
 
 
+def configure_api37_target(path, raw_config):
+    """Older avdmanager writes android-0 for a minor-versioned 37.0 image."""
+    images = re.findall(rb'(?m)^image\.sysdir\.1[ \t]*=[ \t]*(\S+)[ \t]*\r?$', raw_config)
+    if len(images) != 1 or images[0].removesuffix(b'/') != b'system-images/android-37.0/google_apis/x86_64':
+        raise ValueError('Expected exactly the Android 37.0 Google APIs x86_64 system image')
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 65536:
+        raise ValueError('Missing or invalid API 37 root AVD descriptor')
+    original = path.read_bytes()
+    targets = [line for line in original.splitlines() if re.match(rb'^\s*target\s*=', line)]
+    if targets not in ([b'target=android-0'], [b'target=android-37.0']):
+        raise ValueError('Unexpected or ambiguous API 37 AVD target')
+    if targets[0] == b'target=android-0':
+        updated = re.sub(rb'(?m)^target=android-0(?=\r?$)', b'target=android-37.0', original)
+        replace_config(path, updated)
+    if b'target=android-37.0' not in path.read_bytes().splitlines():
+        raise ValueError('API 37 target could not be verified')
+    return {'originalTarget': targets[0].decode(), 'configuredTarget': 'target=android-37.0'}
+
+
+def replace_config(path, content):
+    # The disposable AVD has not booted. Preserve permissions and unrelated keys.
+    mode = stat.S_IMODE(path.stat().st_mode)
+    descriptor, temporary = tempfile.mkstemp(prefix='.config.ini.qa-', dir=str(path.parent))
+    with os.fdopen(descriptor, 'wb') as handle:
+        handle.write(content)
+        handle.flush()
+        os.fchmod(handle.fileno(), mode)
+    os.replace(temporary, path)
+
+
 def configure_avd(profile, avd_name, environ=None):
     environ = os.environ if environ is None else environ
     validate_host_context(environ)
@@ -95,18 +125,13 @@ def configure_avd(profile, avd_name, environ=None):
     path = avd_config_path(environ.get('ANDROID_AVD_HOME'), avd_name)
     before = path.read_bytes()
     after = configure_ini(before, profile)
+    target = {}
+    if environ.get('EXPECTED_ANDROID_SDK') == '37':
+        target = configure_api37_target(path.parent.parent / (avd_name + '.ini'), before)
     if after != before:
-        # The AVD has already been created, is disposable, and has not booted.
-        # Replace atomically while preserving its original mode and other keys.
-        mode = stat.S_IMODE(path.stat().st_mode)
-        descriptor, temporary = tempfile.mkstemp(prefix='.config.ini.qa-', dir=str(path.parent))
-        with os.fdopen(descriptor, 'wb') as handle:
-            handle.write(after)
-            handle.flush()
-            os.fchmod(handle.fileno(), mode)
-        os.replace(temporary, path)
+        replace_config(path, after)
     width, height, density = PROFILES[profile]
-    return {'profile': profile, 'avdName': avd_name,
+    return {'profile': profile, 'avdName': avd_name, **target,
             'configuredPixels': [width, height], 'configuredDensityDpi': density,
             'configSha256': hashlib.sha256(after).hexdigest(),
             'scope': 'AVD configuration only; actual booted device and PNG/XML evidence must be verified separately'}

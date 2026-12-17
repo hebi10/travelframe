@@ -9,7 +9,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
-from verify_body_frame_os_qa import decode_png, verify_api26_video_fd
+from verify_body_frame_os_qa import decode_png, verify_legacy_video_fd
 
 PNG = bytes.fromhex("89504e470d0a1a0a")
 EXPECTED_PHOTOS = [f"qa-demo-photo-{number}" for number in range(1, 4)]
@@ -79,10 +79,10 @@ def verify(root, apk, expected_sdk=None):
     raw = mp4.read_bytes()
     if len(raw) < 32 or b"ftyp" not in raw[:32] or hashlib.sha256(raw).hexdigest() != success.get("sha256"):
         raise AssertionError("Persisted native MP4 checksum or container signature mismatch")
-    if expected_sdk == 26:
+    if expected_sdk in (26, 27, 28):
         if load_json(directory / "video-native-export.json") != success:
             raise AssertionError("Native video result differs from its summary")
-        verify_api26_video_fd(success, raw)
+        verify_legacy_video_fd(success, raw, expected_sdk)
     probe = json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-count_frames", "-show_streams", "-show_format", "-of", "json", str(mp4)],
         capture_output=True, check=True, timeout=30

@@ -6,6 +6,8 @@ const read = (name) => readFileSync(name, "utf8");
 const device = read(".github/workflows/body-frame-device-qa.yml");
 const release = read(".github/workflows/release-build.yml");
 const orchestrator = read("scripts/release/tf_release_orchestrator.py");
+const osQa = read(".github/workflows/body-frame-os-qa.yml").replace(/\r\n/g, "\n");
+const recapture = read(".github/workflows/body-frame-device-recapture.yml").replace(/\r\n/g, "\n");
 
 test("final native Android QA runs only from exact frozen main", () => {
   const events = device.slice(device.indexOf("\non:\n") + 1, device.indexOf("\npermissions:"));
@@ -41,4 +43,67 @@ test("signed release requires the actual successful nine-job native QA on exact 
   ]) {
     assert.ok(release.includes(job), "missing release-required job: " + job);
   }
+});
+
+test("OS QA selects the official default image only for API 27 and records each boot", () => {
+  assert.ok(osQa.includes("requestedSystemImages:Object.fromEntries"));
+  assert.ok(osQa.includes("${api === '27' ? 'default' : 'google_apis'}"));
+  assert.ok(osQa.includes("Requested images only; see each emulator artifact for observed fingerprint and package listing."));
+  assert.ok(osQa.includes("API 27 requests the default image; Google Play services functionality and Google APIs availability are not established"));
+  for (const [job, nextJob, expectedBoots] of [
+    ["capture", "stage13", 6], ["stage13", "visual", 1], ["video", "video_verify", 1],
+  ]) {
+    const section = osQa.split(`\n  ${job}:\n`)[1]?.split(`\n  ${nextJob}:\n`)[0];
+    assert.ok(section, `Missing ${job} OS QA job`);
+    const mapping = section.match(/SYSTEM_IMAGE_TARGET: \$\{\{ matrix\.api == '([^']+)' && '([^']+)' \|\| '([^']+)' \}\}/);
+    assert.ok(mapping, `Missing API image mapping in ${job}`);
+    for (const api of [...Array.from({ length: 9 }, (_, index) => String(index + 26)), "36", "37.0"]) {
+      assert.equal(api === mapping[1] ? mapping[2] : mapping[3], api === "27" ? "default" : "google_apis", `${job} ${api}`);
+    }
+    assert.ok(section.includes("SYSTEM_IMAGE_API: ${{ matrix.api }}"));
+    assert.ok(section.includes("requested_system_image=system-images;android-%s;%s;x86_64"));
+    assert.ok(section.includes("Google Play services functionality is not established by image choice or package presence."));
+    assert.ok(section.includes('test "$(git rev-parse HEAD)" = "$EXPECTED_MAIN_SHA"'));
+    assert.ok(section.includes('sha256sum --check -'));
+    const boots = section.split("        uses: reactivecircus/android-emulator-runner@v2\n").slice(1);
+    assert.equal(boots.length, expectedBoots, job);
+    for (const boot of boots) {
+      const step = boot.split("\n      - name:")[0];
+      assert.ok(step.includes("api-level: ${{ matrix.api }}"));
+      assert.ok(step.includes("target: ${{ env.SYSTEM_IMAGE_TARGET }}"));
+      assert.ok(step.includes("arch: x86_64"));
+      assert.ok(step.includes("adb shell getprop ro.build.fingerprint >"));
+      assert.ok(step.includes("grep -q '[^[:space:]]'"));
+      assert.ok(step.includes("adb shell pm list packages com.google.android.gms >"));
+      assert.ok(step.indexOf("ro.build.fingerprint") < step.indexOf("capture-stage13-android.py --preflight"));
+      assert.ok(step.indexOf("capture-stage13-android.py --preflight") < step.lastIndexOf("--apk artifacts/apk/app-qaRelease.apk"));
+    }
+  }
+});
+
+test("existing-APK recapture selects the correct image for every supported API", async () => {
+  const code = recapture.split("          script: |\n")[1]?.split("      - uses: actions/download-artifact")[0];
+  assert.ok(code, "Missing reviewed APK selection script");
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const run = new AsyncFunction("require", "process", "core", "github", "context", code);
+  const fs = { mkdirSync() {}, writeFileSync() {}, existsSync() { return false; } };
+  const github = { rest: { actions: {
+    async getWorkflowRun() { return { data: { repository: { full_name: "hebi10/travelframe" }, html_url: "https://example.invalid", head_sha: "a".repeat(40) } }; },
+    async listJobsForWorkflowRun() { return { data: { jobs: [{ name: "build-apk", conclusion: "success", id: 1 }] } }; },
+    async downloadJobLogsForWorkflowRun() { return { data: `git log -1 --format=%H\n${"b".repeat(40)}` }; },
+  } } };
+  for (let sdk = 26; sdk <= 37; sdk++) {
+    const outputs = {};
+    await run(() => fs, { env: { APK_RUN_ID: "123", APK_SHA256: "a".repeat(64),
+      CAPTURE_API_LEVEL: String(sdk), CAPTURE_SCENARIO: "all", CAPTURE_PROFILE: "all" } },
+      { setOutput(key, value) { outputs[key] = value; } }, github, { repo: { owner: "hebi10", repo: "travelframe" } });
+    assert.equal(outputs.api_level, String(sdk));
+    assert.equal(outputs.system_image_target, sdk === 27 ? "default" : "google_apis");
+    assert.equal(outputs.system_image_api_level, sdk === 37 ? "37.0" : String(sdk));
+  }
+  assert.ok(recapture.includes("target: ${{ steps.selected.outputs.system_image_target }}"));
+  assert.ok(recapture.includes("requested_system_image=system-images;android-%s;%s;x86_64"));
+  assert.ok(recapture.includes("Google Play services functionality is not established by image choice or package presence."));
+  assert.ok(recapture.includes("adb shell getprop ro.build.fingerprint > artifacts/native-qa/device-fingerprint.txt"));
+  assert.ok(recapture.includes("adb shell pm list packages com.google.android.gms > artifacts/native-qa/google-play-services-packages.txt"));
 });
