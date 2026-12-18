@@ -274,8 +274,10 @@ jobs:
       # Older Android images can capture the physical framebuffer instead of
       # wm's logical override. Boot each profile at its own actual resolution.
       - name: Capture native mobile scenarios
+        id: emu_native_mobile
+        continue-on-error: ${{ matrix.api == '29' }}
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: &emu_native_mobile
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -284,8 +286,9 @@ jobs:
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
+          force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
           pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-native-mobile --profile mobile
           script: >-
             mkdir -p artifacts/capture/parts/native-mobile-preflight
@@ -295,9 +298,23 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/native-mobile-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile-preflight
             && python3 scripts/capture-android-qa.py --scenario all --profile mobile --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-mobile
-      - name: Capture native tablet scenarios
+      - name: Check native-mobile failure before a fresh boot
+        id: verify_native_mobile
+        if: steps.emu_native_mobile.outcome == 'failure'
+        env:
+          FAILED_SCOPE: native-mobile
+        run: &check_emulator_failure >-
+          python3 scripts/verify_body_frame_os_qa.py retry-emulator --scope "$FAILED_SCOPE"
+          --expected-sdk "$EXPECTED_ANDROID_SDK" --source-sha "$EXPECTED_MAIN_SHA" --apk-sha "$EXPECTED_APK_SHA256"
+      - name: Repeat native-mobile once on a fresh emulator
+        if: steps.verify_native_mobile.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: *emu_native_mobile
+      - name: Capture native tablet scenarios
+        id: emu_native_tablet
+        continue-on-error: ${{ matrix.api == '29' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with: &emu_native_tablet
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -318,9 +335,21 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/native-tablet-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet-preflight
             && python3 scripts/capture-android-qa.py --scenario all --profile tablet --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/native-tablet
-      - name: Capture stage6 phone 360dp
+      - name: Check native-tablet failure before a fresh boot
+        id: verify_native_tablet
+        if: steps.emu_native_tablet.outcome == 'failure'
+        env:
+          FAILED_SCOPE: native-tablet
+        run: *check_emulator_failure
+      - name: Repeat native-tablet once on a fresh emulator
+        if: steps.verify_native_tablet.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: *emu_native_tablet
+      - name: Capture stage6 phone 360dp
+        id: emu_stage6_phone_360dp
+        continue-on-error: ${{ matrix.api == '29' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with: &emu_stage6_phone_360dp
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -341,9 +370,21 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-phone-360dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile phone-360dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-360dp
-      - name: Capture stage6 phone 412dp
+      - name: Check stage6-phone-360dp failure before a fresh boot
+        id: verify_stage6_phone_360dp
+        if: steps.emu_stage6_phone_360dp.outcome == 'failure'
+        env:
+          FAILED_SCOPE: stage6-phone-360dp
+        run: *check_emulator_failure
+      - name: Repeat stage6-phone-360dp once on a fresh emulator
+        if: steps.verify_stage6_phone_360dp.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: *emu_stage6_phone_360dp
+      - name: Capture stage6 phone 412dp
+        id: emu_stage6_phone_412dp
+        continue-on-error: ${{ matrix.api == '29' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with: &emu_stage6_phone_412dp
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -364,9 +405,21 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-phone-412dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile phone-412dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-phone-412dp
-      - name: Capture stage6 tablet 600dp
+      - name: Check stage6-phone-412dp failure before a fresh boot
+        id: verify_stage6_phone_412dp
+        if: steps.emu_stage6_phone_412dp.outcome == 'failure'
+        env:
+          FAILED_SCOPE: stage6-phone-412dp
+        run: *check_emulator_failure
+      - name: Repeat stage6-phone-412dp once on a fresh emulator
+        if: steps.verify_stage6_phone_412dp.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: *emu_stage6_phone_412dp
+      - name: Capture stage6 tablet 600dp
+        id: emu_stage6_tablet_600dp
+        continue-on-error: ${{ matrix.api == '29' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with: &emu_stage6_tablet_600dp
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -387,9 +440,21 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-tablet-600dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-600dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-600dp
-      - name: Capture stage6 tablet 750dp
+      - name: Check stage6-tablet-600dp failure before a fresh boot
+        id: verify_stage6_tablet_600dp
+        if: steps.emu_stage6_tablet_600dp.outcome == 'failure'
+        env:
+          FAILED_SCOPE: stage6-tablet-600dp
+        run: *check_emulator_failure
+      - name: Repeat stage6-tablet-600dp once on a fresh emulator
+        if: steps.verify_stage6_tablet_600dp.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: *emu_stage6_tablet_600dp
+      - name: Capture stage6 tablet 750dp
+        id: emu_stage6_tablet_750dp
+        continue-on-error: ${{ matrix.api == '29' }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with: &emu_stage6_tablet_750dp
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -410,6 +475,16 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/capture/parts/stage6-tablet-750dp-preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp-preflight
             && python3 scripts/capture-android-qa.py --scenario visual --profile tablet-750dp --apk artifacts/apk/app-qaRelease.apk --output artifacts/capture/parts/stage6-tablet-750dp
+      - name: Check stage6-tablet-750dp failure before a fresh boot
+        id: verify_stage6_tablet_750dp
+        if: steps.emu_stage6_tablet_750dp.outcome == 'failure'
+        env:
+          FAILED_SCOPE: stage6-tablet-750dp
+        run: *check_emulator_failure
+      - name: Repeat stage6-tablet-750dp once on a fresh emulator
+        if: steps.verify_stage6_tablet_750dp.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with: *emu_stage6_tablet_750dp
       - name: Verify complete native and stage6 evidence
         run: |
           set -euo pipefail
@@ -433,6 +508,15 @@ jobs:
         with:
           name: os-qa-capture-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/capture/
+          if-no-files-found: error
+          retention-days: 14
+      - &save_recovery_evidence
+        name: Preserve failed emulator diagnostics separately
+        if: always() && hashFiles('artifacts/failed-emulators/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: os-qa-recovery-${{ github.job }}-${{ matrix.api }}-${{ matrix.profile || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/failed-emulators/
           if-no-files-found: error
           retention-days: 14
 
@@ -485,8 +569,10 @@ jobs:
           python3 scripts/test_verify_frame_journal_c7.py
           python3 scripts/test_configure_android_qa_avd.py
       - name: Capture all stage13 screens for this OS and profile
+        id: emu_stage13
+        continue-on-error: ${{ matrix.api == '28' || matrix.api == '29' }}
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: &emu_stage13
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -495,8 +581,9 @@ jobs:
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
+          force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
           pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-stage13 --profile ${{ matrix.profile }}
           script: >-
             mkdir -p artifacts/stage13/preflight
@@ -506,6 +593,16 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/stage13/preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
             && python3 scripts/capture-stage13-android.py --profile ${{ matrix.profile }} --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13
+      - name: Check stage13 failure before a fresh boot
+        id: verify_stage13
+        if: steps.emu_stage13.outcome == 'failure'
+        env:
+          FAILED_SCOPE: stage13-${{ matrix.profile }}
+        run: *check_emulator_failure
+      - name: Repeat stage13 once on a fresh emulator
+        if: steps.verify_stage13.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with: *emu_stage13
       - name: Preserve every screenshot, native XML and failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -514,6 +611,7 @@ jobs:
           path: artifacts/stage13/
           if-no-files-found: error
           retention-days: 90
+      - *save_recovery_evidence
 
   visual:
     name: os-visual-${{ matrix.api }}
@@ -625,8 +723,10 @@ jobs:
           python3 scripts/test_verify_ui_r05_video_qa.py
           python3 scripts/test_verify_android10_album.py
       - name: Run complete native MP4 export, failures and cancellation
+        id: emu_video
+        continue-on-error: ${{ matrix.api == '29' }}
         uses: reactivecircus/android-emulator-runner@v2
-        with:
+        with: &emu_video
           api-level: ${{ matrix.api }}
           target: ${{ env.SYSTEM_IMAGE_TARGET }}
           arch: x86_64
@@ -635,8 +735,9 @@ jobs:
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
+          force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
           pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name os-video --profile phone-412dp
           script: >-
             mkdir -p artifacts/video/preflight
@@ -647,6 +748,16 @@ jobs:
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/preflight
             && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/video/native
             && if [ "$EXPECTED_ANDROID_SDK" = '29' ]; then python3 scripts/verify_android10_album.py --root artifacts/video/native --output artifacts/video/album-check.json; fi
+      - name: Check video failure before a fresh boot
+        id: verify_video
+        if: steps.emu_video.outcome == 'failure'
+        env:
+          FAILED_SCOPE: video
+        run: *check_emulator_failure
+      - name: Repeat video once on a fresh emulator
+        if: steps.verify_video.outcome == 'success'
+        uses: reactivecircus/android-emulator-runner@v2
+        with: *emu_video
       - name: Preserve original MP4, PNG, XML, result and failure evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -655,6 +766,7 @@ jobs:
           path: artifacts/video/
           if-no-files-found: error
           retention-days: 90
+      - *save_recovery_evidence
 
   video_verify:
     name: os-video-verify-${{ matrix.api }}

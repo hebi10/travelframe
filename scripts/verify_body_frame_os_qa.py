@@ -3,8 +3,10 @@
 import argparse
 from collections import Counter
 import hashlib
+import importlib.util
 import json
 import math
+import os
 from pathlib import Path
 import re
 import struct
@@ -365,9 +367,193 @@ def verify_source_reports(visual, video, native_video, mp4, source_sha, apk_sha)
     return {"sourceSha": source_sha, "apkSha256": apk_sha, "visualCaptures": 704, "mp4Sha256": actual}
 
 
+RETRY_SCOPES = ({"native-" + p for p in NATIVE_PROFILES} | {"video"}
+                | {stage + "-" + p for stage in ("stage6", "stage13") for p in STAGE13_PROFILES})
+OFFLINE_CHECKS = ("verified", "wifiSettingOff", "wifiServiceDisabled", "wifiServiceExactDisabled",
+                  "gsmDataUnregistered", "mobileDataSettingsReadable", "noActiveDefaultNetwork",
+                  "noCurrentNetworks", "currentNetworksParsed", "uniqueDefaultNetworkHeader",
+                  "uniqueCurrentNetworksHeader", "defaultNetworkExactlyNone")
+
+
+def stage13_verifier():
+    # Import lazily: the C7 verifier itself imports our screenshot helpers.
+    spec = importlib.util.spec_from_file_location("c7", Path(__file__).with_name("verify-frame-journal-c7.py"))
+    verifier = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    return verifier
+
+
+def check_read_only_hierarchy_failure(data, manifest, profile, source, device):
+    c7 = stage13_verifier()
+    rows, problems = manifest["captures"], []
+    c7.inspect_capture_matrix(profile, rows, problems)
+    require(not problems and manifest["profile"] == profile and manifest["captureMatrix"] == list(c7.VARIANTS)
+            and manifest["sourceCommit"] == manifest["prHeadCommit"] == source and manifest["androidDevice"] == device
+            and manifest["passed"] == 175 and manifest["failed"] == 1
+            and sum(r["status"] == "failed" for r in rows) == 1 and "diagnosticErrors" not in manifest,
+            "Expected 176 unique C7 cases with only one failed observation")
+    jar = data.parent / "host-tools/hierarchy/body-frame-qa-hierarchy.jar"
+    digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+    require(manifest["hierarchyBackend"]["backend"] == "native-no-idle"
+            and manifest["hierarchyBackend"]["jarSha256"] == digest, "Unverified hierarchy helper")
+    if device["sdk"] == 28:
+        message = "java.io.IOException: No refreshed visible active-window root within 8 seconds"
+        methods = ("freshRoot", "snapshot", "main")
+    else:  # Only API 29 can reach this branch in retry_emulator.
+        message = "java.io.IOException: No refreshed nodes in the active window"
+        methods = ("snapshot", "main")
+    # Only the one-argument snapshot command can match. Clicks, ambiguous acknowledgements
+    # and additional exceptions (including disconnect failures) must stop the job.
+    error = (r"adb \('shell', 'env CLASSPATH=/data/local/tmp/body-frame-qa-hierarchy-" + digest[:16]
+             + r"\.jar app_process /system/bin BodyFrameQaHierarchy /data/local/tmp/body-frame-qa-[a-f0-9]{32}\.xml'\)"
+             + r" exited 1: BODY_FRAME_QA_HIERARCHY_FAILED " + re.escape(message + "\n" + message)
+             + "".join(r"\n\tat BodyFrameQaHierarchy\." + method + r"\(BodyFrameQaHierarchy\.java:\d+\)"
+                       for method in methods)
+             + r"\n\tat com\.android\.internal\.os\.RuntimeInit\.nativeFinishInit\(Native Method\)"
+             + r"\n\tat com\.android\.internal\.os\.RuntimeInit\.main\(RuntimeInit\.java:\d+\)")
+    for row in rows:
+        folder, name = data / row["variant"], row["screen"]
+        require(row["profile"] == profile and load_json(folder / (name + ".json")) == row,
+                "C7 record does not match its profile or manifest")
+        if row["status"] == "failed":
+            require(set(row) <= {"profile", "variant", "screen", "route", "expected", "startedAt", "status",
+                                 "error", "controlSearchDiagnostics", "label"} and re.fullmatch(error, row["error"])
+                    and (folder / (name + ".failure.png")).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+                    and any(node.get("package") == c7.PACKAGE for node in
+                            ET.parse(folder / (name + ".failure.xml")).iter("node")),
+                    "Expected a recognized read-only hierarchy failure in the QA app")
+        else:
+            require(row["status"] == "captured" and row["pixelEvidenceValid"] is True and "error" not in row
+                    and re.search(r"(?:^|\s)" + re.escape(c7.PACKAGE) + "/", row["foreground"]),
+                    "Unrelated C7 capture failure")
+            verify_screenshot(data, row, (row["variant"],), STAGE6_GEOMETRY[profile][:2])
+
+
+def check_settings_oom(data, manifest, profile, logs):
+    require(manifest["scenario"] == "visual" and manifest["package"] == "com.haebi.photoguide"
+            and manifest["selectedProfile"] == profile and manifest["captures"] == []
+            and manifest["captured"] == manifest["failed"] == 0 and "fatalKind" not in manifest
+            and manifest["fatalError"] == "adb ('shell', 'am force-stop com.haebi.photoguide') exited 224: "
+                                         "cmd: Failure calling service activity: Broken pipe (32)"
+            and all(p.name in {"capture-manifest.json", "logcat.txt", "host-tools"} for p in data.iterdir()),
+            "Expected the activity service to die before the first Stage 6 capture")
+    cleanup = {"am force-stop com.haebi.photoguide": "activity", "wm size reset": "window",
+               "wm density reset": "window", "settings put system font_scale 1.0": "settings"}
+    for command, message in manifest.get("diagnosticErrors", {}).items():
+        require(command in cleanup and message ==
+                f"adb ('shell', '{command}') exited 20: cmd: Can't find service: {cleanup[command]}",
+                "Unexpected cleanup error")
+    crash = re.search(r" (\d+) +(\d+) E AndroidRuntime: \*\*\* FATAL EXCEPTION IN SYSTEM PROCESS: SettingsProvider\n"
+                      r"[^\n]+ \1 +\2 E AndroidRuntime: java\.lang\.OutOfMemoryError: Failed to allocate", logs)
+    require(crash and re.search(rf" {crash[1]} +{crash[2]} W system_server: Throwing OutOfMemoryError",
+                                logs[:crash.start()]), "Missing system_server SettingsProvider OOM")
+
+
+def retry_emulator(scope, sdk, source, sha):
+    """Quarantine the first attempt only on a disposable runner. Never mark a capture passed."""
+    workspace = Path.cwd()
+    require(scope in RETRY_SCOPES and sdk in (28, 29) and os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("GITHUB_WORKSPACE") == str(workspace)
+            and os.environ.get("EXPECTED_ANDROID_SDK") == str(sdk) and os.environ.get("GITHUB_SHA") == source
+            and re.fullmatch(r"[a-f0-9]{40}", source or "") and SHA256.fullmatch(sha),
+            "Retry requires an exact hosted workspace, SDK, source and APK")
+    artifacts = workspace / "artifacts"
+    apk = artifacts / "apk/app-qaRelease.apk"
+    archive = artifacts / "failed-emulators" / scope
+    stage, _, profile = scope.partition("-")
+    if stage == "video":
+        profile = "phone-412dp"
+    shared = stage in ("native", "stage6")
+    base = artifacts / ("capture/parts" if shared else stage)
+    pre = base / (scope + "-preflight" if shared else "preflight")
+    data = base / (scope if shared else "native" if stage == "video" else profile)
+    for target in (apk, archive, base):
+        part = workspace
+        for name in target.relative_to(workspace).parts:
+            part /= name
+            require(not part.is_symlink(), "Linked QA path")
+    require(not archive.exists() and apk.is_file() and apk.stat().st_nlink == 1
+            and hashlib.sha256(apk.read_bytes()).hexdigest() == sha,
+            "Prior retry or changed APK")
+    paths = [pre]
+    if data.is_symlink() or data.exists():
+        paths.append(data)
+        if stage == "stage13":
+            paths.append(base / "host-tools")
+    require(shared or set(base.iterdir()) == set(paths), "Unexpected profile in job evidence")
+    for path in paths:
+        require(not path.is_symlink() and path.is_dir(), "Missing or linked QA directory")
+        for item in path.rglob("*"):
+            require(not item.is_symlink() and (item.is_dir() or (item.is_file() and item.stat().st_nlink == 1)),
+                    "Linked or unsupported QA evidence")
+    image = pre / "system-image-request.txt"
+    files = {"radio-preflight", "device-fingerprint.txt", "display-preflight.json",
+             "emulator-preflight.json", "google-play-services-packages.txt"}
+    if not shared:
+        files.add(image.name)
+        require(image.read_text().startswith(f"requested_system_image=system-images;android-{sdk};google_apis;x86_64\n"),
+                "Missing requested system image")
+    display = load_json(pre / "display-preflight.json")
+    width, height, dpi = (NATIVE_GEOMETRY if stage == "native" else STAGE6_GEOMETRY)[profile]
+    require(display["status"] == "PASS" and display["profile"] == profile and display["androidSdk"] == sdk
+            and display["qemu"] is True and display["deviceCount"] == 1
+            and display["physicalPixels"] == display["effectivePixels"] == [width, height]
+            and display["physicalDensityDpi"] == display["effectiveDensityDpi"] == dpi
+            and (display["originalScreencap"]["width"], display["originalScreencap"]["height"]) == (width, height),
+            "Invalid first-attempt emulator profile")
+    check = load_json(pre / "emulator-preflight.json")
+    device, radio = check["androidDevice"], check["radioPreparation"]
+    require(check["sourceCommit"] == source and check["apkSha256"] == sha and device["sdk"] == sdk
+            and device["buildFingerprint"] and device["buildFingerprint"] == (pre / "device-fingerprint.txt").read_text().strip()
+            and (pre / "google-play-services-packages.txt").is_file()
+            and radio == load_json(pre / "radio-preflight/radio-preparation.json")
+            and radio["status"] == "COMMANDS_COMPLETE" and radio["androidSdk"] == sdk, "Unverified preflight")
+    if sdk == 29 and check["status"] == "FAIL":
+        require(paths == [pre] and {p.name for p in pre.iterdir()} == files
+                and check["networkAttempts"] == [] and check["wifiReassertions"] == []
+                and check["activeDefaultNetwork"] == "unverified" and "verifiedBeforeAppLaunch" not in check
+                and check["error"] == "adb ('shell', 'settings get global wifi_on') exited 224: "
+                                      "cmd: Failure calling service settings: Broken pipe (32)"
+                and any(e["stage"] == "after-radio-commands" and e["wifiOn"] == {"unavailable": check["error"]}
+                        for e in radio["events"]), "Unrecognized preflight failure")
+    else:
+        require(all(p.name in files or re.fullmatch(r"(?:wifi|connectivity)-before-app(?:-\d\d)?\.txt", p.name)
+                    for p in pre.iterdir()), "Unexpected preflight evidence")
+        require((sdk, stage) in ((28, "stage13"), (29, "stage13"), (29, "stage6")) and data in paths
+                and check["status"] == "PASS" and "error" not in check and check["verifiedBeforeAppLaunch"] is True
+                and check["activeDefaultNetwork"] == "none" and check["wifiEnabled"] is False
+                and check["wifiServiceDisabled"] is True and check["noCurrentNetworks"] is True
+                and check["mobileDataSettingStatus"] in ("on", "off", "unknown")
+                and check["networkStableObservations"] == 2 and len(check["networkAttempts"]) >= 2
+                and all(a["inspection"].get(k) is True for a in check["networkAttempts"][-2:] for k in OFFLINE_CHECKS),
+                "Missing verified offline preflight or unsupported capture failure")
+        manifest = load_json(data / "capture-manifest.json")
+        logs = (data / "logcat.txt").read_text(encoding="utf-8")
+        require(manifest["apkSha256"] == sha and "cleanupError" not in manifest and "error" not in manifest
+                and logs.strip() and not re.search(r"(?:Process: |ANR in |Fatal signal[^\n]*)com\.haebi\.photoguide", logs),
+                "Unverified APK, logcat or unrelated app failure")
+        if stage == "stage13":
+            require("fatalError" not in manifest, "Stage 13 fatal error")
+            check_read_only_hierarchy_failure(data, manifest, profile, source, device)
+        else:
+            check_settings_oom(data, manifest, profile, logs)
+
+    # Reserve before moving anything. A second call cannot replace the failed attempt.
+    archive.mkdir(parents=True, exist_ok=False)
+    for path in paths:
+        path.rename(archive / path.name)
+    if not shared:
+        pre.mkdir()
+        with image.open("xb") as stream:
+            stream.write((archive / pre.name / image.name).read_bytes())
+    print(f"Preserved first attempt in {archive}. Full emulator rerun required.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("capture", "single-visual", "source"))
+    parser.add_argument("mode", choices=("capture", "single-visual", "source", "retry-emulator"))
+    parser.add_argument("--scope", choices=sorted(RETRY_SCOPES))
     parser.add_argument("--native", type=Path)
     parser.add_argument("--stage6", type=Path)
     parser.add_argument("--visual-report", type=Path)
@@ -377,8 +563,17 @@ def main():
     parser.add_argument("--expected-sdk", type=int)
     parser.add_argument("--profile", choices=tuple(STAGE6_GEOMETRY))
     parser.add_argument("--apk-sha", required=True)
-    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.mode == "retry-emulator":
+        try:
+            retry_emulator(args.scope, args.expected_sdk, args.source_sha, args.apk_sha)
+            return 0
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, ET.ParseError) as error:
+            print(f"Emulator retry refused: {error}", file=sys.stderr)
+            return 1
+    if args.output is None:
+        parser.error("--output is required for evidence verification")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     result = {"status": "FAIL", "mode": args.mode}
     try:
