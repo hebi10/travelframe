@@ -796,6 +796,26 @@ class CaptureHelpersTest(unittest.TestCase):
         self.assertEqual(device.open_control('settings',['MODAL']),present)
         self.assertEqual(device.tap.call_count,1)
 
+    def test_waits_for_project_focus_before_sending_any_keys(self):
+        pending = '<hierarchy><node class="android.widget.EditText" focused="false"/></hierarchy>'
+        focused = ('<hierarchy><node class="android.widget.EditText" content-desc="프로젝트 이름" '
+                   'focused="true" text="새 프로젝트"/></hierarchy>')
+        device = Mock()
+        device.dump.side_effect = [pending, focused, focused.replace('새 프로젝트', 'QA')]
+        with patch.object(qa.time, 'sleep'):
+            self.assertTrue(qa.replace_focused_input(device, 'QA')['inputExactlySet'])
+        self.assertEqual([c[0] for c in device.mock_calls], ['dump', 'dump', 'shell', 'shell', 'shell', 'dump'])
+
+    def test_no_keyboard_events_without_project_focus(self):
+        for field, reads in [('<node class="android.widget.EditText" focused="false"/>', 4),
+                             ('<node class="android.widget.EditText" focused="true" content-desc="목표 기록 수"/>', 1)]:
+            device = Mock()
+            device.dump.return_value = '<hierarchy>' + field + '</hierarchy>'
+            with self.subTest(field=field), patch.object(qa.time, 'sleep'), self.assertRaisesRegex(RuntimeError, 'not focused'):
+                qa.replace_focused_input(device, 'QA')
+            self.assertEqual(device.dump.call_count, reads)
+            device.shell.assert_not_called()
+
     def test_focused_input_is_cleared_with_move_end_and_forty_delete_events(self):
         initial='<hierarchy><node class="android.widget.EditText" focused="true" text="새 프로젝트"/></hierarchy>'
         exact='<hierarchy><node class="android.widget.EditText" focused="true" text="QA_keyboard_large_font"/></hierarchy>'
@@ -893,6 +913,21 @@ class CaptureHelpersTest(unittest.TestCase):
         old='<hierarchy><node text="3 / 100 · 0.3초" bounds="[162,162][558,232]"/><node text="프로젝트 4번째 사진" bounds="[282,190][437,224]"/></hierarchy>'
         with self.assertRaisesRegex(RuntimeError, "Camera hint overlaps project progress"):qa.camera_header_evidence(old)
         self.assertTrue(qa.camera_header_evidence(old.replace('[282,190][437,224]','[282,240][437,274]'))['disjoint'])
+
+    def test_tablet_swipe_starts_outside_enabled_quality_button(self):
+        device = qa.Device()
+        device.dump = Mock(return_value=(
+            f'<hierarchy><node scrollable="true" package="{qa.PACKAGE}" bounds="[0,36][1200,1716]">'
+            '<node clickable="true" enabled="true" content-desc="기본 화질, 720p" bounds="[122,1242][1079,1534]"/>'
+            '</node></hierarchy>'))
+        device.shell = Mock()
+        with patch.object(qa.time, 'sleep'):
+            self.assertTrue(device.scroll_down())
+            self.assertTrue(device.scroll_down(reverse=True))
+        x = device.shell.call_args_list[0].args[2]
+        self.assertTrue(0 < x < 122 or 1079 <= x < 1200)
+        self.assertEqual(device.shell.call_args_list[0].args, ('input', 'swipe', x, 1464, x, 456, 350))
+        self.assertEqual(device.shell.call_args_list[1].args, ('input', 'swipe', 600, 456, 600, 1464, 350))
 
     def test_no_scrollable_content_never_swipes_a_dismissing_modal_backdrop(self):
         device=qa.Device();device.dump=Mock(return_value='<hierarchy><node clickable="true" bounds="[0,0][720,1600]"/></hierarchy>');device.shell=Mock()
@@ -2245,6 +2280,27 @@ class ImeVisibilityTest(unittest.TestCase):
 
 
 class FreshHierarchyTest(unittest.TestCase):
+    @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='28')
+    def test_android9_reconnects_only_for_an_explicit_first_read_failure_before_any_action(self):
+        failed = ('BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: '
+                  'BODY_FRAME_QA_NO_ROOT_BEFORE_ACTION')
+        label = '전체 수치 기록 보기'
+        device = qa.Device()
+        device.native_hierarchy_jar = '/data/local/tmp/qa.jar'
+        with patch.object(qa.time, 'sleep'), patch.object(device, '_dump_once', side_effect=[
+                RuntimeError(failed), '<hierarchy/>']) as read:
+            self.assertEqual(device.dump(click_label=label), '<hierarchy/>')
+            self.assertEqual([c.args for c in read.call_args_list], [(label,), (label,)])
+        for error, limit in [(RuntimeError(failed), 2), (qa.AdbTransportError(failed), 1),
+                             (RuntimeError(failed + '\nBODY_FRAME_QA_HIERARCHY_CLICKED'), 1),
+                             (RuntimeError(failed + '\nBODY_FRAME_QA_HIERARCHY_DISCONNECT_FAILED'), 1),
+                             (RuntimeError('Ambiguous exact-label accessibility targets'), 1)]:
+            with self.subTest(error=error), patch.object(qa.time, 'sleep'), \
+                    patch.object(device, '_dump_once', side_effect=error) as read:
+                with self.assertRaises(RuntimeError):
+                    device.dump(click_label=label)
+                self.assertEqual(read.call_count, limit)
+
     @patch.dict(qa.os.environ, EXPECTED_ANDROID_SDK='28')
     def test_android9_transient_root_loss_can_recover_but_never_replays_a_click(self):
         timeout = RuntimeError('BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: '
