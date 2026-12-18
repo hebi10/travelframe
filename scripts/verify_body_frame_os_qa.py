@@ -383,7 +383,7 @@ def stage13_verifier():
     return verifier
 
 
-def check_root_timeout(data, manifest, profile, source, device):
+def check_read_only_hierarchy_failure(data, manifest, profile, source, device):
     c7 = stage13_verifier()
     rows, problems = manifest["captures"], []
     c7.inspect_capture_matrix(profile, rows, problems)
@@ -396,14 +396,19 @@ def check_root_timeout(data, manifest, profile, source, device):
     digest = hashlib.sha256(jar.read_bytes()).hexdigest()
     require(manifest["hierarchyBackend"]["backend"] == "native-no-idle"
             and manifest["hierarchyBackend"]["jarSha256"] == digest, "Unverified hierarchy helper")
-    timeout = "java.io.IOException: No refreshed visible active-window root within 8 seconds"
+    if device["sdk"] == 28:
+        message = "java.io.IOException: No refreshed visible active-window root within 8 seconds"
+        methods = ("freshRoot", "snapshot", "main")
+    else:  # Only API 29 can reach this branch in retry_emulator.
+        message = "java.io.IOException: No refreshed nodes in the active window"
+        methods = ("snapshot", "main")
     # Only the one-argument snapshot command can match. Clicks, ambiguous acknowledgements
     # and additional exceptions (including disconnect failures) must stop the job.
     error = (r"adb \('shell', 'env CLASSPATH=/data/local/tmp/body-frame-qa-hierarchy-" + digest[:16]
              + r"\.jar app_process /system/bin BodyFrameQaHierarchy /data/local/tmp/body-frame-qa-[a-f0-9]{32}\.xml'\)"
-             + r" exited 1: BODY_FRAME_QA_HIERARCHY_FAILED " + re.escape(timeout + "\n" + timeout)
+             + r" exited 1: BODY_FRAME_QA_HIERARCHY_FAILED " + re.escape(message + "\n" + message)
              + "".join(r"\n\tat BodyFrameQaHierarchy\." + method + r"\(BodyFrameQaHierarchy\.java:\d+\)"
-                       for method in ("freshRoot", "snapshot", "main"))
+                       for method in methods)
              + r"\n\tat com\.android\.internal\.os\.RuntimeInit\.nativeFinishInit\(Native Method\)"
              + r"\n\tat com\.android\.internal\.os\.RuntimeInit\.main\(RuntimeInit\.java:\d+\)")
     for row in rows:
@@ -416,7 +421,7 @@ def check_root_timeout(data, manifest, profile, source, device):
                     and (folder / (name + ".failure.png")).read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
                     and any(node.get("package") == c7.PACKAGE for node in
                             ET.parse(folder / (name + ".failure.xml")).iter("node")),
-                    "Expected a read-only active-window root timeout in the QA app")
+                    "Expected a recognized read-only hierarchy failure in the QA app")
         else:
             require(row["status"] == "captured" and row["pixelEvidenceValid"] is True and "error" not in row
                     and re.search(r"(?:^|\s)" + re.escape(c7.PACKAGE) + "/", row["foreground"]),
@@ -515,7 +520,7 @@ def retry_emulator(scope, sdk, source, sha):
     else:
         require(all(p.name in files or re.fullmatch(r"(?:wifi|connectivity)-before-app(?:-\d\d)?\.txt", p.name)
                     for p in pre.iterdir()), "Unexpected preflight evidence")
-        require((sdk, stage) in ((28, "stage13"), (29, "stage6")) and data in paths
+        require((sdk, stage) in ((28, "stage13"), (29, "stage13"), (29, "stage6")) and data in paths
                 and check["status"] == "PASS" and "error" not in check and check["verifiedBeforeAppLaunch"] is True
                 and check["activeDefaultNetwork"] == "none" and check["wifiEnabled"] is False
                 and check["wifiServiceDisabled"] is True and check["noCurrentNetworks"] is True
@@ -528,9 +533,9 @@ def retry_emulator(scope, sdk, source, sha):
         require(manifest["apkSha256"] == sha and "cleanupError" not in manifest and "error" not in manifest
                 and logs.strip() and not re.search(r"(?:Process: |ANR in |Fatal signal[^\n]*)com\.haebi\.photoguide", logs),
                 "Unverified APK, logcat or unrelated app failure")
-        if sdk == 28:
+        if stage == "stage13":
             require("fatalError" not in manifest, "Stage 13 fatal error")
-            check_root_timeout(data, manifest, profile, source, device)
+            check_read_only_hierarchy_failure(data, manifest, profile, source, device)
         else:
             check_settings_oom(data, manifest, profile, logs)
 

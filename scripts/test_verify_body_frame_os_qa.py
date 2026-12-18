@@ -638,7 +638,13 @@ class EmulatorRetryTest(unittest.TestCase):
         self.assertTrue((self.archive / self.scope / "logcat.txt").is_file())
 
     def test_stage13_accepts_only_read_only_snapshot_timeout_after_every_case(self):
-        self.fixture("stage13-tablet-600dp", 28)
+        self.check_stage13_read_only_failure(28)
+
+    def test_stage13_accepts_only_read_only_empty_snapshot_on_android_10(self):
+        self.check_stage13_read_only_failure(29)
+
+    def check_stage13_read_only_failure(self, sdk):
+        self.fixture("stage13-tablet-600dp", sdk)
         cases = audit.stage13_verifier().EXPECTED_BY_VARIANT
         data = self.root / self.profile
         tools = self.root / "host-tools/hierarchy"
@@ -659,6 +665,10 @@ class EmulatorRetryTest(unittest.TestCase):
                  "\tat BodyFrameQaHierarchy.main(BodyFrameQaHierarchy.java:78)\n"
                  "\tat com.android.internal.os.RuntimeInit.nativeFinishInit(Native Method)\n"
                  "\tat com.android.internal.os.RuntimeInit.main(RuntimeInit.java:340)")
+        if sdk == 29:
+            error = error.replace("No refreshed visible active-window root within 8 seconds",
+                                  "No refreshed nodes in the active window").replace(
+                "\tat BodyFrameQaHierarchy.freshRoot(BodyFrameQaHierarchy.java:231)\n", "")
         rows[0] = dict(profile=self.profile, variant=rows[0]["variant"], screen=rows[0]["screen"], status="failed", error=error)
         for row in rows:
             folder = data / row["variant"]
@@ -679,7 +689,7 @@ class EmulatorRetryTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.retry()
         for candidate in [error.replace(".xml'", ".xml --click-label confirm'"), error + "\nBODY_FRAME_QA_HIERARCHY_CLICKED",
-                          error.replace("freshRoot", "acquireClick"), error]:
+                          error.replace("snapshot", "acquireClick"), error.replace("No refreshed", "Unexpected"), error]:
             rows[0]["error"] = candidate
             path.write_text(json.dumps(manifest))
             (data / rows[0]["variant"] / (rows[0]["screen"] + ".json")).write_text(json.dumps(rows[0]))
