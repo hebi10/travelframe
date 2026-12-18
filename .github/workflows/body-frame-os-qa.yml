@@ -120,11 +120,17 @@ jobs:
             core.setOutput('native_run_id', String(runId));
             core.setOutput('native_run_attempt', String(run.run_attempt));
       - uses: actions/download-artifact@v4
-        with:
+        id: download_apk
+        continue-on-error: true
+        with: &selected_apk
           name: body-frame-native-qa-apk
           path: artifacts/apk
           run-id: ${{ steps.selected.outputs.native_run_id }}
           github-token: ${{ github.token }}
+      - name: Retry QA APK download once
+        if: steps.download_apk.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with: *selected_apk
       - uses: actions/download-artifact@v4
         with:
           name: body-frame-ui-r05-visual-${{ steps.selected.outputs.native_run_id }}
@@ -223,12 +229,22 @@ jobs:
       SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
+      - &download_apk
+        id: download_apk
+        if: needs.prepare.result == 'success'
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with: &verified_apk
           name: body-frame-native-qa-apk
           path: artifacts/apk
           run-id: ${{ needs.prepare.outputs.native_run_id }}
           github-token: ${{ github.token }}
+      - &retry_apk
+        id: retry_apk
+        name: Retry QA APK download once
+        if: steps.download_apk.outcome == 'failure'
+        uses: actions/download-artifact@v4
+        with: *verified_apk
       - name: Verify source and APK
         run: |
           set -euo pipefail
@@ -440,12 +456,8 @@ jobs:
       SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: body-frame-native-qa-apk
-          path: artifacts/apk
-          run-id: ${{ needs.prepare.outputs.native_run_id }}
-          github-token: ${{ github.token }}
+      - *download_apk
+      - *retry_apk
       - name: Verify source and APK
         run: |
           set -euo pipefail
@@ -520,12 +532,8 @@ jobs:
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: body-frame-native-qa-apk
-          path: artifacts/apk
-          run-id: ${{ needs.prepare.outputs.native_run_id }}
-          github-token: ${{ github.token }}
+      - *download_apk
+      - *retry_apk
       - uses: actions/download-artifact@v4
         with:
           name: os-qa-stage13-${{ matrix.api }}-phone-360dp-${{ github.run_id }}-${{ github.run_attempt }}
@@ -587,12 +595,8 @@ jobs:
       SYSTEM_IMAGE_TARGET: ${{ matrix.api == '27' && 'default' || 'google_apis' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: body-frame-native-qa-apk
-          path: artifacts/apk
-          run-id: ${{ needs.prepare.outputs.native_run_id }}
-          github-token: ${{ github.token }}
+      - *download_apk
+      - *retry_apk
       - name: Verify exact source and APK
         run: |
           set -euo pipefail
@@ -669,12 +673,8 @@ jobs:
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: body-frame-native-qa-apk
-          path: artifacts/apk
-          run-id: ${{ needs.prepare.outputs.native_run_id }}
-          github-token: ${{ github.token }}
+      - *download_apk
+      - *retry_apk
       - uses: actions/download-artifact@v4
         with:
           name: os-qa-video-${{ matrix.api }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -716,17 +716,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         if: needs.prepare.result == 'success'
-      - uses: actions/download-artifact@v4
-        if: needs.prepare.result == 'success'
-        with:
-          name: body-frame-native-qa-apk
-          path: artifacts/apk
-          run-id: ${{ needs.prepare.outputs.native_run_id }}
-          github-token: ${{ github.token }}
+      - *download_apk
+      - *retry_apk
       - name: Fail closed on any missing job, artifact, changed main or changed APK
         if: always()
         uses: actions/github-script@v7
         env:
+          APK_DOWNLOAD_FAILED: ${{ steps.download_apk.outcome != 'success' && steps.retry_apk.outcome != 'success' }}
           EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
           EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
           NATIVE_RUN_ID: ${{ needs.prepare.outputs.native_run_id }}
@@ -758,6 +754,7 @@ jobs:
               ]
             };
             try {
+              if (process.env.APK_DOWNLOAD_FAILED === 'true') report.problems.push('Aggregator APK download did not succeed');
               const needs = JSON.parse(process.env.JOB_RESULTS || '{}');
               for (const key of ['prepare','capture','stage13','visual','video','video_verify']) {
                 if (!needs[key] || needs[key].result !== 'success') report.problems.push('Job group not successful: ' + key);

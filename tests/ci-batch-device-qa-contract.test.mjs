@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { load } from "js-yaml";
 
 const read = (name) => readFileSync(name, "utf8");
 const device = read(".github/workflows/body-frame-device-qa.yml");
@@ -42,6 +43,38 @@ test("signed release requires the actual successful nine-job native QA on exact 
     "UI-R05 native MP4 export", "UI-R05 independent MP4 hash"
   ]) {
     assert.ok(release.includes(job), "missing release-required job: " + job);
+  }
+});
+
+test("OS QA retries only the selected APK download once before mandatory hash verification", () => {
+  const { jobs } = load(osQa);
+  for (const job of ["prepare", "capture", "stage13", "visual", "video", "video_verify", "aggregate"]) {
+    const { steps } = jobs[job];
+    const downloads = steps.filter(step => step.with?.name === "body-frame-native-qa-apk");
+    assert.equal(downloads.length, 2, job);
+    const [first, retry] = downloads;
+    assert.equal(first.uses, "actions/download-artifact@v4");
+    assert.equal(first.if, job === "prepare" ? undefined : "needs.prepare.result == 'success'");
+    assert.equal(first.with.path, "artifacts/apk");
+    assert.equal(first.with["run-id"], job === "prepare"
+      ? "${{ steps.selected.outputs.native_run_id }}" : "${{ needs.prepare.outputs.native_run_id }}");
+    assert.deepEqual(steps.filter(step => step["continue-on-error"]), [first], job);
+    assert.equal(steps.indexOf(retry), steps.indexOf(first) + 1);
+    assert.equal(retry.if, `steps.${first.id}.outcome == 'failure'`);
+    assert.equal(retry.uses, first.uses);
+    assert.deepEqual(retry.with, first.with);
+    const later = steps.slice(steps.indexOf(retry) + 1);
+    if (job === "aggregate") {
+      const audit = later.find(step => step.uses === "actions/github-script@v7");
+      assert.equal(audit.env.APK_DOWNLOAD_FAILED,
+        "${{ steps.download_apk.outcome != 'success' && steps.retry_apk.outcome != 'success' }}");
+      assert.ok(audit.with.script.includes("if (process.env.APK_DOWNLOAD_FAILED === 'true') report.problems.push("));
+      assert.ok(audit.with.script.includes("if (actualApk !== apkSha) report.problems.push("));
+    } else {
+      const verify = later.find(step => step.run);
+      assert.equal(verify.if, undefined);
+      assert.ok(verify.run.includes('"$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -'), job);
+    }
   }
 });
 

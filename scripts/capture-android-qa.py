@@ -454,23 +454,31 @@ class Device:
         return record
 
     def dump(self,click_label=None):
-        if click_label is not None or not self.native_hierarchy_jar:
+        if not self.native_hierarchy_jar:
             return self._dump_once(click_label)
         # Android 9 can lose the active root across successive modal observations.
         # Each read starts a new connection and uses a unique path. Never replay actions.
-        marker = 'BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
-        retries = 3 if os.environ.get('EXPECTED_ANDROID_SDK') == '28' else 1
+        android9 = os.environ.get('EXPECTED_ANDROID_SDK') == '28'
+        if click_label is not None:
+            # This distinct error is only emitted before the first snapshot, never
+            # after a reveal, a click, or an ambiguous acknowledgement.
+            marker = 'BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: BODY_FRAME_QA_NO_ROOT_BEFORE_ACTION'
+            retries = 1 if android9 else 0
+        else:
+            marker = 'BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds'
+            retries = 3 if android9 else 1
         for attempt in range(retries):
             try:
-                return self._dump_once(None)
+                return self._dump_once(click_label)
             except RuntimeError as error:
                 if (isinstance(error, AdbTransportError) or marker not in str(error)
+                        or 'BODY_FRAME_QA_HIERARCHY_CLICKED' in str(error)
                         or 'BODY_FRAME_QA_HIERARCHY_DISCONNECT_FAILED' in str(error)):
                     raise
                 print(f'Fresh hierarchy unavailable at observation {self.hierarchy_sequence}; '
-                      f'reconnecting for read-only dump {attempt + 1}/{retries}', flush=True)
+                      f'reconnecting for initial read {attempt + 1}/{retries}', flush=True)
                 time.sleep(0.5 * (attempt + 1))
-        return self._dump_once(None)
+        return self._dump_once(click_label)
 
     def _dump_once(self,click_label):
         self.hierarchy_sequence+=1
@@ -652,14 +660,27 @@ class Device:
         for node in root.iter('node'):
             if node.get('scrollable')=='true' and node.get('package')==PACKAGE:
                 coords=list(map(int,re.findall(r'\d+',node.get('bounds',''))))
-                if len(coords)==4 and coords[3]>coords[1]: areas.append(coords)
+                if len(coords)==4 and coords[2]>coords[0] and coords[3]>coords[1]:
+                    area = (coords[2] - coords[0]) * (coords[3] - coords[1])
+                    areas.append((area, coords, node))
         if areas:
-            x1,y1,x2,y2=max(areas,key=lambda b:(b[2]-b[0])*(b[3]-b[1]))
+            _, (x1,y1,x2,y2), container = max(areas, key=lambda item: item[0])
         else:
             return False  # Never turn a missing/clipped footer into a swipe on its dismissing backdrop.
-        x=(x1+x2)//2
         start=int(y1+(y2-y1)*.85);end=int(y1+(y2-y1)*.25)
         if reverse:start,end=end,start
+        # A dropped swipe can open the setting under its first touch. Prefer
+        # the centre, then an inset gutter within the same scrollable view.
+        blocked = []
+        for child in container.iter('node'):
+            if child.get('clickable') != 'true' or child.get('enabled') == 'false': continue
+            bounds = list(map(int, re.findall(r'-?\d+', child.get('bounds', ''))))
+            if len(bounds) == 4 and bounds[1] <= start < bounds[3]:
+                blocked.append((bounds[0], bounds[2]))
+        centre = (x1 + x2) // 2
+        inset = max(1, (x2 - x1) // 15)
+        x = next((p for p in (centre, x1 + inset, x2 - inset)
+                  if x1 < p < x2 and not any(left <= p < right for left, right in blocked)), centre)
         self.last_scroll_gesture=dict(x=x,startY=start,endY=end,durationMs=350,scrollBounds=[x1,y1,x2,y2])
         self.shell('input','swipe',x,start,x,end,350)
         time.sleep(.5)
@@ -1566,9 +1587,17 @@ def replace_focused_input(device,value):
     def focused_value(xml):
         for node in ET.fromstring(xml).iter('node'):
             if node.get('class')=='android.widget.EditText' and node.get('focused')=='true':
+                if node.get('content-desc') not in (None, '', '프로젝트 이름'):
+                    raise RuntimeError('Expected project EditText is not focused')
                 return node.get('text','')
+        return None
+    # The IME and accessibility focus can arrive on different frames.
+    # Poll only before the first key event, never replay a partial edit.
+    for attempt in range(4):
+        if focused_value(device.dump()) is not None: break
+        if attempt < 3: time.sleep(.25)
+    else:
         raise RuntimeError('Expected project EditText is not focused')
-    focused_value(device.dump())
     device.shell('input','keyevent','KEYCODE_MOVE_END')
     device.shell('input','keyevent',*(['KEYCODE_DEL']*40))
     # A single long key burst can expire in InputDispatcher on slower emulators.
@@ -1577,6 +1606,7 @@ def replace_focused_input(device,value):
         device.shell('input', 'text', value[start:start + 4])
     for attempt in range(3):
         actual=focused_value(device.dump())
+        if actual is None: raise RuntimeError('Expected project EditText is not focused')
         if actual==value:return dict(inputExactlySet=True,value=value)
         if attempt<2:time.sleep(.2)
     raise RuntimeError(f'Project input did not exactly match the requested synthetic name: {actual!r}')
