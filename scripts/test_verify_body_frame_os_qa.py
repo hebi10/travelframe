@@ -503,6 +503,195 @@ class FixedEvidenceCoverageTest(unittest.TestCase):
                 audit.verify_source_reports(visual, video, native, mp4, source, apk)
 
 
+class EmulatorRetryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.workspace = Path(tmp.name).resolve()
+        self.artifacts = self.workspace / "artifacts"
+        self.apk = self.artifacts / "apk/app-qaRelease.apk"
+        self.apk.parent.mkdir(parents=True)
+        self.apk.write_bytes(b"verified APK")
+        self.source = "a" * 40
+        self.sha = hashlib.sha256(self.apk.read_bytes()).hexdigest()
+        self.enterContext(patch.object(Path, "cwd", return_value=self.workspace))
+        self.env = self.enterContext(patch.dict(audit.os.environ, GITHUB_ACTIONS="true",
+            RUNNER_ENVIRONMENT="github-hosted", GITHUB_WORKSPACE=str(self.workspace), GITHUB_SHA=self.source))
+
+    def fixture(self, scope, sdk, passed=True):
+        self.scope, self.sdk = scope, sdk
+        self.env["EXPECTED_ANDROID_SDK"] = str(sdk)
+        self.archive = self.artifacts / "failed-emulators" / scope
+        self.profile = "phone-412dp" if scope == "video" else scope.split("-", 1)[1]
+        self.root = self.artifacts / ("video" if scope == "video" else
+                                     "stage13" if scope.startswith("stage13-") else "capture/parts")
+        self.pre = self.root / (scope + "-preflight" if self.root.name == "parts" else "preflight")
+        self.pre.mkdir(parents=True)
+        if self.root.name != "parts":
+            (self.pre / "system-image-request.txt").write_text(
+                f"requested_system_image=system-images;android-{sdk};google_apis;x86_64\n")
+        width, height, dpi = {**audit.STAGE6_GEOMETRY, **audit.NATIVE_GEOMETRY}[self.profile]
+        display = dict(status="PASS", androidSdk=sdk, qemu=True, deviceCount=1, profile=self.profile,
+                       physicalPixels=[width, height], effectivePixels=[width, height],
+                       physicalDensityDpi=dpi, effectiveDensityDpi=dpi, originalScreencap=dict(width=width, height=height))
+        (self.pre / "display-preflight.json").write_text(json.dumps(display))
+        (self.pre / "device-fingerprint.txt").write_text("fingerprint\n")
+        (self.pre / "google-play-services-packages.txt").write_text("package:com.google.android.gms\n")
+        pipe = "adb ('shell', 'settings get global wifi_on') exited 224: cmd: Failure calling service settings: Broken pipe (32)"
+        radio = dict(status="COMMANDS_COMPLETE", androidSdk=sdk, events=[
+            dict(stage="after-radio-commands", wifiOn="0" if passed else {"unavailable": pipe})])
+        (self.pre / "radio-preflight").mkdir()
+        (self.pre / "radio-preflight/radio-preparation.json").write_text(json.dumps(radio))
+        self.device = dict(sdk=sdk, release="9" if sdk == 28 else "10", buildFingerprint="fingerprint")
+        self.check = dict(sourceCommit=self.source, apkSha256=self.sha, androidDevice=self.device,
+                          radioPreparation=radio, networkAttempts=[], wifiReassertions=[])
+        if passed:
+            inspection = {key: True for key in audit.OFFLINE_CHECKS}
+            self.check.update(status="PASS", verifiedBeforeAppLaunch=True, activeDefaultNetwork="none",
+                              wifiEnabled=False, wifiServiceDisabled=True, noCurrentNetworks=True,
+                              networkStableObservations=2, mobileDataSettingStatus="off",
+                              networkAttempts=[dict(inspection=inspection)] * 2)
+        else:
+            self.check.update(status="FAIL", activeDefaultNetwork="unverified", error=pipe)
+        self.check_path = self.pre / "emulator-preflight.json"
+        self.check_path.write_text(json.dumps(self.check))
+
+    def retry(self):
+        audit.retry_emulator(self.scope, self.sdk, self.source, self.sha)
+
+    def test_prelaunch_pipe_preserves_original_and_never_replaces_an_archive(self):
+        self.fixture("stage13-tablet-750dp", 29, False)
+        self.retry()
+        self.assertEqual(list(self.pre.iterdir()), [self.pre / "system-image-request.txt"])
+        original = self.archive / "preflight/emulator-preflight.json"
+        self.assertEqual(audit.load_json(original), self.check)
+        self.assertEqual((self.archive / "preflight/system-image-request.txt").read_bytes(),
+                         (self.pre / "system-image-request.txt").read_bytes())
+        with self.assertRaises((ValueError, OSError)):
+            self.retry()
+        self.assertEqual(audit.load_json(original), self.check)
+
+    def test_wrong_origin_unrelated_errors_and_existing_or_unsafe_paths_never_move(self):
+        self.fixture("video", 29, False)
+        for change in [dict(apkSha256="c" * 64), dict(sourceCommit="d" * 40), dict(verifiedBeforeAppLaunch=True),
+                       dict(error=self.check["error"].replace("224", "1")), dict(networkAttempts=[{}])]:
+            self.check_path.write_text(json.dumps(dict(self.check, **change)))
+            with self.assertRaises(ValueError):
+                self.retry()
+        self.check_path.write_text(json.dumps(self.check))
+        with patch.dict(self.env, GITHUB_ACTIONS="false"), self.assertRaises(ValueError):
+            self.retry()
+        with self.assertRaises(ValueError):
+            audit.retry_emulator("../video", 29, self.source, self.sha)
+        self.archive.mkdir(parents=True)
+        with self.assertRaises((ValueError, OSError)):
+            self.retry()
+        self.assertTrue(self.check_path.is_file())
+        self.assertFalse(any(self.archive.iterdir()))
+
+    def test_broken_pipe_after_capture_or_with_foreign_files_is_rejected(self):
+        self.fixture("native-mobile", 29, False)
+        (self.root / self.scope).mkdir()
+        with self.assertRaises(ValueError):
+            self.retry()
+        self.assertFalse(self.archive.exists())
+
+    def test_preflight_refuses_changed_apk_or_linked_evidence(self):
+        self.fixture("stage6-tablet-750dp", 29, False)
+        self.apk.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.retry()
+        self.apk.write_bytes(b"verified APK")
+        (self.pre / "foreign").symlink_to(self.apk)
+        with self.assertRaises(ValueError):
+            self.retry()
+        self.assertTrue(self.check_path.is_file())
+        self.assertFalse(self.archive.exists())
+
+    def test_stage6_requires_zero_frames_and_system_server_settings_provider_oom(self):
+        self.fixture("stage6-phone-360dp", 29)
+        data = self.root / self.scope
+        data.mkdir()
+        other = self.root / "native-tablet"
+        other.mkdir()
+        manifest = dict(package="com.haebi.photoguide", scenario="visual", selectedProfile=self.profile,
+                        apkSha256=self.sha, captures=[], captured=0, failed=0,
+                        fatalError="adb ('shell', 'am force-stop com.haebi.photoguide') exited 224: cmd: Failure calling service activity: Broken pipe (32)")
+        log = ("12-18 03:38:57.546  1897  2002 W system_server: Throwing OutOfMemoryError\n"
+               "12-18 03:38:57.810  1897  2002 E AndroidRuntime: *** FATAL EXCEPTION IN SYSTEM PROCESS: SettingsProvider\n"
+               "12-18 03:38:57.810  1897  2002 E AndroidRuntime: java.lang.OutOfMemoryError: Failed to allocate\n")
+        for change, logs in [({}, log.replace("SettingsProvider", "other")), (dict(captured=1), log),
+                             (dict(diagnosticErrors={"logcat": "unrelated"}), log),
+                             (dict(package="other"), log), ({}, log + "ANR in com.haebi.photoguide")]:
+            (data / "capture-manifest.json").write_text(json.dumps(dict(manifest, **change)))
+            (data / "logcat.txt").write_text(logs)
+            with self.assertRaises(ValueError):
+                self.retry()
+        (data / "logcat.txt").write_text(log)
+        self.check_path.write_text(json.dumps(dict(self.check, networkStableObservations=1)))
+        with self.assertRaises(ValueError):
+            self.retry()
+        self.check_path.write_text(json.dumps(self.check))
+        self.retry()
+        self.assertTrue(other.is_dir())
+        self.assertFalse(data.exists())
+        self.assertTrue((self.archive / self.scope / "logcat.txt").is_file())
+
+    def test_stage13_accepts_only_read_only_snapshot_timeout_after_every_case(self):
+        self.fixture("stage13-tablet-600dp", 28)
+        cases = audit.stage13_verifier().EXPECTED_BY_VARIANT
+        data = self.root / self.profile
+        tools = self.root / "host-tools/hierarchy"
+        tools.mkdir(parents=True)
+        jar = tools / "body-frame-qa-hierarchy.jar"
+        jar.write_bytes(b"hierarchy")
+        digest = hashlib.sha256(jar.read_bytes()).hexdigest()
+        png = valid_png(900, 1600)
+        rows = [dict(profile=self.profile, variant=v, screen=s, status="captured", pixelEvidenceValid=True,
+                     width=900, height=1600, sha256=hashlib.sha256(png).hexdigest(),
+                     foreground="com.haebi.photoguide/.MainActivity") for v, screens in cases.items() for s in screens]
+        error = (f"adb ('shell', 'env CLASSPATH=/data/local/tmp/body-frame-qa-hierarchy-{digest[:16]}.jar app_process "
+                 "/system/bin BodyFrameQaHierarchy /data/local/tmp/body-frame-qa-" + "0" * 32 + ".xml') exited 1: "
+                 "BODY_FRAME_QA_HIERARCHY_FAILED java.io.IOException: No refreshed visible active-window root within 8 seconds\n"
+                 "java.io.IOException: No refreshed visible active-window root within 8 seconds\n"
+                 "\tat BodyFrameQaHierarchy.freshRoot(BodyFrameQaHierarchy.java:231)\n"
+                 "\tat BodyFrameQaHierarchy.snapshot(BodyFrameQaHierarchy.java:156)\n"
+                 "\tat BodyFrameQaHierarchy.main(BodyFrameQaHierarchy.java:78)\n"
+                 "\tat com.android.internal.os.RuntimeInit.nativeFinishInit(Native Method)\n"
+                 "\tat com.android.internal.os.RuntimeInit.main(RuntimeInit.java:340)")
+        rows[0] = dict(profile=self.profile, variant=rows[0]["variant"], screen=rows[0]["screen"], status="failed", error=error)
+        for row in rows:
+            folder = data / row["variant"]
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / (row["screen"] + ".json")).write_text(json.dumps(row))
+            stem = row["screen"] + (".failure" if row["status"] == "failed" else "")
+            (folder / (stem + ".png")).write_bytes(png)
+            (folder / (stem + ".xml")).write_text('<hierarchy><node package="com.haebi.photoguide"/></hierarchy>')
+        manifest = dict(sourceCommit=self.source, prHeadCommit=self.source, androidDevice=self.device,
+                        apkSha256=self.sha, profile=self.profile, passed=175, failed=1, captures=rows,
+                        hierarchyBackend=dict(backend="native-no-idle", jarSha256=digest), captureMatrix=list(cases))
+        (data / "logcat.txt").write_text("healthy")
+        path = data / "capture-manifest.json"
+        self.enterContext(patch.object(audit, "decode_png"))
+        for change in [dict(captures=rows[:-1]), dict(captures=rows[:-1] + [rows[1]]), dict(fatalError="unrelated"),
+                       dict(failed=2), dict(prHeadCommit="d" * 40)]:
+            path.write_text(json.dumps(dict(manifest, **change)))
+            with self.assertRaises(ValueError):
+                self.retry()
+        for candidate in [error.replace(".xml'", ".xml --click-label confirm'"), error + "\nBODY_FRAME_QA_HIERARCHY_CLICKED",
+                          error.replace("freshRoot", "acquireClick"), error]:
+            rows[0]["error"] = candidate
+            path.write_text(json.dumps(manifest))
+            (data / rows[0]["variant"] / (rows[0]["screen"] + ".json")).write_text(json.dumps(rows[0]))
+            if candidate == error:
+                self.retry()
+            else:
+                with self.assertRaises(ValueError):
+                    self.retry()
+        self.assertTrue((self.archive / self.profile / "capture-manifest.json").is_file())
+        self.assertTrue((self.archive / "host-tools/hierarchy/body-frame-qa-hierarchy.jar").is_file())
+
+
 NODE_AGGREGATE_HARNESS = r"""
 const realFs = require('fs');
 const input = JSON.parse(realFs.readFileSync(0, 'utf8'));
