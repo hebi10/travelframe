@@ -34,7 +34,7 @@ for (const snippet of [
   "contentFit=\"contain\"",
   "styles.heroCard",
   'router.push("/video-library")',
-  'router.push("/video-create")'
+  'router.push({ pathname: "/video-create", params: { projectId: target.id } })'
 ]) {
   assert.ok(home.includes(snippet), "video home visual hierarchy contract: " + snippet);
 }
@@ -90,7 +90,9 @@ for (const snippet of [
   "saveAppSettings(",
   'setActiveSetting("fontStyle")',
   'setActiveSetting("fontSize")',
-  'router.push("/advanced-settings")'
+  'pathname: "/advanced-settings"',
+  'initialSection: "camera"',
+  'initialSection: "backup"'
 ]) {
   assert.ok(settings.includes(snippet), "settings state/compatibility contract: " + snippet);
 }

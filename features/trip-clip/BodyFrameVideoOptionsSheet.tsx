@@ -45,10 +45,10 @@ const titles = {
   music: "배경음악"
 };
 
-const overlayPositions: Array<{
+const overlayPositions: {
   value: BodyFrameVideoOverlayPosition;
   label: string;
-}> = [
+}[] = [
   { value: "top-left", label: "좌측 상단" },
   { value: "top-right", label: "우측 상단" },
   { value: "bottom-left", label: "좌측 하단" },
@@ -98,7 +98,7 @@ export function BodyFrameVideoOptionsSheet({
           onPress={onCancel}
         />
         <View
-          style={[styles.sheet, { backgroundColor: palette.surface, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}
+          style={[styles.sheet, { backgroundColor: palette.surfaceElevated, borderColor: palette.line, paddingBottom: Math.max(insets.bottom, 16) }]}
           accessibilityViewIsModal
         >
           <BodyFrameSheetHandle />
@@ -372,7 +372,7 @@ const styles = StyleSheet.create({
   overlayChoiceGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   overlayChoice: {
     minWidth: "47%",
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     flexGrow: 1,
     alignItems: "center",
     justifyContent: "center",
@@ -388,8 +388,8 @@ const styles = StyleSheet.create({
     fontSize: 14
   },
   example: { fontSize: 12, lineHeight: 18 },
-  actions: { flexDirection: "row", gap: 12 },
-  action: { minHeight: bodyFrameDesign.minTouchSize, paddingHorizontal: 12, justifyContent: "center" },
+  actions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  action: { minHeight: bodyFrameDesign.primaryButtonHeight, minWidth: bodyFrameDesign.primaryButtonHeight, paddingHorizontal: 8, justifyContent: "center" },
   photoList: { flexGrow: 0, flexShrink: 1, minHeight: 0 },
   photoRow: { gap: 8 },
   photo: { width: "31%", aspectRatio: 3 / 4, borderWidth: bodyFrameDesign.borderWidth, borderRadius: bodyFrameDesign.cardRadius, overflow: "hidden", marginBottom: 8 },

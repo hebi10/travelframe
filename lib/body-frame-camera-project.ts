@@ -17,6 +17,10 @@ type PhotoLike = {
 const isPositiveSequence = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value > 0;
 
+// Give the longer label more room from 360dp at 150% scaling, keeping both actions visible.
+export const getProjectCreateConfirmFlex = (windowWidth: number, fontScale: number) =>
+  windowWidth / fontScale <= 240 ? 2.6 : 1.6;
+
 export const selectActiveBodyProject = <T extends BodyProjectLike>(
   projects: T[],
   lastActiveProjectId?: string | null
@@ -36,6 +40,17 @@ export const selectActiveBodyProject = <T extends BodyProjectLike>(
   }
 
   return availableProjects[0] ?? null;
+};
+
+// Only direct visits may fall back to the first active project.
+export const resolveCaptureProject = <T extends BodyProjectLike>(
+  projects: T[],
+  lastActiveProjectId: string | null,
+  requestedId?: string
+): T | null => {
+  if (!requestedId) return selectActiveBodyProject(projects, lastActiveProjectId);
+  if (requestedId !== lastActiveProjectId) return null;
+  return projects.find((project) => project.id === requestedId && !project.archived) ?? null;
 };
 
 export const getBodyProjectPhotos = <T extends PhotoLike>(

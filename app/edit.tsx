@@ -7,6 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  AppState,
+  BackHandler,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -32,13 +34,10 @@ import {
   typography
 } from "@/constants/app-theme";
 import type { GuideType } from "@/constants/camera-guides";
+import { isSameEditDraftSource, type PhotoEditDraft } from "@/lib/photo-edit-draft";
 import {
-  clearEditDraft,
-  getEditDraft,
-  isSameEditDraftSource,
-  saveEditDraft,
-  type PhotoEditDraft
-} from "@/lib/photo-edit-draft";
+  discardSessionDraft, hasPhotoEdits, readSessionDraft, saveSessionDraft, type EditDraftState
+} from "@/lib/photo-edit-session";
 import {
   defaultAppSettings,
   getAppSettings,
@@ -76,14 +75,6 @@ const ratios: PhotoRatioLabel[] = ["Original", "1:1", "3:4", "4:3", "4:5", "9:16
 const ratioDisplayLabel = (value: PhotoRatioLabel) =>
   value === "Original" ? "원본" : value;
 
-const getFallbackTransform = (ratio: PhotoRatioLabel): PhotoEditTransform => ({
-  ratioLabel: ratio,
-  translateX: 0,
-  translateY: 0,
-  scale: 1,
-  rotation: 0
-});
-
 const formatDraftTime = (value: string) =>
   new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul",
@@ -113,7 +104,11 @@ export default function EditScreen() {
   const [isSaving, setIsSaving] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [availableDraft, setAvailableDraft] = useState<PhotoEditDraft | null>(null);
-  const [showDraftPrompt, setShowDraftPrompt] = useState(false);
+  const [draftState, setDraftState] = useState<EditDraftState>("loading");
+  const showDraftPrompt = draftState === "prompt";
+  const editBlocked = isSaving || draftState === "loading" || showDraftPrompt;
+  const draftPaused = useRef(false);
+  const lastTransform = useRef<string | null>(null);
   const [dismissedDraftSourceKey, setDismissedDraftSourceKey] = useState<string | null>(null);
   const [pendingTransform, setPendingTransform] = useState<PhotoEditTransform | null>(null);
   const [transformApplyKey, setTransformApplyKey] = useState(0);
@@ -246,65 +241,105 @@ export default function EditScreen() {
     let isMounted = true;
 
     const loadDraft = async () => {
-      const draft = await getEditDraft();
+      setDraftState("loading");
+      lastTransform.current = null;
+      if (isLoading || isAuthLoading || !user) return;
+      const draft = await readSessionDraft();
       if (!isMounted) {
         return;
       }
 
-      if (!draft) {
+      if (draft && source && !isSameEditDraftSource(draft, source)) {
         setAvailableDraft(null);
-        setShowDraftPrompt(false);
-        return;
-      }
-
-      if (!source || isSameEditDraftSource(draft, source)) {
+        setDraftState("conflict");
+      } else if (draft && getDraftSourceKey(draft) !== dismissedDraftSourceKey) {
         setAvailableDraft(draft);
-        setShowDraftPrompt(getDraftSourceKey(draft) !== dismissedDraftSourceKey);
+        setDraftState("prompt");
       } else {
         setAvailableDraft(null);
-        setShowDraftPrompt(false);
+        setDraftState("ready");
       }
     };
 
-    loadDraft();
+    void loadDraft().catch(() => {
+      if (isMounted) setDraftState("unavailable");
+    });
 
     return () => {
       isMounted = false;
     };
-  }, [dismissedDraftSourceKey, source]);
+  }, [dismissedDraftSourceKey, isAuthLoading, isLoading, source, user]);
 
-  const persistDraft = useCallback(async (updateState = true) => {
-    if (!source || isSaving) {
-      return;
-    }
-
-    const draft = await saveEditDraft({
-      sourceUri: source.uri,
-      sourcePhotoId: source.sourcePhotoId,
-      width: source.width,
-      height: source.height,
-      transform: canvasRef.current?.getTransform() ?? getFallbackTransform(ratio)
-    });
-
-    if (updateState) {
-      setAvailableDraft(draft);
-    }
-  }, [isSaving, ratio, source]);
+  const persistDraft = useCallback(async () => {
+    if (!user || !source || draftPaused.current || draftState !== "ready" || isSaving) return;
+    const transform = canvasRef.current?.getTransform();
+    if (!transform || (!lastTransform.current && !hasPhotoEdits(transform))) return;
+    const signature = JSON.stringify(transform);
+    if (signature === lastTransform.current) return;
+    const result = await saveSessionDraft(source, transform, draftState);
+    if (result === "conflict") setDraftState("conflict");
+    else lastTransform.current = result === "saved" ? signature : null;
+  }, [draftState, isSaving, source, user]);
 
   useEffect(() => {
-    if (!source) {
-      return;
-    }
-
-    const interval = setInterval(() => {
-      void persistDraft();
-    }, 2500);
+    if (!source || draftState !== "ready" || isSaving) return;
+    const save = () => void persistDraft().catch(() => setDraftState("unavailable"));
+    const interval = setInterval(save, 2500);
+    const listener = AppState.addEventListener("change", state => {
+      if (state === "background") save();
+    });
 
     return () => {
       clearInterval(interval);
-      void persistDraft(false);
+      listener.remove();
     };
-  }, [persistDraft, source]);
+  }, [draftState, isSaving, persistDraft, source]);
+
+  const confirmLeave = useCallback((leave: () => void) => {
+    if (draftPaused.current || isSaving) return;
+    const transform = canvasRef.current?.getTransform();
+    if (!source || !transform || showDraftPrompt || (!hasPhotoEdits(transform) && !lastTransform.current)) {
+      leave();
+      return;
+    }
+    const finish = async (keep: boolean) => {
+      if (draftPaused.current) return;
+      draftPaused.current = true;
+      try {
+        if (keep) {
+          const result = await saveSessionDraft(source, transform, draftState, draftState === "conflict");
+          if (result === "conflict" || result === "blocked") {
+            if (result === "conflict") setDraftState("conflict");
+            throw new Error("기존 임시본을 확인한 뒤 다시 시도해 주세요.");
+          }
+        } else {
+          await discardSessionDraft(source);
+        }
+        lastTransform.current = null;
+        leave();
+      } catch {
+        draftPaused.current = false;
+        Alert.alert("편집을 종료하지 못했습니다", "저장 공간을 확인하고 다시 시도해 주세요. 현재 편집은 유지됩니다.");
+      }
+    };
+    const conflict = draftState === "conflict";
+    Alert.alert("편집을 종료할까요?", conflict
+      ? "다른 사진의 임시본이 있습니다. 임시 저장하면 이전 임시본을 교체합니다."
+      : "임시 저장하면 다음에 이 사진에서 이어서 작업할 수 있습니다.", [
+      { text: "계속 편집", style: "cancel" },
+      { text: "변경 버리기", style: "destructive", onPress: () => void finish(false) },
+      { text: conflict ? "임시본 교체" : "임시 저장 후 닫기", onPress: () => void finish(true) }
+    ]);
+  }, [draftState, isSaving, showDraftPrompt, source]);
+
+  const cancelEdit = useCallback(() => confirmLeave(() => router.back()), [confirmLeave]);
+  useFocusEffect(useCallback(() => {
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      cancelEdit();
+      return true;
+    });
+    return () => listener.remove();
+  }, [cancelEdit]));
 
   const pickPhoto = async () => {
     setMessage(null);
@@ -324,18 +359,21 @@ export default function EditScreen() {
 
     if (!result.canceled && result.assets[0]?.uri) {
       const asset = result.assets[0];
-      setSourcePhoto(null);
-      setSource({
-        uri: asset.uri,
-        width: asset.width,
-        height: asset.height
+      confirmLeave(() => {
+        setDraftState("loading");
+        setSourcePhoto(null);
+        setSource({
+          uri: asset.uri,
+          width: asset.width,
+          height: asset.height
+        });
+        setRatio("Original");
+        setPendingTransform(null);
+        setAvailableDraft(null);
+        setDismissedDraftSourceKey(null);
+        setMessage(null);
+        draftPaused.current = false;
       });
-      setRatio("Original");
-      setPendingTransform(null);
-      setAvailableDraft(null);
-      setShowDraftPrompt(false);
-      setDismissedDraftSourceKey(null);
-      setMessage(null);
     }
   };
 
@@ -348,6 +386,12 @@ export default function EditScreen() {
       setMessage(null);
       if (availableDraft.sourcePhotoId) {
         const draftPhoto = await getPhotoById(availableDraft.sourcePhotoId);
+        if (!draftPhoto || draftPhoto.uri !== availableDraft.sourceUri) {
+          throw new Error("원래 사진을 찾을 수 없거나 이미 변경되었습니다. 사진 기록을 확인해 주세요.");
+        }
+        if (draftPhoto.projectId && (await getBodyProjectById(draftPhoto.projectId))?.archived) {
+          throw new Error("보관한 프로젝트를 먼저 복원해 주세요.");
+        }
         setSourcePhoto(draftPhoto);
       } else {
         setSourcePhoto(null);
@@ -363,7 +407,7 @@ export default function EditScreen() {
       setPendingTransform(availableDraft.transform);
       setTransformApplyKey((current) => current + 1);
       setDismissedDraftSourceKey(getDraftSourceKey(availableDraft));
-      setShowDraftPrompt(false);
+      setDraftState("loading");
       setMessage("임시 저장된 편집 상태를 불러왔습니다.");
     } catch (error) {
       setMessage(getUserFacingErrorMessage(error, "임시 저장을 불러오지 못했습니다."));
@@ -371,10 +415,11 @@ export default function EditScreen() {
   };
 
   const removeDraft = async () => {
+    if (!availableDraft) return;
     try {
-      await clearEditDraft();
+      await discardSessionDraft({ uri: availableDraft.sourceUri, sourcePhotoId: availableDraft.sourcePhotoId });
       setAvailableDraft(null);
-      setShowDraftPrompt(false);
+      setDraftState("ready");
       setDismissedDraftSourceKey(null);
       setPendingTransform(null);
       setMessage("임시 저장을 삭제했습니다.");
@@ -477,12 +522,13 @@ export default function EditScreen() {
   );
 
   const executeSaveEdit = async (mode: SaveEditMode) => {
-    if (!source || isSaving) {
+    if (!source || isSaving || draftPaused.current || showDraftPrompt || draftState === "loading") {
       setMessage("저장하기 전에 사진을 먼저 불러와 주세요.");
       return;
     }
 
     let renderedUri: string | null = null;
+    draftPaused.current = true;
 
     try {
       setIsSaving(true);
@@ -543,9 +589,12 @@ export default function EditScreen() {
         );
       }
 
-      await clearEditDraft();
+      await discardSessionDraft(source).catch(() => {
+        Alert.alert("사진 저장 완료", "이전 편집 임시본은 지우지 못했습니다. 다음에 편집할 때 확인해 주세요.");
+      });
       router.replace(`/photo/${savedPhoto.id}` as Href);
     } catch (error) {
+      draftPaused.current = false;
       setMessage(getUserFacingErrorMessage(error, "편집 결과를 저장하지 못했습니다."));
     } finally {
       if (renderedUri) {
@@ -557,7 +606,10 @@ export default function EditScreen() {
 
   const confirmSaveEdit = () => {
     if (sourcePhoto?.projectId) {
-      void executeSaveEdit("overwrite");
+      Alert.alert("기록 사진을 교체할까요?", "앱의 기존 사진이 편집본으로 바뀝니다. 이전 사진으로 되돌릴 수 없습니다. 기기 앨범의 사본은 그대로 유지됩니다.", [
+        { text: "취소", style: "cancel" },
+        { text: "사진 교체", style: "destructive", onPress: () => void executeSaveEdit("overwrite") }
+      ]);
       return;
     }
 
@@ -584,7 +636,7 @@ export default function EditScreen() {
   return (
     <View style={styles.screen}>
       <View style={[styles.topBar, { paddingTop: insets.top + 10 }]}>
-        <Pressable accessibilityRole="button" style={styles.ghostButton} onPress={() => router.back()}>
+        <Pressable accessibilityRole="button" style={styles.ghostButton} onPress={cancelEdit} disabled={isSaving}>
           <Text selectable={false} style={styles.ghostButtonText}>
             취소
           </Text>
@@ -594,19 +646,21 @@ export default function EditScreen() {
         </Text>
         <Pressable accessibilityRole="button"
           android_disableSound
-          disabled={isSaving || !source}
-          accessibilityState={{ disabled: isSaving || !source }}
-          style={[styles.saveButton, (!source || isSaving) && styles.disabledButton]}
+          disabled={editBlocked || !source}
+          accessibilityState={{ disabled: editBlocked || !source }}
+          style={[styles.saveButton, (!source || editBlocked) && styles.disabledButton]}
           onPress={confirmSaveEdit}
         >
           <Text selectable={false} style={styles.saveButtonText}>
-            {isSaving ? "저장 중" : "저장"}
+            {isSaving ? "저장 중" : sourcePhoto?.projectId ? "사진 교체" : "저장"}
           </Text>
         </Pressable>
       </View>
 
       <View
         style={[styles.canvasWrap, isCanvasExpanded && styles.canvasWrapExpanded]}
+        pointerEvents={editBlocked ? "none" : "auto"}
+        importantForAccessibility={editBlocked ? "no-hide-descendants" : "auto"}
         onLayout={(event) => {
           const { width, height } = event.nativeEvent.layout;
           setGuideMoveFrame({ width, height });
@@ -686,14 +740,14 @@ export default function EditScreen() {
       </View>
 
       {!isCanvasExpanded ? (
-      <View style={[styles.bottomPanel, { paddingBottom: bottomSafePadding }]}>
+      <View style={[styles.bottomPanel, { paddingBottom: bottomSafePadding }]} pointerEvents={isSaving ? "none" : "auto"}>
         <View style={styles.editPanelHeader}>
           <View style={styles.editPanelHeaderCopy}>
             <Text selectable={false} style={styles.editPanelTitle}>
               이미지 편집
             </Text>
             <Text selectable={false} style={styles.editPanelDetail}>
-              비율과 구도를 조정한 뒤 저장하세요.
+              {showDraftPrompt ? "이전 편집을 이어가거나 임시본을 삭제해 주세요." : "비율과 구도를 조정한 뒤 저장하세요."}
             </Text>
           </View>
           <Feather name="edit-3" size={18} color={bodyFrameDarkColors.muted} />
@@ -704,6 +758,11 @@ export default function EditScreen() {
           contentContainerStyle={styles.editPanelScrollContent}
           showsVerticalScrollIndicator={false}
         >
+          {draftState === "conflict" || draftState === "unavailable" ? (
+            <Text style={styles.message} accessibilityLiveRegion="polite">
+              {draftState === "conflict" ? "다른 사진의 임시본을 보존하기 위해 자동 저장을 멈췄습니다." : "임시 저장을 사용할 수 없습니다. 저장 공간을 확인해 주세요."}
+            </Text>
+          ) : null}
           {availableDraft && showDraftPrompt ? (
             <View style={styles.draftPanel}>
               <View style={styles.draftCopy}>
@@ -720,7 +779,12 @@ export default function EditScreen() {
                     이어 작업하기
                   </Text>
                 </Pressable>
-                <Pressable accessibilityRole="button" style={styles.draftGhostButton} onPress={removeDraft}>
+                <Pressable accessibilityRole="button" style={styles.draftGhostButton} onPress={() => Alert.alert(
+                  "임시본을 삭제할까요?", "저장된 원본 사진은 유지됩니다.", [
+                    { text: "취소", style: "cancel" },
+                    { text: "삭제", style: "destructive", onPress: () => void removeDraft() }
+                  ]
+                )}>
                   <Text selectable={false} style={styles.draftGhostButtonText}>
                     삭제
                   </Text>
@@ -729,6 +793,8 @@ export default function EditScreen() {
             </View>
           ) : null}
 
+          {!showDraftPrompt && draftState !== "loading" ? (
+          <>
           <View style={styles.sourceRow}>
             <View style={styles.sourceCopy}>
               <Text selectable style={styles.sourceTitle}>
@@ -825,6 +891,8 @@ export default function EditScreen() {
             </Pressable>
           </View>
 
+          </>
+          ) : null}
           {message ? (
             <Text selectable accessibilityLiveRegion="polite" style={styles.message}>
               {message}
@@ -853,6 +921,8 @@ const styles = StyleSheet.create({
     backgroundColor: bodyFrameDarkColors.background
   },
   title: {
+    flexShrink: 1,
+    textAlign: "center",
     color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.pageTitle,
     fontWeight: "700",

@@ -56,14 +56,22 @@ await (async () => {
     let persistedSettings = { cameraSaveScope: "all", storageMode: "local_backup", cloudBackupEnabled: true };
     let selectedScope;
     let actions;
-    evaluate(expression, {
+    const showPrompt = evaluate(expression, {
       createAppOnlySaveFallback, setErrorMessage: () => {},
       setCameraSaveScope: (scope) => { selectedScope = scope; },
       queueAppSettingsUpdate: (settings) => { updates.push(settings); persistedSettings = { ...persistedSettings, ...settings }; },
       Alert: { alert: (_title, _message, buttons) => { actions = buttons; } },
       Linking: { openSettings: () => {} },
       getBodyFrameCameraSessionSnapshot: () => ({ projectId: null })
-    })("권한 거절");
+    });
+    showPrompt("권한 거절", "project-a");
+    check("project denial offers a one-shot skip without changing future storage", () => {
+      assert.deepEqual(Array.from(actions, b => b.text), ["이번만 건너뛰기", "설정 열기"]);
+      assert.equal(actions[0].style, "cancel");
+      assert.equal(actions[0].onPress, undefined);
+      assert.deepEqual(updates, []);
+    });
+    showPrompt("권한 거절");
     actions.find((button) => button.text === "앱에만 저장").onPress();
     check("actual permission prompt callback applies the local fallback", () => {
       assert.equal(selectedScope, "app");

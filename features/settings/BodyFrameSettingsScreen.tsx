@@ -1,12 +1,13 @@
+import { DEFAULT_BODY_FRAME_VIDEO_OPTIONS, getBodyFrameOutputQuality } from "@/lib/body-frame-video";
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import { Feather } from "@expo/vector-icons";
 import Constants from "expo-constants";
-import {
-  router } from "expo-router";
+import { router } from "expo-router";
 import { type ReactNode, useMemo,
   useState } from "react";
 import {
+  Alert,
   Linking,
   Modal,
   Pressable,
@@ -98,24 +99,26 @@ function BodyFrameSettingRow({
   detail,
   showDetail = false,
   mark = "›",
+  action = false,
   onPress
 }: {
   label: string;
   detail?: string;
   showDetail?: boolean;
   mark?: string;
+  action?: boolean;
   onPress?: () => void;
 }) {
   const { palette, fontSizeScale } = useAppAppearance();
   const { width, fontScale: systemFontScale } = useWindowDimensions();
-  const wrapValue = width <= 412 && fontSizeScale * systemFontScale >= 1.3;
+  const wrapValue = width <= 360 || fontSizeScale * systemFontScale >= 1.3;
   const iconName = settingRowIcons[label];
 
   return (
     <Pressable
       disabled={!onPress}
       accessibilityRole={onPress ? "button" : undefined}
-      accessibilityLabel={onPress ? `${label}, ${mark}` : undefined}
+      accessibilityLabel={onPress ? (mark === "›" ? label : `${label}, ${mark}`) : undefined}
       accessibilityHint={onPress ? detail : undefined}
       onPress={onPress}
       style={({ pressed }) => [
@@ -133,14 +136,11 @@ function BodyFrameSettingRow({
         </View>
       ) : null}
       <View style={styles.settingRowCopy}>
-        <Text numberOfLines={2} style={[styles.settingRowLabel, { color: palette.text }]}>
+        <Text style={[styles.settingRowLabel, { color: palette.muted }]}>
           {label}
         </Text>
         {showDetail && detail ? (
-          <Text
-            numberOfLines={wrapValue ? 2 : 1}
-            style={[styles.settingRowDetail, { color: palette.muted }]}
-          >
+          <Text style={[styles.settingRowDetail, { color: palette.muted }]}>
             {detail}
           </Text>
         ) : null}
@@ -148,10 +148,10 @@ function BodyFrameSettingRow({
       <View style={[styles.settingRowValue, wrapValue && styles.settingRowValueLargeText]}>
         {mark !== "›" ? (
           <Text
-            numberOfLines={2}
             style={[
               styles.settingRowMark,
-              { color: onPress ? palette.text : palette.muted }
+              action && styles.settingRowAction,
+              { color: action ? palette.muted : palette.text }
             ]}
           >
             {mark}
@@ -212,6 +212,7 @@ export default function BodyFrameSettingsScreen() {
   const { settings, palette } = useAppAppearance();
   const { isLoggedIn, subscription, user } = useAuth();
   const planEntitlements = getPlanEntitlements({ isLoggedIn, subscription });
+  const outputQuality = getBodyFrameOutputQuality(planEntitlements.canUseAdvancedOutput);
   const version = Constants.expoConfig?.version ?? "1.0.0";
   const [guideReplaySignal, setGuideReplaySignal] = useState(0);
   const [activeSetting, setActiveSetting] = useState<InlineSettingKey | null>(null);
@@ -245,6 +246,8 @@ export default function BodyFrameSettingsScreen() {
         ...updates
       });
       setActiveSetting(null);
+    } catch {
+      Alert.alert("설정 저장 실패", "설정을 저장하지 못했습니다. 다시 선택해 주세요.");
     } finally {
       setSaving(false);
     }
@@ -253,11 +256,12 @@ export default function BodyFrameSettingsScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 12, 20),
+            paddingTop: Math.max(insets.top + 12, 20) - insets.top,
             paddingBottom: insets.bottom + 36
           }
         ]}
@@ -274,18 +278,6 @@ export default function BodyFrameSettingsScreen() {
             onPress={() => setActiveSetting("referencePhotoVisible")}
           />
           <BodyFrameSettingRow
-            label="기본 사진 간격"
-            detail="영상 화면에서 사진 간격을 조절합니다."
-            mark="0.1초"
-            onPress={() => router.push("/video-create")}
-          />
-          <BodyFrameSettingRow
-            label="기본 화질"
-            detail="기본은 세로 1080p이며 영상 화면에서 변경합니다."
-            mark="1080p"
-            onPress={() => router.push("/video-create")}
-          />
-          <BodyFrameSettingRow
             label="촬영 비율"
             detail="몸의 변화를 기록할 기본 카메라 비율"
             mark={settings.cameraRatio}
@@ -293,20 +285,38 @@ export default function BodyFrameSettingsScreen() {
           />
         </SettingsSectionBlock>
 
+        <SettingsSectionBlock title="영상 설정">
+          <BodyFrameSettingRow
+            label="기본 사진 간격"
+            showDetail
+            detail="만들 영상의 사진 간격을 조절합니다."
+            mark={`${DEFAULT_BODY_FRAME_VIDEO_OPTIONS.interval}초`}
+            onPress={() => router.push({ pathname: "/video-create", params: { initialOption: "interval" } })}
+          />
+          <BodyFrameSettingRow
+            label="기본 화질"
+            showDetail
+            detail={planEntitlements.canUseAdvancedOutput
+              ? "이 영상에 720p 또는 1080p를 선택합니다."
+              : "1080p는 Pro 이상에서 선택할 수 있습니다."}
+            mark={`${outputQuality}p`}
+            onPress={() => router.push({ pathname: "/video-create", params: { initialOption: "quality" } })}
+          />
+        </SettingsSectionBlock>
+
         <SettingsSectionBlock title="데이터 관리">
           <BodyFrameSettingRow
             label="프로젝트 클라우드 백업"
             showDetail={!planEntitlements.canBackupToCloud}
-            detail="프로젝트별 백업 중지·재개, 저장 현황, 선택 복원"
-            mark="열기"
-            onPress={() => router.push("/account")}
+            detail={planEntitlements.canBackupToCloud
+              ? "백업 중지·재개와 원본 복원"
+              : "Pro 이상에서 프로젝트별로 선택"}
+            mark={isLoggedIn ? "관리" : "플랜 보기"}
+            action
+            onPress={() => isLoggedIn
+              ? router.push({ pathname: "/account", params: { initialSection: "backup" } })
+              : openPlans("backup", "Pro")}
           />
-          {!planEntitlements.canBackupToCloud ? (
-            <Pressable accessibilityRole="button" style={[styles.planButton, { borderColor: palette.line }]}
-              onPress={() => openPlans("backup", "Pro")}>
-              <Text style={[styles.planButtonText, { color: palette.text }]}>백업 플랜 보기</Text>
-            </Pressable>
-          ) : null}
         </SettingsSectionBlock>
 
         <SettingsSectionBlock title="계정 및 이용">
@@ -314,15 +324,15 @@ export default function BodyFrameSettingsScreen() {
             label={isLoggedIn ? "내 계정" : "로그인"}
             showDetail
             detail={isLoggedIn ? user?.email ?? "로그인된 계정" : "Google 또는 이메일로 로그인"}
-            mark={isLoggedIn ? planEntitlements.label : "무료"}
+            mark={planEntitlements.label}
             onPress={() => router.push("/account")}
           />
           <BodyFrameSettingRow
             label="플랜 및 Google Play 결제"
             showDetail
-            detail="Pro/Plus/Expert 구독, 기존 구매 복원과 구독 상태"
+            detail={isLoggedIn ? "구독 관리와 구매 복원" : "로그인 후 구독 관리와 구매 복원"}
             mark={planEntitlements.label}
-            onPress={() => openPlans("settings")}
+            onPress={() => router.push({ pathname: "/account", params: { initialSection: "billing" } })}
           />
         </SettingsSectionBlock>
 
@@ -331,6 +341,7 @@ export default function BodyFrameSettingsScreen() {
             label="사용 가이드"
             detail="바디 프레임의 핵심 사용 방법을 다시 확인합니다."
             mark="다시 보기"
+            action
             onPress={() => setGuideReplaySignal((value) => value + 1)}
           />
         </SettingsSectionBlock>
@@ -344,14 +355,15 @@ export default function BodyFrameSettingsScreen() {
           />
           <BodyFrameSettingRow
             label="촬영 세부 설정"
-            detail="가이드, 줌, 저장 범위와 카메라 옵션"
+            detail="가이드, 줌과 카메라 옵션"
             mark="열기"
-            onPress={() => router.push("/advanced-settings")}
+            action
+            onPress={() => router.push({ pathname: "/advanced-settings", params: { initialSection: "camera" } })}
           />
           <BodyFrameSettingRow
             label="저장 방식"
             showDetail
-            detail="프로젝트 저장 방식이 설정되지 않은 이전 기록에 적용됩니다."
+            detail="저장 위치를 지정하지 않은 프로젝트에만 적용"
             mark={getStorageModeLabel(settings.storageMode)}
             onPress={() => setActiveSetting("storageMode")}
           />
@@ -359,7 +371,8 @@ export default function BodyFrameSettingsScreen() {
             label="저장·백업 세부 설정"
             detail="사진 화질, 저장 범위, 백업 대상과 복원"
             mark="열기"
-            onPress={() => router.push("/advanced-settings")}
+            action
+            onPress={() => router.push({ pathname: "/advanced-settings", params: { initialSection: "backup" } })}
           />
         </SettingsSectionBlock>
 
@@ -394,12 +407,14 @@ export default function BodyFrameSettingsScreen() {
             label="개인정보처리방침"
             detail="권한 사용과 데이터 처리 안내"
             mark="열기"
+            action
             onPress={() => void Linking.openURL(PRIVACY_POLICY_URL)}
           />
           <BodyFrameSettingRow
             label="이용약관"
             detail="서비스 이용과 Google Play 결제·구독 조건"
             mark="열기"
+            action
             onPress={() => void Linking.openURL(TERMS_OF_SERVICE_URL)}
           />
         </SettingsSectionBlock>
@@ -423,7 +438,7 @@ export default function BodyFrameSettingsScreen() {
               styles.modalPanel,
               {
                 borderColor: palette.line,
-                backgroundColor: palette.surface
+                backgroundColor: palette.surfaceElevated
               }
             ]}
             accessibilityViewIsModal
@@ -565,7 +580,7 @@ const styles = StyleSheet.create({
   },
   content: {
     width: "100%",
-    maxWidth: bodyFrameDesign.contentMaxWidth,
+    maxWidth: bodyFrameDesign.listMaxWidth + bodyFrameDesign.horizontalPadding * 2,
     alignSelf: "center",
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
     gap: 10
@@ -638,7 +653,7 @@ const styles = StyleSheet.create({
   },
   settingRowLabel: {
     fontSize: bodyFrameTypography.rowTitle,
-    fontWeight: "600"
+    fontWeight: "500"
   },
   settingRowDetail: {
     fontSize: bodyFrameTypography.caption,
@@ -646,9 +661,12 @@ const styles = StyleSheet.create({
   },
   settingRowMark: {
     flexShrink: 1,
-    fontSize: bodyFrameTypography.caption,
+    fontSize: bodyFrameTypography.body,
     fontWeight: "600",
     textAlign: "right"
+  },
+  settingRowAction: {
+    fontWeight: "500"
   },
   pageTitle: {
     fontSize: bodyFrameTypography.pageTitle,
@@ -730,17 +748,6 @@ const styles = StyleSheet.create({
     width: 22,
     fontSize: 16,
     textAlign: "center"
-  },
-  planButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
-    alignItems: "center",
-    justifyContent: "center",
-    marginTop: 4,
-    borderWidth: bodyFrameDesign.borderWidth
-  },
-  planButtonText: {
-    fontSize: bodyFrameTypography.button,
-    fontWeight: "600"
   },
   savingText: {
     paddingVertical: 8,

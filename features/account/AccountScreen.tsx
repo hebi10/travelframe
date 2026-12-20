@@ -63,6 +63,8 @@ import {
 import { createAccountThemedStyles, styles } from "@/features/account/account-screen.styles";
 import { useAccountBackupOverview } from "@/features/account/hooks/useAccountBackup";
 import { useAccountStats } from "@/features/account/hooks/useAccountStats";
+import { useBackupDownloads } from "@/features/account/hooks/useBackupDownloads";
+import { useInitialSectionScroll } from "@/features/account/hooks/useInitialSectionScroll";
 import { useGooglePlayBilling } from "@/features/account/hooks/useGooglePlayBilling";
 import {
   getBodyProjectProgressSummary,
@@ -73,11 +75,13 @@ import { getLastActiveProjectId } from "@/lib/body-project-preferences";
 import { getPhotos } from "@/lib/photo-library";
 
 export default function AccountScreen() {
-  const { purchasePlan, checkoutId, returnSource } = useLocalSearchParams<{
+  const { purchasePlan, checkoutId, returnSource, initialSection } = useLocalSearchParams<{
+    initialSection?: string;
     purchasePlan?: string;
     checkoutId?: string;
     returnSource?: string;
   }>();
+  const { scrollRef, anchor } = useInitialSectionScroll(initialSection);
   const handledCheckoutRef = useRef<string | null>(null);
   const insets = useSafeAreaInsets();
   const { palette, fontFamily } = useAppAppearance();
@@ -116,6 +120,8 @@ export default function AccountScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
   const [isBackupRestoreSubmitting, setIsBackupRestoreSubmitting] = useState(false);
+  const { offerDownload, downloadDialog } = useBackupDownloads(user, setIsBackupRestoreSubmitting);
+  const [restoreFeedback, setRestoreFeedback] = useState<{ message: string; retry: boolean } | null>(null);
   const [selectedPaymentPlan, setSelectedPaymentPlan] = useState<PaymentPlan | null>(null);
 
   useEffect(() => {
@@ -304,7 +310,7 @@ export default function AccountScreen() {
     }
 
     if (!isGoogleReady) {
-      setMessage(GOOGLE_SIGN_IN_MESSAGES.missingConfig);
+      setMessage("이 버전에서는 Google 로그인을 사용할 수 없습니다. 이메일로 로그인하거나 앱 업데이트를 확인해 주세요.");
       return;
     }
 
@@ -383,9 +389,7 @@ export default function AccountScreen() {
       setMessage(null);
       const summary = await restoreCloudBackupToLocal({ user, ...(projectId ? { projectIds: [projectId] } : {}) });
       void refreshProjectStatuses();
-      setMessage(
-        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 영상 ${summary.videoCount}개, 수치 기록 ${summary.measurementCount}건을 추가했습니다.`
-      );
+      await offerDownload(summary, projectId);
     } catch (error) {
       setMessage(getUserFacingErrorMessage(error, "클라우드 백업을 불러오지 못했습니다."));
     } finally {
@@ -396,7 +400,7 @@ export default function AccountScreen() {
   const confirmCloudRestore = () => {
     Alert.alert(
       "백업 데이터 불러오기",
-      "클라우드 백업 데이터 중 현재 앱에 없는 사진과 영상만 불러옵니다. 이미 저장된 항목은 그대로 둡니다. 계속하시겠습니까?",
+      "기존 기록을 유지하면서 없는 항목과 수치 기록을 불러옵니다. 사진과 영상은 목록에 추가한 뒤 따로 내려받을 수 있습니다.",
       [
         { text: "취소", style: "cancel" },
         {
@@ -465,14 +469,25 @@ export default function AccountScreen() {
 
     try {
       setMessage(null);
-      const restoredCount = await restorePurchases();
-      setMessage(
-        restoredCount > 0
-          ? `Google Play 구매 ${restoredCount}건을 확인하고 복원했습니다.`
-          : "복원할 활성 Google Play 구매를 찾지 못했습니다."
-      );
-    } catch (error) {
-      setMessage(getUserFacingErrorMessage(error, "구매를 복원하지 못했습니다."));
+      setRestoreFeedback(null);
+      const { restoredCount, inactiveCount, failedCount, refreshFailed } = await restorePurchases();
+      const retry = failedCount > 0 || refreshFailed;
+      const details = [
+        restoredCount ? `구매 ${restoredCount}건을 복원했습니다.` : "",
+        inactiveCount ? `만료·비활성 구매 ${inactiveCount}건은 제외했습니다.` : "",
+        failedCount ? `구매 ${failedCount}건을 확인하지 못했습니다.` : "",
+        refreshFailed ? "계정 상태를 새로 불러오지 못했습니다." : "",
+        retry ? "구매한 계정과 인터넷 연결을 확인한 뒤 다시 시도해 주세요." : ""
+      ].filter(Boolean);
+      setRestoreFeedback({
+        message: details.join(" ") || "복원할 활성 Google Play 구매를 찾지 못했습니다.",
+        retry
+      });
+    } catch {
+      setRestoreFeedback({
+        message: "구매 목록을 확인하지 못했습니다. 로그인한 계정과 Google Play 연결을 확인해 주세요.",
+        retry: true
+      });
     }
   };
 
@@ -525,11 +540,14 @@ export default function AccountScreen() {
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
       <ScreenShell
+        scrollRef={scrollRef}
         eyebrow="계정"
-        title={isLoggedIn ? "내 계정과 플랜" : "로그인하고 기록을 보호하세요."}
+        title={isLoggedIn ? "내 계정과 플랜" : isFirebaseReady ? "로그인하고 기록을 보호하세요." : "기기에서 계속 사용하기"}
         description={
-          isLoggedIn
+          !isFirebaseReady ? "Google Play에서 앱 업데이트를 확인한 뒤 로그인하고 기록을 보호하세요." : isLoggedIn
             ? "계정, 현재 기록, 백업 상태와 Google Play 플랜을 관리합니다."
+            : initialSection === "billing" ? "Google Play 구매·복원을 관리하려면 구매할 때 연결한 계정으로 로그인해 주세요."
+            : initialSection === "backup" ? "클라우드 백업을 관리하려면 기록을 연결한 계정으로 로그인해 주세요."
             : "로그인하면 Google Play 구매·복원과 계정 기능을 사용할 수 있습니다. 무료 플랜은 프로젝트 1개, 프로젝트당 사진 최대 100장과 변화 영상 만들기를 지원합니다."
         }
         safeTop
@@ -553,8 +571,12 @@ export default function AccountScreen() {
               로그인 기능을 사용할 수 없습니다.
             </Text>
             <Text selectable={false} style={[styles.noticeText, themed.mutedText]}>
-              잠시 후 다시 시도해 주세요. 문제가 계속되면 고객센터로 문의해 주세요.
+              이 버전에서는 구매와 클라우드 백업을 사용할 수 없습니다. 촬영과 기기 기록은 계속 사용할 수 있습니다.
             </Text>
+            <Pressable accessibilityRole="button" style={[styles.secondaryButton, themed.secondaryButton]}
+              onPress={() => router.replace("/camera")}>
+              <Text style={[styles.secondaryButtonText, themed.text]}>로그인 없이 촬영하기</Text>
+            </Pressable>
           </View>
         </SectionBlock>
       ) : null}
@@ -727,7 +749,11 @@ export default function AccountScreen() {
                 <Pressable accessibilityRole="button"
                   disabled={isSubmitting}
                   style={[styles.secondaryButton, themed.secondaryButton, isSubmitting && styles.disabledButton]}
-                  onPress={() => runAuthAction(logOut, "로그아웃했습니다.")}
+                  onPress={() => Alert.alert("로그아웃할까요?",
+                    "기기 기록은 보존됩니다. 다시 보려면 지금 연결된 계정으로 로그인해야 합니다.", [
+                      { text: "취소", style: "cancel" },
+                      { text: "로그아웃", onPress: () => { void runAuthAction(logOut, "로그아웃했습니다."); } }
+                    ])}
                 >
                   <Text selectable={false} style={[styles.secondaryButtonText, themed.text]}>
                     로그아웃
@@ -852,9 +878,18 @@ export default function AccountScreen() {
                   백업 데이터 불러오기
                 </Text>
               </Pressable>
+              <Text style={[styles.helpText, themed.mutedText]}>
+                목록 복원 후 아래에서 백업 파일을 앱 보관함에 저장하세요. 기기 앨범에는 추가되지 않습니다.
+              </Text>
+              <Pressable accessibilityRole="button" disabled={isBackupRestoreSubmitting}
+                onPress={() => void offerDownload()}
+                style={[styles.secondaryButton, themed.secondaryButton, isBackupRestoreSubmitting && styles.disabledButton]}>
+                <Text style={[styles.secondaryButtonText, themed.text]}>백업 파일 내려받기</Text>
+              </Pressable>
             </View>
           </SectionBlock>
 
+          <View onLayout={anchor("backup")}>
           <CloudBackupProjectSlotsSection
             user={user}
             maxSlots={planEntitlements.maxCloudBackupProjects}
@@ -862,6 +897,7 @@ export default function AccountScreen() {
             backupStorageBytes={planEntitlements.backupStorageBytes}
             onBackupChanged={refreshProjectStatuses}
           />
+          </View>
           {user ? (
             <ProjectCloudStatusCards
               statuses={projectStatuses}
@@ -874,7 +910,7 @@ export default function AccountScreen() {
               onRetry={(projectId) => void retryProjectBackup(projectId)}
               onRestore={(projectId) => Alert.alert(
                 "프로젝트를 복원할까요?",
-                "이 프로젝트에서 현재 기기에 없는 백업 항목을 불러옵니다.",
+                "이 프로젝트에 없는 백업 항목과 수치 기록을 불러옵니다. 사진과 영상은 목록 복원 후 따로 내려받을 수 있습니다.",
                 [
                   { text: "취소", style: "cancel" },
                   { text: "복원", onPress: () => void restoreBackupData(projectId) }
@@ -883,6 +919,7 @@ export default function AccountScreen() {
             />
           ) : null}
 
+          <View onLayout={anchor("billing")}>
           <SectionBlock title="플랜 및 결제">
             <View style={[styles.planCard, themed.panelStrong]}>
               <View style={styles.planHeader}>
@@ -956,6 +993,11 @@ export default function AccountScreen() {
                 </Pressable>
               ))}
             </View>
+            {restoreFeedback ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.helpText, themed.text]}>
+                {restoreFeedback.message}
+              </Text>
+            ) : null}
             <Pressable
               accessibilityRole="button"
               disabled={!billingConnected || isPurchaseRestoring || isSubmitting}
@@ -968,7 +1010,7 @@ export default function AccountScreen() {
               onPress={() => void handleRestorePurchases()}
             >
               <Text selectable={false} style={[styles.secondaryButtonText, themed.text]}>
-                {isPurchaseRestoring ? "구매 복원 중..." : "구매 복원"}
+                {isPurchaseRestoring ? "구매 복원 중..." : restoreFeedback?.retry ? "구매 복원 다시 시도" : "구매 복원"}
               </Text>
             </Pressable>
             <Pressable
@@ -985,6 +1027,7 @@ export default function AccountScreen() {
               월 구독의 변경·취소는 Google Play 정기 결제 화면에서 관리할 수 있습니다.
             </Text>
           </SectionBlock>
+          </View>
 
         </>
       ) : null}
@@ -999,6 +1042,7 @@ export default function AccountScreen() {
       ) : null}
       </ScreenShell>
       </KeyboardAvoidingView>
+      {downloadDialog}
 
       <Modal
         animationType="fade"

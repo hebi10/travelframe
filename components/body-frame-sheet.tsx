@@ -48,7 +48,7 @@ export function BodyFrameSheetHeader({
         accessibilityLabel={closeLabel}
         hitSlop={8}
         onPress={onClose}
-        style={[styles.close, compactTypography && styles.compactClose, { borderColor: palette.line }]}
+        style={[styles.close, compactTypography && styles.compactClose, { borderColor: palette.controlBorder }]}
       >
         <Feather name="x" size={bodyFrameDesign.iconSize} color={palette.text} />
       </Pressable>

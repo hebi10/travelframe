@@ -40,7 +40,7 @@ export function ProjectCloudStatusCards({
         </Pressable>
       </View>
       <Text style={[styles.detail, { color: colors.muted }]}>
-        클라우드에 실제 저장된 사진·영상 수와 대기열입니다. 사용량은 확인 가능한 사진·영상 파일 기준이며 전체 사용량과 다를 수 있습니다.
+        앱 목록에는 아직 기기에 내려받지 않은 사진도 포함됩니다. 보관 용량은 확인 가능한 클라우드 사진·영상 기준입니다.
       </Text>
       {loading ? (
         <Text style={[styles.detail, { color: colors.muted }]}>백업 상태를 확인하는 중입니다.</Text>
@@ -66,7 +66,7 @@ export function ProjectCloudStatusCards({
             </Text>
           </View>
           <Text style={[styles.detail, { color: colors.muted }]}>
-            사진 {item.cloudPhotos}/{item.localPhotos}장 · 영상 {item.cloudVideos}개 · 수치 기록 {item.cloudMeasurements}개
+            앱 목록 사진 {item.localPhotos}장{"\n"}클라우드 사진 {item.cloudPhotos}장 · 영상 {item.cloudVideos}개 · 수치 기록 {item.cloudMeasurements}개
           </Text>
           <Text style={[styles.detail, { color: colors.muted }]}>
             확인된 보관 용량 {formatBytes(item.cloudBytes)} · 대기 {item.waitingItems}건
@@ -84,6 +84,7 @@ export function ProjectCloudStatusCards({
           <View style={styles.actions}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={item.name + " 다시 동기화"}
               disabled={disabled || item.slotStatus !== "active"}
               style={[styles.button, { borderColor: colors.line, opacity: disabled || item.slotStatus !== "active" ? 0.5 : 1 }]}
               onPress={() => onRetry(item.projectId)}
@@ -92,6 +93,7 @@ export function ProjectCloudStatusCards({
             </Pressable>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={item.name + " 프로젝트 복원"}
               disabled={disabled || item.cloudPhotos + item.cloudVideos + item.cloudMeasurements === 0}
               style={[styles.button, { borderColor: colors.line, opacity: disabled || item.cloudPhotos + item.cloudVideos + item.cloudMeasurements === 0 ? 0.5 : 1 }]}
               onPress={() => onRestore(item.projectId)}
@@ -107,12 +109,12 @@ export function ProjectCloudStatusCards({
 
 const styles = StyleSheet.create({
   content: { gap: 10 },
-  titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  titleRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 },
   title: { fontSize: 14, fontWeight: "700" },
   projectName: { flex: 1 },
   detail: { fontSize: 12, lineHeight: 19 },
   card: { borderWidth: 1, padding: 12, gap: 6 },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 6 },
-  button: { borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
+  button: { minHeight: 48, justifyContent: "center", borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   label: { fontSize: 12, fontWeight: "600" }
 });

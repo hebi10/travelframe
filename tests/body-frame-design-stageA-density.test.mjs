@@ -52,9 +52,12 @@ test("Stage A measurements show recorded chart dates and retain data/filter/edit
 
 test("Stage A video home prioritizes existing saves without breaking empty projects and video policies", () => {
   assert.ok(videos.includes("const savedVideosSection = ("));
-  assert.ok(videos.indexOf("recentVideos.length > 0 ? savedVideosSection") <
+  assert.ok(videos.indexOf("{savedVideosSection}") <
     videos.indexOf('>프로젝트</Text>'));
-  assert.ok(videos.includes("recentVideos.length === 0 ? savedVideosSection"));
+  assert.equal(videos.split("{savedVideosSection}").length, 2);
+  assert.ok(videos.includes("아직 저장한 영상이 없습니다."));
+  assert.ok(videos.includes("projects.length > 1"));
+  assert.ok(videos.includes("guestUsage.remaining"));
   assert.ok(videos.includes('router.push("/video-library")'));
   assert.ok(videos.includes("startVideo(project)"));
   assert.ok(videos.includes("getGuestWeeklyVideoExportUsage"));
@@ -73,6 +76,6 @@ test("Stage A project cards increase photo/record prominence with original owner
     "cover.previewUri ?? cover.uri", "accessibilityRole=\"progressbar\"",
     "width: projectCardWidth", "getBodyFrameProjectCreationLimitState",
     "archiveBodyProject(project.id, false)", "createOnly",
-    "onCreateProject={handleCreateProject}", 'router.push("/camera")'
+    "onCreateProject={handleCreateProject}", 'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })'
   ]) assert.ok(records.includes(token), token);
 });

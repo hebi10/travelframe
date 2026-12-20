@@ -9,13 +9,14 @@ import {
 } from "react-native";
 
 import { useAppAppearance } from "@/lib/app-appearance";
+import { getResolvedFontStyle } from "@/lib/app-fonts";
 import { typography } from "@/constants/app-theme";
 
-const useSelectedFontStyle = (style: StyleProp<TextStyle>): TextStyle | undefined => {
+const useSelectedFontStyle = (style: StyleProp<TextStyle>, applyFontSizeScale: boolean): TextStyle => {
   const { fontFamily, settings, fontSizeScale } = useAppAppearance();
   const resolvedStyle = StyleSheet.flatten(style);
   const fontScaleStyle: TextStyle =
-    fontSizeScale === 1
+    !applyFontSizeScale || fontSizeScale === 1
       ? {}
       : {
           fontSize: Math.round((resolvedStyle?.fontSize ?? typography.body) * fontSizeScale),
@@ -24,27 +25,26 @@ const useSelectedFontStyle = (style: StyleProp<TextStyle>): TextStyle | undefine
             : {})
         };
 
-  if (!fontFamily) {
-    return fontScaleStyle;
-  }
-
   return {
     ...fontScaleStyle,
-    fontFamily,
-    ...(settings.fontStyle === "noto_sans_kr"
-      ? {}
-      : { fontWeight: "400" as const })
+    ...getResolvedFontStyle(settings.fontStyle, Boolean(fontFamily), resolvedStyle?.fontWeight)
   };
 };
 
 export function AppText({ style, ...props }: TextProps) {
-  const selectedFontStyle = useSelectedFontStyle(style);
+  const selectedFontStyle = useSelectedFontStyle(style, true);
 
   return <NativeText {...props} style={[style, selectedFontStyle]} />;
 }
 
 export function AppTextInput({ style, ...props }: TextInputProps) {
-  const selectedFontStyle = useSelectedFontStyle(style);
+  const selectedFontStyle = useSelectedFontStyle(style, true);
 
   return <NativeTextInput {...props} style={[style, selectedFontStyle]} />;
+}
+
+export function AppFontText({ style, ...props }: TextProps) {
+  const selectedFontStyle = useSelectedFontStyle(style, false);
+
+  return <NativeText {...props} style={[style, selectedFontStyle]} />;
 }

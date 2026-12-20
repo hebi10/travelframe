@@ -311,7 +311,7 @@ export function BodyMeasurementEditorSheet({
           style={[
             styles.sheet,
             {
-              backgroundColor: palette.surface,
+              backgroundColor: palette.surfaceElevated,
               borderColor: palette.line,
               paddingBottom: Math.max(insets.bottom, 16)
             }

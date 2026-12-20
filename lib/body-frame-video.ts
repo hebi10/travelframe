@@ -55,6 +55,12 @@ export const DEFAULT_BODY_FRAME_VIDEO_OPTIONS: BodyFrameVideoOptions = {
   ratio: BODY_FRAME_VIDEO_RATIO,
   overlay: DEFAULT_BODY_FRAME_VIDEO_OVERLAY
 };
+
+export const getBodyFrameOutputQuality = (
+  canUseAdvancedOutput: boolean,
+  quality: BodyFrameVideoOptions["quality"] = DEFAULT_BODY_FRAME_VIDEO_OPTIONS.quality
+): BodyFrameVideoOptions["quality"] => canUseAdvancedOutput ? quality : 720;
+
 export const normalizeBodyFrameVideoOptions = (value: unknown): BodyFrameVideoOptions | undefined => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const candidate = value as Partial<BodyFrameVideoOptions>;
@@ -125,6 +131,17 @@ export const selectBodyFrameVideoPhotos = <T extends BodyFrameVideoPhotoLike>(
   return projectPhotos.filter(photo => selected === null || selected.has(photo.id));
 };
 
+export const countMissingVideoPhotos = (
+  originalIds: readonly string[],
+  availablePhotos: readonly Pick<BodyFrameVideoPhotoLike, "id">[]
+) => {
+  const availableIds = new Set(availablePhotos.map(photo => photo.id));
+  return originalIds.filter(id => !availableIds.has(id)).length;
+};
+
+export const getInitialVideoOption = (option?: string): "interval" | "quality" | null =>
+  option === "interval" || option === "quality" ? option : null;
+
 export const getBodyFrameVideoPhotos = <T extends BodyFrameVideoPhotoLike>(
   photos: T[],
   projectId: string
@@ -169,6 +186,13 @@ export const getBodyFrameVideoDuration = (photoCount: number, interval = BODY_FR
   return Number((safeCount * interval).toFixed(1));
 };
 
+export const formatBodyFrameVideoDuration = (seconds: number) => {
+  const tenths = Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 10)) : 0;
+  const minutes = Math.floor(tenths / 600);
+  const remainder = (tenths % 600) / 10;
+  return minutes ? `${minutes}분 ${remainder}초` : `${remainder}초`;
+};
+
 export const getBodyFrameVideoTotalFrames = (photoCount: number, interval = BODY_FRAME_VIDEO_SECONDS_PER_PHOTO) =>
   toSafePhotoCount(photoCount) * Math.round(interval * BODY_FRAME_VIDEO_FPS);
 
@@ -178,15 +202,16 @@ export const formatBodyFrameVideoOverlayDate = (value?: string | null) => {
     return null;
   }
 
-  const date = new Date(value);
+  // Match the comparison screen's Korean date even on a phone used overseas.
+  const date = new Date(Date.parse(value) + 9 * 60 * 60 * 1000);
   if (Number.isNaN(date.getTime())) {
     return null;
   }
 
   return [
-    String(date.getFullYear()).slice(-2),
-    String(date.getMonth() + 1).padStart(2, "0"),
-    String(date.getDate()).padStart(2, "0")
+    String(date.getUTCFullYear()).slice(-2),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0")
   ].join(".");
 };
 

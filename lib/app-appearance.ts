@@ -15,7 +15,7 @@ import { getFontFamilyForStyle, useAppFontsReady } from "@/lib/app-fonts";
 
 export type AppPalette = Record<keyof typeof colors, string>;
 export type EffectiveThemeMode = "light" | "dark";
-export type AppFontWeight = "400" | "700" | "800" | "900";
+export type AppFontWeight = "400" | "500" | "600" | "700";
 
 let cachedAppSettings: AppSettings = defaultAppSettings;
 let appSettingsCacheVersion = 0;
@@ -45,7 +45,7 @@ export const getAppPalette = (
 
 export const getFontWeightForStyle = (fontStyle: FontStyle): AppFontWeight => {
   if (fontStyle === "noto_sans_kr") {
-    return "800";
+    return "700";
   }
 
   return "400";

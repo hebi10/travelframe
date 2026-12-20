@@ -1,3 +1,4 @@
+import { usePathname } from "expo-router";
 import { Stack } from "expo-router/stack";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
@@ -6,14 +7,18 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { ProjectCloudSyncBridge } from "@/components/project-cloud-sync-bridge";
+import { bodyFrameDarkColors, getNavigationPalette } from "@/constants/app-theme";
 import { useAppAppearance } from "@/lib/app-appearance";
 import { initializeAdMob } from "@/lib/admob-config";
 import { shouldShowAds } from "@/lib/ad-entitlement";
-import { FontLoadProvider } from "@/lib/app-fonts";
+import { FontLoadProvider, getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 import { ensureBodyFrameStage2Migration } from "@/lib/body-frame-stage2-migration";
 
 function AppStack() {
-  const { palette, effectiveThemeMode, fontSizeScale, emphasisWeight, fontFamily } = useAppAppearance();
+  const { palette, fontSizeScale, settings, emphasisWeight } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const headerFontStyle = getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight);
+  const navigationPalette = getNavigationPalette(usePathname(), palette);
   const { subscription, subscriptionStatus, isAuthLoading, isLoggedIn } = useAuth();
   const eligibleForAds = isLoggedIn && !isAuthLoading && shouldShowAds(subscription, subscriptionStatus);
 
@@ -36,8 +41,7 @@ function AppStack() {
           headerTintColor: palette.text,
           headerTitleStyle: {
             fontSize: Math.round(14 * fontSizeScale),
-            fontFamily,
-            fontWeight: emphasisWeight
+            ...headerFontStyle
           },
           contentStyle: { backgroundColor: palette.background }
         }}
@@ -61,7 +65,7 @@ function AppStack() {
         <Stack.Screen name="advanced-settings" options={{ headerShown: false }} />
         <Stack.Screen name="legacy-studio" options={{ headerShown: false }} />
       </Stack>
-      <StatusBar style={effectiveThemeMode === "dark" ? "light" : "dark"} />
+      <StatusBar style={navigationPalette.chrome === bodyFrameDarkColors.chrome ? "light" : "dark"} />
     </>
   );
 }

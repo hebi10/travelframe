@@ -1,6 +1,7 @@
 import { AppText as Text } from "@/components/app-text";
 import { Image } from "expo-image";
 import { Feather } from "@expo/vector-icons";
+import { useLayoutEffect } from "react";
 import {
   Modal,
   Pressable,
@@ -23,13 +24,15 @@ type AppGuideOverlayProps = {
   transparentBackdrop?: boolean;
   replaySignal?: number;
   autoShowFirstRun?: boolean;
+  onBlockingChange?: (blocking: boolean) => void;
 };
 
 export function AppGuideOverlay({
   tabKey,
   transparentBackdrop = false,
   replaySignal = 0,
-  autoShowFirstRun = true
+  autoShowFirstRun = true,
+  onBlockingChange
 }: AppGuideOverlayProps) {
   const insets = useSafeAreaInsets();
   const { height: windowHeight, fontScale: systemFontScale } = useWindowDimensions();
@@ -37,6 +40,7 @@ export function AppGuideOverlay({
   const { primaryBackground: actionColor, primaryText: actionTextColor } = getBodyFrameControlColors(palette);
   const {
     visible,
+    blocking,
     step,
     stepIndex,
     totalSteps,
@@ -45,6 +49,10 @@ export function AppGuideOverlay({
     goNext,
     skip
   } = useAppGuide(tabKey, replaySignal, autoShowFirstRun);
+
+  useLayoutEffect(() => {
+    onBlockingChange?.(blocking);
+  }, [blocking, onBlockingChange]);
 
   if (!step) {
     return null;

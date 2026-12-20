@@ -86,7 +86,7 @@ const verify = load("processVerifiedPurchase", {
   finishTransactionRef: { current: async request => calls.push(["finish", request.isConsumable]) },
   refreshUser: async () => calls.push(["refresh"])
 });
-const restore = load("restorePurchases", {
+const restoreOptions = {
   Platform: { OS: "android" }, user: { uid: "legacy-buyer" }, connected: true,
   pendingPurchaseRef: { current: null }, billingOperationRef: { current: false },
   assertBillingAccount: () => {},
@@ -95,9 +95,44 @@ const restore = load("restorePurchases", {
   isGooglePlayProductId,
   processVerifiedPurchase: verify,
   refreshUser: async () => calls.push(["refresh"])
-});
-assert.equal(await restore(), 1, "existing permanent ad removal must remain restorable");
+};
+const restore = load("restorePurchases", restoreOptions);
+assert.deepEqual({ ...await restore() }, {
+  restoredCount: 1, inactiveCount: 0, failedCount: 0, refreshFailed: false
+}, "existing permanent ad removal must remain restorable");
 assert.deepEqual(calls[0], ["verify", "ad_remove", "legacy-purchase-token"]);
 assert.deepEqual(calls[1], ["finish", false]);
 assert.ok(calls.some(call => call[0] === "refresh"));
+
+const expired = { productId: "plus_monthly", purchaseToken: "expired" };
+const unavailable = { productId: "creator_monthly", purchaseToken: "offline" };
+const mixedVerify = load("processVerifiedPurchase", {
+  isGooglePlayProductId, user: restoreOptions.user, assertBillingAccount: () => {},
+  purchaseTokenFrom: item => item.purchaseToken,
+  verifyGooglePlayPurchase: async ({ productId }) => {
+    if (productId === unavailable.productId) throw new Error("network");
+    const active = productId === legacyPurchase.productId;
+    return { verified: true, active, productId, status: active ? "active" : "expired" };
+  },
+  finishTransactionRef: { current: async ({ purchase }) => {
+    assert.equal(purchase.productId, legacyPurchase.productId);
+  } },
+  refreshUser: async () => {}
+});
+const runRestore = (items, overrides) => load("restorePurchases", {
+  ...restoreOptions, processVerifiedPurchase: mixedVerify,
+  getAvailablePurchases: async () => items, ...overrides
+})();
+assert.deepEqual({ ...await runRestore([unavailable, expired, legacyPurchase]) }, {
+  restoredCount: 1, inactiveCount: 1, failedCount: 1, refreshFailed: false
+}, "a failed verification must not mask an expired or a restorable item");
+assert.equal((await runRestore([unavailable])).failedCount, 1, "failed verification is not an empty purchase list");
+assert.equal((await runRestore([])).failedCount, 0);
+assert.equal((await runRestore([legacyPurchase], {
+  refreshUser: async () => { throw new Error("refresh failed"); }
+})).refreshFailed, true, "a later account refresh failure must not discard the restore result");
+await assert.rejects(runRestore([unavailable], {
+  assertBillingAccount: () => { throw new Error("changed account"); }
+}), /changed account/);
+assert.equal(restoreOptions.billingOperationRef.current, false);
 console.log("ok - only monthly plans are sold while existing permanent ad removal still verifies and restores");

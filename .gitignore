@@ -7,6 +7,10 @@ node_modules/
 codex-tmp/
 .android-version-code
 android/
+!/modules/play-updates/android/
+/modules/play-updates/android/*
+!/modules/play-updates/android/build.gradle
+!/modules/play-updates/android/src/
 credentials/
 dist/
 dist-preview/

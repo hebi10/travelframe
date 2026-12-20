@@ -26,6 +26,7 @@ import { getPhotos } from "@/lib/photo-library";
 import { getAppSettings } from "@/lib/app-settings";
 import { getCloudModePreservingAlbum } from "@/lib/project-save-policy";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
+import { checkBackupDeletion, deletionWarning } from "@/lib/cloud-backup-media";
 import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
 
@@ -101,7 +102,7 @@ export function CloudBackupProjectSlotsSection({
     return counts;
   }, [photos]);
 
-  if (!user || maxSlots <= 0) {
+  if (!user) {
     return null;
   }
 
@@ -199,15 +200,46 @@ export function CloudBackupProjectSlotsSection({
     }
   };
 
-  const confirmReplaceProject = (
+  const confirmUpload = (project: BodyProject, resume: boolean) => {
+    Alert.alert(resume ? "프로젝트 백업을 재개할까요?" : "프로젝트 백업을 시작할까요?",
+      `"${project.name}"의 사진·영상·사진 작업·직접 입력한 수치와 설정을 백업합니다. 이전 기록의 백업 대상 설정과 별개로 적용됩니다. 기기 앨범 저장 여부는 유지됩니다.`,
+      [
+        { text: "취소", style: "cancel" },
+        { text: resume ? "백업 재개" : "백업 시작", onPress: () => {
+          if (resume) void resumeProjectCloudBackup(project);
+          else void selectProject(project);
+        } }
+      ]
+    );
+  };
+
+  const checkReplacement = async (slot: CloudBackupProjectSlot) => {
+    if (busyProjectId) return null;
+    setBusyProjectId(slot.projectId);
+    setMessage("교체 전 기기에 저장되지 않은 파일을 확인하고 있습니다.");
+    try {
+      const warning = deletionWarning(await checkBackupDeletion(user, slot.projectId));
+      setMessage(null);
+      return warning;
+    } catch {
+      setMessage("파일 상태를 확인할 수 없어 교체하지 않았습니다. 로그인과 인터넷 연결을 확인해 주세요.");
+      return null;
+    } finally {
+      setBusyProjectId(null);
+    }
+  };
+
+  const confirmReplaceProject = async (
     slot: CloudBackupProjectSlot,
     project: BodyProject
   ) => {
+    const warning = await checkReplacement(slot);
+    if (!warning) return;
     const currentName =
       projectById.get(slot.projectId)?.name ?? "현재 백업 프로젝트";
     Alert.alert(
       "백업 프로젝트를 변경할까요?",
-      `"${currentName}"의 기존 클라우드 사진·영상·측정 기록과 촬영 설정이 영구 삭제됩니다. 이 기기에 원본이 없으면 복구할 수 없습니다. "${project.name}" 프로젝트는 다시 업로드해야 합니다.`,
+      `${warning}\n\n"${currentName}"의 기존 클라우드 사진·영상·측정 기록과 촬영 설정이 영구 삭제됩니다. 이 기기에 원본이 없으면 복구할 수 없습니다. "${project.name}"의 사진·영상·사진 작업·직접 입력한 수치와 설정은 이전 기록 설정과 별개로 새로 백업합니다.`,
       [
         { text: "취소", style: "cancel" },
         {
@@ -219,16 +251,18 @@ export function CloudBackupProjectSlotsSection({
     );
   };
 
-  const resumeReplacement = (slot: CloudBackupProjectSlot) => {
+  const resumeReplacement = async (slot: CloudBackupProjectSlot) => {
     const pending = slot.pendingProjectId;
     if (!pending || busyProjectId) {
       setMessage("진행 중인 백업 교체의 대상 프로젝트를 확인할 수 없습니다.");
       return;
     }
     const name = projectById.get(pending)?.name ?? "새 프로젝트";
+    const warning = await checkReplacement(slot);
+    if (!warning) return;
     Alert.alert(
       "중단된 백업 프로젝트 변경",
-      `이전 교체 작업이 완료되지 않았습니다. 기존 클라우드 사진·영상·수치 기록 삭제를 이어서 진행하고 "${name}" 프로젝트로 변경할까요? 이미 삭제된 데이터는 복구되지 않습니다.`,
+      `${warning}\n\n기존 클라우드 사진·영상·수치 기록 삭제를 이어서 진행하고 "${name}" 프로젝트로 변경할까요? 이미 삭제된 데이터는 복구되지 않습니다.`,
       [
         { text: "취소", style: "cancel" },
         {
@@ -289,9 +323,8 @@ export function CloudBackupProjectSlotsSection({
           촬영 수치와 설정도 선택한 프로젝트와 함께 백업됩니다.
         </Text>
         <Text style={[styles.warning, { color: palette.text }]}>
-          새 백업 중지는 원격 데이터를 삭제하지 않습니다. 슬롯 교체는 명시적으로
-          기존 클라우드 파일을 영구 삭제하는 별도 작업입니다. 원본이 현재 기기에
-          없을 수 있으므로 교체 전에 복원 상태를 확인해 주세요.
+          이전 기록의 백업 대상 설정과 별개로 적용됩니다. 새 백업 중지는 원격 데이터를 삭제하지 않습니다.
+          슬롯을 교체하면 기존 클라우드 파일을 영구 삭제합니다. 원본이 현재 기기에 있는지 확인하고 필요한 파일을 먼저 내려받으세요.
         </Text>
       </View>
 
@@ -316,7 +349,7 @@ export function CloudBackupProjectSlotsSection({
                     ? "현재 플랜 한도 초과"
                     : replacing
                       ? "교체 중단 · 재시도 필요"
-                      : "백업 프로젝트 고정됨"}
+                      : project?.saveMode === "local_only" ? "새 백업 중지 중" : "백업 대상으로 선택됨"}
                 </Text>
               </View>
               {!lockedByPlan && !replacing && project ? (
@@ -326,7 +359,7 @@ export function CloudBackupProjectSlotsSection({
                   style={[styles.smallButton, { borderColor: palette.line }]}
                   onPress={() => {
                     if (project.saveMode === "local_only") {
-                      void resumeProjectCloudBackup(project);
+                      confirmUpload(project, true);
                     } else {
                       Alert.alert(
                         "새 백업만 중지",
@@ -415,7 +448,7 @@ export function CloudBackupProjectSlotsSection({
                 onPress={() =>
                   replacementSlot
                     ? confirmReplaceProject(replacementSlot, project)
-                    : void selectProject(project)
+                    : confirmUpload(project, false)
                 }
               >
                 <Text style={[styles.buttonText, { color: palette.text }]}>
@@ -471,6 +504,7 @@ const styles = StyleSheet.create({
   row: {
     minHeight: 64,
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 10,
@@ -480,7 +514,9 @@ const styles = StyleSheet.create({
     paddingVertical: 8
   },
   rowCopy: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
+    flexBasis: 155,
     gap: 3
   },
   smallButton: {

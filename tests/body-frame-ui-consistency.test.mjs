@@ -75,7 +75,9 @@ for (const path of [
   "app/photo/[id].tsx"
 ]) {
   assert.ok(
-    read(path).includes("maxWidth: bodyFrameDesign.contentMaxWidth"),
+    /BodyFrame(VideoHome|VideoLibrary|Video|Settings)Screen\.tsx$/.test(path)
+      ? read(path).includes("maxWidth: bodyFrameDesign.listMaxWidth + bodyFrameDesign.horizontalPadding * 2")
+      : read(path).includes("maxWidth: bodyFrameDesign.contentMaxWidth"),
     `missing shared responsive max width: ${path}`
   );
 }

@@ -60,6 +60,9 @@ test("C1 makes header and shutter controls compact without decreasing tap reach"
   assert.ok(sources.styles.includes("minHeight: 68,"));
   assert.ok(sources.styles.includes("width: 68,"));
   assert.ok(sources.styles.includes("height: 68,"));
-  assert.ok(sources.wrapper.includes("minHeight: bodyFrameDesign.minTouchSize"));
+  assert.ok(sources.wrapper.includes("minHeight: bodyFrameDesign.primaryButtonHeight"));
+  assert.ok(sources.wrapper.includes("backgroundColor: bodyFrameDarkColors.background"));
+  assert.ok(sources.styles.includes("borderColor: bodyFrameDarkColors.controlBorder"));
+  assert.ok(sources.camera.includes("styles.overlayLargeButton"));
   assert.ok(sources.styles.includes("cameraControlsHeight") === false);
 });

@@ -65,6 +65,41 @@ test("R3 comparison selection accepts different valid photos from the same proje
   }
 });
 
+test("older imports can be compared by capture time without changing the video sequence", () => {
+  const photos = [
+    { id: "today", uri: "file:///today", projectId: "a", sequence: 1, createdAt: "2026-12-15T01:00:00+09:00" },
+    { id: "old", uri: "file:///old", projectId: "a", sequence: 2, createdAt: "2026-12-14T14:30:00Z" },
+    { id: "later", uri: "file:///later", projectId: "a", sequence: 3, createdAt: "2026-12-14T18:00:00Z" },
+    { id: "foreign", uri: "file:///other", projectId: "b", sequence: 1, createdAt: "2025-01-01" }
+  ];
+  const model = context.exports;
+  const original = structuredClone(photos);
+  const order = model.getBodyFrameComparisonCandidates(photos, "a", "date");
+  assert.equal(order.map(p => p.id).join(","), "old,today,later");
+  const defaults = model.getBodyFrameComparisonPhotos(photos, "a", "date");
+  assert.equal(defaults.before.id, "old");
+  assert.equal(defaults.after.id, "later");
+  const reversed = model.selectBodyFrameComparisonPhotos(photos, "a", "today", "old");
+  assert.equal(model.hasReversedComparisonDates(reversed), true);
+  assert.equal(model.selectBodyFrameComparisonPhotos(photos, "a", "today", "old", "date"), null);
+  const pair = model.selectBodyFrameComparisonPhotos(photos, "a", "old", "today", "date");
+  assert.equal(pair.before.id, "old");
+  assert.equal(pair.after.id, "today");
+  assert.equal(model.hasReversedComparisonDates(pair), false);
+  assert.equal(model.selectBodyFrameComparisonPhotos(photos, "a", "foreign", "today", "date"), null);
+  assert.deepEqual(photos, original);
+});
+
+test("same timestamps use sequence and a missing date stays available in project order", () => {
+  const photos = [
+    { id: "a", uri: "a", projectId: "one", sequence: 2, createdAt: "2026-12-01" },
+    { id: "b", uri: "b", projectId: "one", sequence: 1, createdAt: "2026-12-01" },
+    { id: "c", uri: "c", projectId: "one", sequence: 3, createdAt: "invalid" }
+  ];
+  assert.equal(context.exports.getBodyFrameComparisonCandidates(photos, "one").length, 3);
+  assert.equal(context.exports.getBodyFrameComparisonCandidates(photos, "one", "date").map(p => p.id).join(","), "b,a");
+});
+
 test("R3 screen supports photo picker, three view modes and original slider accessibility", () => {
   const screen = fs.readFileSync("features/records/BodyFrameCompareScreen.tsx", "utf8");
   const detail = fs.readFileSync("features/records/BodyFrameProjectDetailScreen.tsx", "utf8");

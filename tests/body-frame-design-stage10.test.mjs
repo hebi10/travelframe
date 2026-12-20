@@ -26,10 +26,10 @@ assert.ok(
   records.includes("Math.min(144, Math.max(116, Math.round(projectCardWidth * 0.40)))"),
   "thumbnail width must remain bounded for normal and enlarged font scales"
 );
-assert.ok(records.includes('projectCard: {\n    minHeight: 154,\n    flexDirection: "row"'), "every card remains a readable photo-led row");
+assert.ok(records.includes('projectBody: {\n    minHeight: 154,\n    flexDirection: "row"'), "every card remains a readable photo-led row");
 assert.ok(records.includes("formatProjectDate(project.createdAt)"));
 assert.ok(!records.includes("singleProjectCard") && !records.includes("singleProjectCopy"));
-assert.ok(records.includes('accessibilityLabel="바로 촬영"'));
+assert.ok(records.includes('accessibilityLabel={`${project.name} 프로젝트 촬영`}'));
 assert.ok(records.includes("createOnly") && records.includes("onCreateProject={handleCreateProject}"));
 assert.ok(records.includes("getProjectCover(project, photos)") && records.includes("cover.previewUri ?? cover.uri"));
 assert.ok(records.includes("getBodyProjectProgressSummary(photos, project)"));
@@ -64,7 +64,9 @@ assert.ok(recordsTab.includes("styles.primaryAction") && recordsTab.includes("st
 assert.ok(metricTab.includes("<BodyMeasurementSummaryCard") && metricTab.includes("onOpenHistory"));
 assert.ok(metricTab.includes('pathname: "/project/[id]/measurements"'));
 assert.ok(metricTab.includes("수치 기록을 사용하지 않는 프로젝트입니다."));
-assert.ok(metricTab.includes("setSettingsOpen(true)"));
+assert.ok(metricTab.includes("onPress={openProjectSettings}"));
+assert.equal(detail.match(/onPress=\{openProjectSettings\}/g)?.length, 2,
+  "both project settings entry points start from the stored project");
 assert.ok(statsTab.includes("styles.statGrid") && statsTab.includes("formatDate(project.createdAt)"));
 assert.ok(statsTab.includes('accessibilityLabel="프로젝트 촬영 알림 설정"'));
 assert.ok(statsTab.includes("summary.photoCount") && statsTab.includes("progressPercent"));

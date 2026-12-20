@@ -92,8 +92,8 @@ const cameraStyles = fs.readFileSync(
 );
 for (const token of [
   "overlayButton: {\n    minHeight: bodyFrameDesign.minTouchSize",
-  "overlayCompactButton: {\n    minHeight: bodyFrameDesign.minTouchSize",
-  "overlayConfirmButton: {\n    minHeight: bodyFrameDesign.minTouchSize",
+  "overlayCompactButton: {\n    minHeight: bodyFrameDesign.primaryButtonHeight",
+  "overlayConfirmButton: {\n    minHeight: bodyFrameDesign.primaryButtonHeight",
   "optionButton: {\n    minHeight: bodyFrameDesign.minTouchSize",
   "height: bodyFrameDesign.minTouchSize",
   "quickPillButton: {\n    minWidth: 48,\n    minHeight: bodyFrameDesign.minTouchSize",

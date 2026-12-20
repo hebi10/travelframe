@@ -1,12 +1,12 @@
 import { Feather } from "@expo/vector-icons";
 import { StyleSheet, View } from "react-native";
 
-import { bodyFrameDesign, getBodyFrameControlColors } from "@/constants/app-theme";
-import { useAppAppearance } from "@/lib/app-appearance";
+import { bodyFrameDesign } from "@/constants/app-theme";
 
 type TabGlyphProps = {
   kind: "camera" | "studio" | "video" | "plans" | "settings";
   focused: boolean;
+  color: string;
 };
 
 const iconNames = {
@@ -17,11 +17,7 @@ const iconNames = {
   settings: "settings"
 } as const;
 
-export function TabGlyph({ kind, focused }: TabGlyphProps) {
-  const { palette } = useAppAppearance();
-  const { selected, unselected } = getBodyFrameControlColors(palette);
-  const color = focused ? selected : unselected;
-
+export function TabGlyph({ kind, focused, color }: TabGlyphProps) {
   return (
     <View style={styles.glyph}>
       <Feather name={iconNames[kind]} size={bodyFrameDesign.iconSize} color={color} />

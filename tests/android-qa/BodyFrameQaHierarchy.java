@@ -2,6 +2,7 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
 import android.graphics.Rect;
 import android.graphics.Bitmap;
+import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.Process;
@@ -74,7 +75,7 @@ public final class BodyFrameQaHierarchy {
                 click = snapshot.click;
                 try { click.perform(automation, new File(output.getPath() + ".preclick.png")); } finally { publish(output, snapshot.render()); }
             } else {
-                snapshot = snapshot(automation, null);
+                snapshot = snapshot(automation, null, false);
                 publish(output, snapshot.render());
             }
             acknowledgement = (click == null ? "BODY_FRAME_QA_HIERARCHY_DUMPED " : "BODY_FRAME_QA_HIERARCHY_CLICKED ") + args[0];
@@ -98,7 +99,13 @@ public final class BodyFrameQaHierarchy {
                 try { thread.join(2000); } catch (InterruptedException error) { Thread.currentThread().interrupt(); status = 1; }
             }
         }
-        if (status == 0) { System.out.println(acknowledgement); System.out.flush(); }
+        if (status == 0) {
+            System.out.println(acknowledgement);
+            System.out.flush();
+            // On Android 10, System.exit can tear down an ART mutex while a
+            // runtime worker owns it. Let app_process shut down its VM normally.
+            if (Build.VERSION.SDK_INT == 29) return;
+        }
         System.exit(status);
     }
 
@@ -145,8 +152,8 @@ public final class BodyFrameQaHierarchy {
         }
     }
 
-    private static Snapshot snapshot(UiAutomation automation, String label) throws IOException {
-        AccessibilityNodeInfo root = freshRoot(automation);
+    private static Snapshot snapshot(UiAutomation automation, String label, boolean firstClickRead) throws IOException {
+        AccessibilityNodeInfo root = freshRoot(automation, firstClickRead);
         ClickTarget click = null;
         try {
             if (label != null) {
@@ -172,8 +179,9 @@ public final class BodyFrameQaHierarchy {
         int attempts = 0, shows = 0;
         String showResult = "not-requested";
         while (true) {
-            automation.clearCache();
-            Snapshot current = snapshot(automation, label);
+            // UiAutomation.clearCache() is available starting in API 34.
+            if (Build.VERSION.SDK_INT >= 34) automation.clearCache();
+            Snapshot current = snapshot(automation, label, attempts == 0 && shows == 0);
             ClickTarget target = current.click;
             boolean retained = false;
             try {
@@ -205,8 +213,8 @@ public final class BodyFrameQaHierarchy {
         }
     }
 
-    private static AccessibilityNodeInfo freshRoot(UiAutomation automation) throws IOException {
-        long deadline = SystemClock.uptimeMillis() + 3000;
+    private static AccessibilityNodeInfo freshRoot(UiAutomation automation, boolean firstClickRead) throws IOException {
+        long deadline = SystemClock.uptimeMillis() + 8000;
         do {
             AccessibilityNodeInfo root = automation.getRootInActiveWindow();
             if (root != null) {
@@ -216,7 +224,11 @@ public final class BodyFrameQaHierarchy {
             if (SystemClock.uptimeMillis() >= deadline) break;
             SystemClock.sleep(100);
         } while (true);
-        throw new IOException("No refreshed visible active-window root within 3 seconds");
+        // Only this first read can prove that neither SHOW_ON_SCREEN nor CLICK ran.
+        if (Build.VERSION.SDK_INT == 28 && firstClickRead) {
+            throw new IOException("BODY_FRAME_QA_NO_ROOT_BEFORE_ACTION");
+        }
+        throw new IOException("No refreshed visible active-window root within 8 seconds");
     }
 
     private static void appendNode(StringBuilder xml, AccessibilityNodeInfo node, int index, int depth, int[] count, Rect scrollClip, ClickTarget click, boolean ancestorsEnabled) throws IOException {

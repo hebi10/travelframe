@@ -33,8 +33,8 @@ for (const token of [
   "archiveBodyProject",
   '"latest"',
   '"first"',
-  'router.push("/camera")',
-  'router.push("/video-create")',
+  'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })',
+  'router.push({ pathname: "/video-create", params: { projectId: project.id } })',
   "setLastActiveProjectId"
 ]) {
   assert.ok(

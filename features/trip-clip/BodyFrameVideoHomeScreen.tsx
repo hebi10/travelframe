@@ -1,13 +1,9 @@
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
-import {
-  Feather } from "@expo/vector-icons";
+import { Feather } from "@expo/vector-icons";
 import { Image } from "@/components/private-media-image";
-import { router,
-  useFocusEffect } from "expo-router";
-import { useCallback,
-  useMemo,
-  useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -34,14 +30,10 @@ import {
   type WeeklyVideoExportUsage
 } from "@/lib/video-export-quota";
 import { getMadeVideos } from "@/lib/video-library";
+import { formatBodyFrameVideoDuration as formatDuration } from "@/lib/body-frame-video";
 import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
 import type { MadeVideoItem } from "@/types/video";
-
-const formatDuration = (seconds: number) =>
-  seconds < 60
-    ? `${Number.isInteger(seconds) ? seconds.toFixed(0) : seconds.toFixed(1)}초`
-    : `${Math.floor(seconds / 60)}분 ${Math.round(seconds % 60)}초`;
 
 const formatDate = (value: string) =>
   new Intl.DateTimeFormat("ko-KR", {
@@ -50,6 +42,15 @@ const formatDate = (value: string) =>
     month: "2-digit",
     day: "2-digit"
   }).format(new Date(value));
+
+const getProjectCover = (project: BodyProject, photos: PhotoItem[]) => {
+  const projectPhotos = getBodyProjectPhotos(photos, project.id);
+  return projectPhotos.find(photo => photo.id === project.coverPhotoId) ??
+    projectPhotos.sort((a, b) =>
+      (b.sequence ?? 0) - (a.sequence ?? 0) ||
+      new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    )[0] ?? null;
+};
 
 export default function BodyFrameVideoHomeScreen() {
   const insets = useSafeAreaInsets();
@@ -66,10 +67,16 @@ export default function BodyFrameVideoHomeScreen() {
   const [videos, setVideos] = useState<MadeVideoItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [guestUsage, setGuestUsage] = useState<WeeklyVideoExportUsage | null>(null);
+  const loadRequest = useRef(0);
+  const videoRequest = useRef<symbol | null>(null);
+  const [openingVideo, setOpeningVideo] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    const request = ++loadRequest.current;
+    setLoadFailed(false);
     setLoading(true);
     setMessage(null);
     try {
@@ -81,9 +88,10 @@ export default function BodyFrameVideoHomeScreen() {
           getLastActiveProjectId(),
           isLoggedIn
             ? Promise.resolve(null)
-            : getGuestWeeklyVideoExportUsage(planEntitlements.weeklyVideoExportLimit)
+            : getGuestWeeklyVideoExportUsage(planEntitlements.weeklyVideoExportLimit).catch(() => null)
         ]);
 
+      if (request !== loadRequest.current) return;
       const visibleProjects = storedProjects.filter((project) => !project.archived);
       const selectedProject = selectActiveBodyProject(
         visibleProjects,
@@ -95,15 +103,20 @@ export default function BodyFrameVideoHomeScreen() {
       setActiveProjectId(selectedProject?.id ?? null);
       setGuestUsage(nextGuestUsage);
     } catch {
-      setMessage("영상 정보를 불러오지 못했습니다.");
+      if (request === loadRequest.current) setLoadFailed(true);
     } finally {
-      setLoading(false);
+      if (request === loadRequest.current) setLoading(false);
     }
   }, [isLoggedIn, planEntitlements.weeklyVideoExportLimit]);
 
   useFocusEffect(
     useCallback(() => {
+      setOpeningVideo(false);
       void load();
+      return () => {
+        loadRequest.current++;
+        videoRequest.current = null;
+      };
     }, [load])
   );
 
@@ -115,25 +128,38 @@ export default function BodyFrameVideoHomeScreen() {
   const startVideo = useCallback(
     async (project?: BodyProject | null) => {
       const target = project ?? activeProject;
-      if (!target) {
+      if (videoRequest.current) return;
+      if (!target || target.archived) {
         setMessage("영상으로 만들 프로젝트가 없습니다.");
         return;
       }
 
-      await setLastActiveProjectId(target.id);
-      router.push("/video-create");
+      const request = Symbol();
+      videoRequest.current = request;
+      setOpeningVideo(true);
+      setMessage(null);
+      try {
+        const selectedId = await setLastActiveProjectId(target.id);
+        if (videoRequest.current !== request) return;
+        if (selectedId !== target.id) throw new Error("프로젝트 선택 실패");
+        router.push({ pathname: "/video-create", params: { projectId: target.id } });
+      } catch {
+        if (videoRequest.current !== request) return;
+        videoRequest.current = null;
+        setOpeningVideo(false);
+        setMessage("프로젝트를 선택하지 못했어요. 다시 시도해 주세요.");
+      }
     },
     [activeProject]
   );
 
-  const activeProjectPhotos = activeProject ? getBodyProjectPhotos(photos, activeProject.id) : [];
-  const activeProjectCover = activeProject
-    ? activeProjectPhotos.find(photo => photo.id === activeProject.coverPhotoId) ??
-      [...activeProjectPhotos].sort((a, b) => (b.sequence ?? 0) - (a.sequence ?? 0))[0]
-    : null;
+  const activeProjectCover = activeProject ? getProjectCover(activeProject, photos) : null;
   const activeProjectSummary = activeProject
     ? getBodyProjectProgressSummary(photos, activeProject)
     : null;
+  const progressPercent = activeProjectSummary
+    ? Math.min(100, Math.round(100 * activeProjectSummary.photoCount / activeProjectSummary.targetPhotoCount))
+    : 0;
   const recentVideos = videos.slice(0, 3);
 
   if (loading) {
@@ -147,124 +173,128 @@ export default function BodyFrameVideoHomeScreen() {
     );
   }
 
-  const savedVideosSection = (
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <View style={styles.savedHeadingCopy}>
-              <Text style={[styles.sectionTitle, { color: palette.text }]}>저장한 영상</Text>
-              <Text style={[styles.sectionCount, { color: palette.muted }]}>{videos.length}개</Text>
-            </View>
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => router.push("/video-library")}
-              style={styles.textButton}
-            >
-              <Text style={[styles.textButtonText, { color: palette.text }]}>
-                전체 보기
-              </Text>
-            </Pressable>
-          </View>
+  if (loadFailed) {
+    return (
+      <View style={[styles.centered, { backgroundColor: palette.background }]}>
+        <Text accessibilityRole="alert" style={[styles.centerDetail, { color: palette.text }]}>
+          영상 정보를 불러오지 못했습니다.
+        </Text>
+        <Pressable accessibilityRole="button" style={styles.textButton} onPress={() => void load()}>
+          <Text style={[styles.textButtonText, { color: palette.text }]}>다시 시도</Text>
+        </Pressable>
+      </View>
+    );
+  }
 
-          {recentVideos.length > 0 ? (
-            <View style={styles.list}>
-              {recentVideos.map((video) => (
-                <Pressable
-                  key={video.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${video.title} 영상 재생 및 상세, ${formatDuration(video.duration)}, ${formatDate(video.createdAt)}`}
-                  onPress={() =>
-                    router.push({
-                      pathname: "/video/[id]",
-                      params: { id: video.id }
-                    })
-                  }
-                  style={({ pressed }) => [
-                    styles.videoRow,
-                    {
-                      borderColor: palette.line,
-                      backgroundColor: palette.surface,
-                      opacity: pressed ? 0.82 : 1
-                    }
-                  ]}
-                >
-                  <View
-                    style={[
-                      styles.videoCover,
-                      { backgroundColor: palette.surfaceStrong }
-                    ]}
-                  >
-                    {video.coverUri ? (
-                      <Image
-                        source={{ uri: video.coverUri }}
-                        style={styles.videoCoverImage}
-                        contentFit="contain"
-                        accessible={false}
-                      />
-                    ) : (
-                      <Feather name="film" size={20} color={palette.muted} />
-                    )}
-                    <View pointerEvents="none" style={styles.videoPlayIndicator}>
-                      <Feather name="play" size={14} color="#FFFFFF" />
-                    </View>
-                  </View>
-                  <View style={styles.rowCopy}>
-                    <Text
-                      numberOfLines={2}
-                      style={[styles.rowTitle, { color: palette.text }]}
-                    >
-                      {video.title}
-                    </Text>
-                    <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                      {formatDate(video.createdAt)}
-                    </Text>
-                    <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                      {formatDuration(video.duration)} · {video.ratio}
-                    </Text>
-                  </View>
-                  <View style={styles.rowAction}>
-                    <Text style={[styles.rowActionText, { color: palette.text }]}>재생</Text>
-                    <Feather name="chevron-right" size={16} color={palette.muted} />
-                  </View>
-                </Pressable>
-              ))}
-            </View>
-          ) : (
-            <View style={[styles.emptyCard, { borderColor: palette.line }]}>
-              <Image
-                source={require("../../assets/ui/illustrations/empty-videos.png")}
-                style={styles.emptyArtwork}
-                contentFit="contain"
-                accessibilityLabel="저장한 영상이 없는 상태"
-              />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>
-                아직 저장한 영상이 없습니다.
-              </Text>
-              <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                프로젝트를 선택해 첫 변화 영상을 만들어 보세요.
-              </Text>
-            </View>
-          )}
+  const savedVideosSection = (
+    <View style={styles.section}>
+      <View style={styles.sectionHeader}>
+        <View style={styles.savedHeadingCopy}>
+          <Text style={[styles.sectionTitle, { color: palette.text }]}>저장한 영상</Text>
+          <Text style={[styles.sectionCount, { color: palette.muted }]}>{videos.length}개</Text>
         </View>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => router.push("/video-library")}
+          style={styles.textButton}
+        >
+          <Text style={[styles.textButtonText, { color: palette.text }]}>
+            전체 보기
+          </Text>
+        </Pressable>
+      </View>
+
+      {recentVideos.length > 0 ? (
+        <View style={styles.list}>
+          {recentVideos.map((video) => (
+            <Pressable
+              key={video.id}
+              accessibilityRole="button"
+              accessibilityLabel={`${video.title} 영상 재생 및 상세, ${formatDuration(video.duration)}, ${formatDate(video.createdAt)}`}
+              onPress={() =>
+                router.push({
+                  pathname: "/video/[id]",
+                  params: { id: video.id }
+                })
+              }
+              style={({ pressed }) => [
+                styles.videoRow,
+                {
+                  borderColor: palette.line,
+                  backgroundColor: palette.surface,
+                  opacity: pressed ? 0.82 : 1
+                }
+              ]}
+            >
+              <View
+                style={[
+                  styles.videoCover,
+                  { backgroundColor: palette.surfaceStrong }
+                ]}
+              >
+                {video.coverUri ? (
+                  <Image
+                    source={{ uri: video.coverUri }}
+                    style={styles.videoCoverImage}
+                    contentFit="contain"
+                    accessible={false}
+                  />
+                ) : (
+                  <Feather name="film" size={20} color={palette.muted} />
+                )}
+                <View pointerEvents="none" style={styles.videoPlayIndicator}>
+                  <Feather name="play" size={14} color="#FFFFFF" />
+                </View>
+              </View>
+              <View style={styles.rowCopy}>
+                <Text
+                  numberOfLines={2}
+                  style={[styles.rowTitle, { color: palette.text }]}
+                >
+                  {video.title}
+                </Text>
+                <Text style={[styles.rowDetail, { color: palette.muted }]}>
+                  {formatDate(video.createdAt)}
+                </Text>
+                <Text style={[styles.rowDetail, { color: palette.muted }]}>
+                  {formatDuration(video.duration)} · {video.ratio}
+                </Text>
+              </View>
+              <View style={styles.rowAction}>
+                <Text style={[styles.rowActionText, { color: palette.text }]}>재생</Text>
+                <Feather name="chevron-right" size={16} color={palette.muted} />
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      ) : (
+        <View style={[styles.emptyCard, { borderColor: palette.line }]}>
+          <Feather name="film" size={36} color={palette.muted} accessible={false} />
+          <Text style={[styles.emptyTitle, { color: palette.text }]}>
+            아직 저장한 영상이 없습니다.
+          </Text>
+          <Text style={[styles.emptyDetail, { color: palette.muted }]}>
+            {activeProject ? "위 버튼으로 첫 변화 영상을 만들어 보세요." : "프로젝트에 사진을 기록하면 영상을 만들 수 있습니다."}
+          </Text>
+        </View>
+      )}
+    </View>
   );
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 20, 28),
+            paddingTop: Math.max(insets.top + 20, 28) - insets.top,
             paddingBottom: insets.bottom + 36
           }
         ]}
       >
-        <View style={styles.header}>
-          <Text style={[styles.pageTitle, { color: palette.text }]}>영상</Text>
-          <Text style={[styles.pageDetail, { color: palette.muted }]}>
-            프로젝트 기록을 영상으로 만들고 보관합니다.
-          </Text>
-        </View>
+        <Text accessibilityRole="header" style={[styles.pageTitle, { color: palette.text }]}>영상</Text>
 
         <View
           style={[
@@ -289,54 +319,80 @@ export default function BodyFrameVideoHomeScreen() {
                   accessible={false}
                 />
               ) : (
-                <Image
-                  source={require("../../assets/ui/illustrations/feature-video.png")}
-                  style={styles.heroIllustration}
-                  contentFit="contain"
-                  accessible={false}
-                />
+                <Feather name="folder" size={32} color={palette.muted} accessible={false} />
               )}
             </View>
             <View style={styles.heroCopy}>
-              <Text style={[styles.heroEyebrow, { color: palette.muted }]}>선택 프로젝트</Text>
-              <Text numberOfLines={2} style={[styles.heroTitle, { color: palette.text }]}>
+              <Text accessibilityLabel={activeProject ? `선택 프로젝트 ${activeProject.name}` : undefined}
+                style={[styles.heroTitle, { color: palette.text }]}>
                 {activeProject?.name ?? "변화 영상 만들기"}
               </Text>
-              <Text style={[styles.heroDetail, { color: palette.muted }]}>
-                {activeProjectSummary
-                  ? `${activeProjectSummary.photoCount}장 · 예상 영상 ${formatDuration(activeProjectSummary.durationSeconds)}`
-                  : "먼저 프로젝트를 만들어 주세요."}
-              </Text>
+              {activeProjectSummary ? (
+                <>
+                  <Text style={[styles.heroDetail, { color: palette.muted }]}>
+                    기록 {activeProjectSummary.photoCount} / {activeProjectSummary.targetPhotoCount}장 · {progressPercent}%
+                  </Text>
+                  <View
+                    accessible
+                    accessibilityRole="progressbar"
+                    accessibilityLabel="프로젝트 기록 진행률"
+                    accessibilityValue={{ min: 0, max: 100, now: progressPercent }}
+                    style={[styles.progressTrack, { backgroundColor: palette.surfaceStrong }]}
+                  >
+                    <View style={[styles.progressFill, { width: `${progressPercent}%`, backgroundColor: palette.text }]} />
+                  </View>
+                  <Text style={[styles.heroDetail, { color: palette.muted }]}>
+                    예상 영상 {formatDuration(activeProjectSummary.durationSeconds)}
+                  </Text>
+                </>
+              ) : (
+                <Text style={[styles.heroDetail, { color: palette.muted }]}>
+                  기록 탭에서 프로젝트를 먼저 만들어 주세요.
+                </Text>
+              )}
             </View>
           </View>
+          {activeProject ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"
+              accessibilityHint={activeProject.name}
+              disabled={openingVideo}
+              accessibilityState={{ disabled: openingVideo, busy: openingVideo }}
+              onPress={() => void startVideo()}
+              style={[styles.primaryButton, { backgroundColor: primaryColor, opacity: openingVideo ? 0.6 : 1 }]}
+            >
+              <Feather name="play" size={16} color={primaryTextColor} />
+              <Text style={[styles.primaryButtonText, { color: primaryTextColor }]}>변화 영상 만들기</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => router.push("/studio")}
+              style={[styles.primaryButton, { backgroundColor: primaryColor }]}
+            >
+              <Text style={[styles.primaryButtonText, { color: primaryTextColor }]}>기록에서 프로젝트 만들기</Text>
+            </Pressable>
+          )}
+          <Text accessibilityLiveRegion="polite" style={[styles.quotaText, { color: palette.muted }]}>
+            {isLoggedIn
+              ? "영상 출력 횟수 제한 없음"
+              : guestUsage
+                ? `비로그인 사용자는 주 1회 출력 · 이번 주 ${guestUsage.remaining}회 남음`
+                : "이번 주 남은 출력 횟수를 확인할 수 없습니다."}
+          </Text>
+          {message ? (
+            <Text accessibilityRole="alert" style={[styles.message, { color: palette.text }]}>{message}</Text>
+          ) : null}
         </View>
-        <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="선택한 프로젝트로 변화 영상 만들기"
-            disabled={!activeProject}
-            accessibilityState={{ disabled: !activeProject }}
-            onPress={() => void startVideo()}
-            style={[
-              styles.primaryButton,
-              {
-                backgroundColor: primaryColor,
-                opacity: activeProject ? 1 : 0.4
-              }
-            ]}
-          >
-            <Feather name="play" size={16} color={primaryTextColor} />
-            <Text style={[styles.primaryButtonText, { color: primaryTextColor }]}>
-              영상 만들기
-            </Text>
-          </Pressable>
 
-        {recentVideos.length > 0 ? savedVideosSection : null}
+        {savedVideosSection}
 
         {planEntitlements.showWatermark ? (
           <View style={[styles.policyRow, { borderColor: palette.line, backgroundColor: palette.surface }]}>
             <Feather name="film" size={16} color={palette.muted} />
             <Text style={[styles.policyText, { color: palette.muted }]}>
-              Pro 이상에서는 광고와 영상 워터마크를 제거하고 고급 출력 옵션을 사용할 수 있습니다.
+              Pro 이상 · 1080p 출력과 워터마크 제거
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -349,48 +405,27 @@ export default function BodyFrameVideoHomeScreen() {
           </View>
         ) : null}
 
-        <View
-          style={[
-            styles.policyRow,
-            {
-              borderColor: palette.line,
-              backgroundColor: palette.background
-            }
-          ]}
-        >
-          <Feather name="info" size={16} color={palette.muted} />
-          <Text style={[styles.policyText, { color: palette.muted }]}>
-            {isLoggedIn
-              ? "로그인 사용자는 영상 출력 횟수 제한이 없습니다."
-              : `비로그인 사용자는 주 1회 출력할 수 있습니다. 이번 주 ${guestUsage?.count ?? 0}/1회 사용`}
-          </Text>
-        </View>
+        {projects.length > 1 ? (
+          <View style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>프로젝트</Text>
+              <Text style={[styles.sectionCount, { color: palette.muted }]}>
+                {projects.length}개
+              </Text>
+            </View>
 
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>프로젝트</Text>
-            <Text style={[styles.sectionCount, { color: palette.muted }]}>
-              {projects.length}개
-            </Text>
-          </View>
-
-          {projects.length > 0 ? (
             <View style={styles.list}>
               {projects.map((project) => {
                 const summary = getBodyProjectProgressSummary(photos, project);
                 const selected = project.id === activeProject?.id;
-                const projectPhotos = getBodyProjectPhotos(photos, project.id);
-                const coverPhoto =
-                  projectPhotos.find((photo) => photo.id === project.coverPhotoId) ??
-                  [...projectPhotos].sort(
-                    (first, second) => (second.sequence ?? 0) - (first.sequence ?? 0)
-                  )[0];
+                const coverPhoto = selected ? activeProjectCover : getProjectCover(project, photos);
                 return (
                   <Pressable
                     key={project.id}
                     accessibilityRole="button"
                     accessibilityLabel={`${project.name} 프로젝트로 영상 만들기`}
-                    accessibilityState={{ selected }}
+                    disabled={openingVideo}
+                    accessibilityState={{ selected, disabled: openingVideo }}
                     onPress={() => void startVideo(project)}
                     style={({ pressed }) => [
                       styles.projectRow,
@@ -414,14 +449,11 @@ export default function BodyFrameVideoHomeScreen() {
                       )}
                     </View>
                     <View style={styles.rowCopy}>
-                      <Text
-                        numberOfLines={1}
-                        style={[styles.rowTitle, { color: palette.text }]}
-                      >
+                      <Text style={[styles.rowTitle, { color: palette.text }]}>
                         {project.name}
                       </Text>
                       <Text style={[styles.rowDetail, { color: palette.muted }]}>
-                        기록 {summary.photoCount}개 · 예상 {formatDuration(summary.durationSeconds)}
+                        기록 {summary.photoCount}장 · 예상 {formatDuration(summary.durationSeconds)}
                       </Text>
                     </View>
                     <View style={styles.rowAction}>
@@ -434,29 +466,9 @@ export default function BodyFrameVideoHomeScreen() {
                 );
               })}
             </View>
-          ) : (
-            <View style={[styles.emptyCard, { borderColor: palette.line }]}>
-              <Image
-                source={require("../../assets/ui/illustrations/empty-project.png")}
-                style={styles.emptyArtwork}
-                contentFit="contain"
-                accessibilityLabel="프로젝트가 없는 상태"
-              />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>
-                프로젝트가 없습니다.
-              </Text>
-              <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                기록 탭에서 프로젝트를 만든 뒤 영상 제작을 시작할 수 있습니다.
-              </Text>
-            </View>
-          )}
-        </View>
-
-        {recentVideos.length === 0 ? savedVideosSection : null}
-
-        {message ? (
-          <Text style={[styles.message, { color: palette.muted }]}>{message}</Text>
+          </View>
         ) : null}
+
       </ScrollView>
     </View>
   );
@@ -478,21 +490,14 @@ const styles = StyleSheet.create({
   },
   content: {
     width: "100%",
-    maxWidth: bodyFrameDesign.contentMaxWidth,
+    maxWidth: bodyFrameDesign.listMaxWidth + bodyFrameDesign.horizontalPadding * 2,
     alignSelf: "center",
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
     gap: 12
   },
-  header: {
-    gap: 6
-  },
   pageTitle: {
     fontSize: bodyFrameTypography.pageTitle,
     fontWeight: "600"
-  },
-  pageDetail: {
-    fontSize: bodyFrameTypography.body,
-    lineHeight: 20
   },
   heroCard: {
     gap: 8,
@@ -513,10 +518,6 @@ const styles = StyleSheet.create({
     overflow: "hidden",
     borderRadius: bodyFrameDesign.cardRadius
   },
-  heroIllustration: {
-    width: 74,
-    height: 74
-  },
   heroCoverFrame: {
     width: 98,
     height: 122
@@ -525,10 +526,8 @@ const styles = StyleSheet.create({
     width: "100%",
     height: "100%"
   },
-  heroEyebrow: {
-    fontSize: bodyFrameTypography.caption,
-    fontWeight: "600"
-  },
+  progressTrack: { height: 6, borderRadius: 2, overflow: "hidden" },
+  progressFill: { height: "100%" },
   heroCopy: {
     flex: 1,
     minWidth: 0,
@@ -536,7 +535,7 @@ const styles = StyleSheet.create({
   },
   heroTitle: {
     fontSize: bodyFrameTypography.sectionTitle,
-    fontWeight: "600"
+    fontWeight: "700"
   },
   heroDetail: {
     fontSize: bodyFrameTypography.caption,
@@ -551,9 +550,12 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   primaryButtonText: {
+    flexShrink: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "700"
   },
+  quotaText: { fontSize: bodyFrameTypography.caption, textAlign: "center" },
   policyRow: {
     minHeight: bodyFrameDesign.minTouchSize,
     flexDirection: "row",
@@ -584,6 +586,7 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   savedHeadingCopy: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "baseline",
     flexWrap: "wrap",
@@ -593,7 +596,9 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption
   },
   textButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    minWidth: bodyFrameDesign.primaryButtonHeight,
+    alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4
   },
@@ -680,11 +685,6 @@ const styles = StyleSheet.create({
   videoCoverImage: {
     width: "100%",
     height: "100%"
-  },
-  emptyArtwork: {
-    width: 88,
-    height: 88,
-    alignSelf: "center"
   },
   emptyCard: {
     gap: 8,

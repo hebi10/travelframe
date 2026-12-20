@@ -21,7 +21,7 @@ for (const token of [
   'showBodyFat: false',
   'customText: ""',
   'position: "bottom-right"',
-  'String(date.getFullYear()).slice(-2)',
+  'String(date.getUTCFullYear()).slice(-2)',
   'parts.join(" · ")'
 ]) {
   assert.ok(videoModel.includes(token), `video overlay model missing: ${token}`);

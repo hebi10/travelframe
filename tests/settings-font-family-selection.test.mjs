@@ -30,7 +30,9 @@ for (const snippet of [
   "useFonts(APP_FONT_SOURCES)",
   "FontLoadProvider",
   "useAppFontsReady",
-  'source: require("../assets/fonts/NotoSansKR.ttf")',
+  'source: require("../assets/fonts/NotoSansKR-Medium.ttf")',
+  'require("../assets/fonts/NotoSansKR-SemiBold.ttf")',
+  'require("../assets/fonts/NotoSansKR-Bold.ttf")',
   'source: require("../assets/fonts/NanumGothic-Regular.ttf")',
   'source: require("../assets/fonts/GowunDodum-Regular.ttf")',
   'source: require("../assets/fonts/Gugi-Regular.ttf")',
@@ -71,7 +73,8 @@ assert.ok(
 assert.ok(
   settingsSource.includes("APP_FONT_OPTIONS") &&
     settingsSource.includes("fontFamilyPreview={font.value}") &&
-    settingsSource.includes("fontFamily: previewFontFamily"),
+    settingsSource.includes("getResolvedFontStyle(") &&
+    settingsSource.includes("...previewFont"),
   "font style modal should preview each option using its own font family"
 );
 
