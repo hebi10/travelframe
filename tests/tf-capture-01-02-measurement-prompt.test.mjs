@@ -172,6 +172,15 @@ const runSubmit = async ({ drafts = { weight: "", bodyFat: "" }, note = "", entr
 const blank = await runSubmit();
 assert.deepEqual(blank.saves, [], "blank fields must not create an empty measurement record");
 assert.deepEqual(blank.close, ["skip"]);
+const existingManual = { id: "existing", source: "manual", recordedAt: record.recordedAt, weightKg: 72.5 };
+const cleared = await runSubmit({ entry: existingManual });
+assert.deepEqual(cleared.saves, [], "clearing the last manual value must not replace the record with an empty one");
+assert.deepEqual(cleared.close, [], "keep the editor open so the user can restore a value or choose deletion");
+assert.match(cleared.errors.at(-1), /수치나 메모/);
+const memoOnly = await runSubmit({ entry: existingManual, note: "  컨디션 기록  " });
+assert.equal(memoOnly.saves.length, 1, "a memo alone is still meaningful content");
+assert.equal(memoOnly.saves[0].note, "컨디션 기록");
+assert.equal(memoOnly.saves[0].weightKg, undefined);
 const filled = await runSubmit({ drafts: { weight:"74.2", bodyFat:"17.1" }, note:"운동 완료" });
 assert.equal(filled.saves.length, 1);
 assert.equal(filled.saves[0].projectId, "new");
