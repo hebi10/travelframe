@@ -228,6 +228,11 @@ export function BodyMeasurementEditorSheet({
     };
     const changedFields = bodyMeasurementValueFields.filter((field) => values[field] !== entry?.[field]);
     const isImported = entry?.source === "health_connect";
+    if (entry && !isImported && changedFields.length > 0 &&
+      bodyMeasurementValueFields.every((field) => values[field] === undefined)) {
+      setSaveError("수치나 메모를 하나 이상 입력해 주세요. 기록을 지우려면 삭제 버튼을 눌러 주세요.");
+      return;
+    }
     const saveMeasurement = changedFields.length > 0 ||
       Boolean(entry && dateChanged && (!onSavePhotoDate || !isImported));
     if (!saveMeasurement && !(onSavePhotoDate && dateChanged)) {
