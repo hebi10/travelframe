@@ -52,7 +52,7 @@ const groupBackupDocuments = (documents: QueryDocumentSnapshot[]) => {
   return byProject;
 };
 
-const backupTime = (data: DocumentData) => dateValue(data.lastBackedUpAt) ?? dateValue(data.backedUpAt);
+const backupTime = (data: DocumentData) => dateValue(data.lastBackedUpAt ?? data.backedUpAt);
 
 export const getProjectCloudBackupStatuses = async ({
   user
@@ -86,10 +86,10 @@ export const getProjectCloudBackupStatuses = async ({
   const photosByProject = groupBackupDocuments(remotePhotos.docs);
   const videosByProject = groupBackupDocuments(remoteVideos.docs);
   const measurementsByProject = groupBackupDocuments(remoteMeasurements.docs);
-  const settingsDates = new Map(remoteSettings.docs.map(item => [item.id, backupTime(item.data())]));
+  const settingsDates = new Map(remoteSettings.docs.map(item => [item.id, dateValue(item.data().backedUpAt)]));
   const localCounts = new Map<string, number>();
   for (const { projectId } of photos) {
-    if (projectId) localCounts.set(projectId, (localCounts.get(projectId) ?? 0) + 1);
+    if (typeof projectId === "string") localCounts.set(projectId, (localCounts.get(projectId) ?? 0) + 1);
   }
   const slotMap = new Map(slots.map((slot) => [slot.projectId, slot]));
 
