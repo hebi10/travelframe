@@ -55,16 +55,16 @@ test("UI-R04 chart explains values, dates, units and change without color-only m
 });
 
 test("UI-R04 holds filters and values readable at 360dp and expanded width", () => {
-  assert.ok(history.includes("const wideStats = contentWidth >= 560;"));
+  assert.ok(history.includes("const wideStats = contentWidth / textScale >= 360"));
   assert.ok(history.includes("wide && styles.overviewStatWide"));
   assert.match(history, /overviewStatWide:\s*\{\s*width:\s*"24%"/);
   assert.match(history, /overviewStat:\s*\{[^}]*width:\s*"48%"[^}]*minWidth:\s*0/);
-  assert.match(history, /periodButton:\s*\{[^}]*minWidth:\s*0[^}]*minHeight:\s*bodyFrameDesign\.minTouchSize/);
+  assert.match(history, /periodButton:\s*\{[^}]*minWidth:\s*0[^}]*minHeight:\s*bodyFrameDesign\.primaryButtonHeight/);
   assert.ok(history.includes("accessibilityLabel=\"기록 지표 선택, 좌우로 이동\""));
-  assert.ok(history.includes("numberOfLines={1} style={[styles.periodButtonText"));
-  assert.ok(history.includes("numberOfLines={2}"));
-  assert.ok(history.includes("formatSummaryDate(seriesSummary.first.recordedAt)"));
-  assert.ok(history.includes("formatSummaryDate(seriesSummary.latest.recordedAt)"));
+  assert.ok(history.includes("styles.periodButtonText") && history.includes("styles.periodButtonStacked"));
+  assert.ok(history.includes("styles.historyMainStacked"));
+  assert.ok(chart.includes("formatRangeDate(summary.first.recordedAt)"));
+  assert.ok(chart.includes("formatRangeDate(summary.latest.recordedAt)"));
   assert.ok(history.includes("styles.historyReading") && history.includes("styles.historyUnit"));
   assert.ok(history.includes("selectedMetric") && history.includes("selectedPeriod"));
 });

@@ -49,7 +49,8 @@ assert.ok(videoCreate.includes("saveMadeVideo("));
 assert.match(settings, /settingRow:\s*\{[^}]*minHeight:\s*48/);
 assert.match(settings, /settingRow:\s*\{[^}]*paddingVertical:\s*6/);
 assert.ok(settings.includes("accessibilityHint={onPress ? detail : undefined}"));
-assert.ok(settings.includes("numberOfLines={wrapValue ? 2 : 1}"));
+assert.ok(settings.includes("styles.settingRowMark"));
+assert.doesNotMatch(settings, /<Text[^>]*numberOfLines[^>]*styles\.settingRowMark/);
 assert.ok(settings.includes("saveAppSettings("));
 assert.ok(settings.includes("setActiveSetting(\"fontStyle\")"));
 

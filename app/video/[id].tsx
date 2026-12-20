@@ -28,6 +28,7 @@ import { useAppAppearance } from "@/lib/app-appearance";
 import { getUserFacingErrorMessage } from "@/lib/user-facing-error";
 import { saveVideoToLibrary, shareVideo } from "@/lib/trip-clip-export";
 import { getMadeVideoById, requireLocalMadeVideo } from "@/lib/video-library";
+import { formatBodyFrameVideoDuration as formatDuration } from "@/lib/body-frame-video";
 import { getVideoAspectRatio } from "@/lib/video-utils";
 import type { MadeVideoItem } from "@/types/video";
 
@@ -52,13 +53,6 @@ const formatDate = (value: string) =>
     hour: "2-digit",
     minute: "2-digit"
   }).format(new Date(value));
-
-const formatDuration = (seconds: number) => {
-  const safeSeconds = Math.max(0, Math.round(seconds));
-  const minutes = Math.floor(safeSeconds / 60);
-  const restSeconds = safeSeconds % 60;
-  return `${String(minutes).padStart(2, "0")}:${String(restSeconds).padStart(2, "0")}`;
-};
 
 export default function VideoDetailScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
@@ -123,7 +117,7 @@ export default function VideoDetailScreen() {
   const showLoginRequiredForVideoCreation = () => {
     Alert.alert(
       "로그인이 필요합니다",
-      "동영상 만들기와 다시 편집하기는 로그인 후 사용할 수 있습니다.",
+      "다시 편집하려면 로그인하세요.",
       [
         { text: "닫기", style: "cancel" },
         { text: "로그인하기", onPress: () => router.push("/account" as Href) }
@@ -165,7 +159,7 @@ export default function VideoDetailScreen() {
     <>
       <Stack.Screen options={{ title: headerTitle }} />
       <ScrollView
-        style={[styles.screen, { backgroundColor: palette.background }]}
+        style={[styles.screen, { backgroundColor: palette.background, marginTop: insets.top }]}
         contentContainerStyle={[styles.content, { paddingBottom: bottomSafePadding }]}
         contentInsetAdjustmentBehavior="automatic"
       >
@@ -229,9 +223,6 @@ export default function VideoDetailScreen() {
         </View>
 
         <View style={styles.header}>
-          <Text selectable style={[styles.eyebrow, { color: palette.muted }]}>
-            만든 영상
-          </Text>
           <Text selectable style={[styles.title, { color: palette.text }]}>
             {video.title}
           </Text>
@@ -246,10 +237,6 @@ export default function VideoDetailScreen() {
           <MetaRow label="사진" value={`${video.photoIds.length}장`} />
           <MetaRow label="음악" value={video.musicLabel} />
         </View>
-
-        {video.coverUri ? (
-          <Image source={{ uri: video.coverUri }} style={[styles.coverImage, { borderColor: palette.line, backgroundColor: palette.surface }]} contentFit="contain" accessible={false} />
-        ) : null}
 
         <View style={styles.actions}>
           {(["save", "share"] as const).map((action) => (
@@ -430,15 +417,15 @@ const styles = StyleSheet.create({
     justifyContent: "space-between"
   },
   backButton: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize,
+    width: Math.max(bodyFrameDesign.minTouchSize, bodyFrameDesign.primaryButtonHeight),
+    height: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.buttonRadius
   },
-  topBarSpacer: { width: bodyFrameDesign.minTouchSize },
-  pageTitle: { fontSize: bodyFrameTypography.pageTitle, fontWeight: "600" },
+  topBarSpacer: { width: bodyFrameDesign.primaryButtonHeight },
+  pageTitle: { flex: 1, textAlign: "center", fontSize: bodyFrameTypography.pageTitle, fontWeight: "600" },
   videoFrame: {
     width: "100%",
     maxWidth: 480,
@@ -494,20 +481,13 @@ const styles = StyleSheet.create({
   videoUnavailableText: {
     color: colors.inverse,
     fontSize: typography.body,
-    fontWeight: "800",
+    fontWeight: "700",
     lineHeight: 22,
     textAlign: "center",
     letterSpacing: 0
   },
   header: {
     gap: 8
-  },
-  eyebrow: {
-    color: colors.muted,
-    fontSize: typography.eyebrow,
-    fontWeight: "800",
-    letterSpacing: 0,
-    textTransform: "uppercase"
   },
   title: {
     color: colors.text,
@@ -548,13 +528,6 @@ const styles = StyleSheet.create({
     textAlign: "right",
     letterSpacing: 0
   },
-  coverImage: {
-    width: "100%",
-    aspectRatio: 4 / 5,
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.surface
-  },
   actions: {
     gap: 10
   },
@@ -570,7 +543,7 @@ const styles = StyleSheet.create({
   darkButtonText: {
     color: colors.inverse,
     fontSize: bodyFrameTypography.button,
-    fontWeight: "800",
+    fontWeight: "700",
     letterSpacing: 0
   },
   lightButton: {
@@ -585,13 +558,7 @@ const styles = StyleSheet.create({
   lightButtonText: {
     color: colors.text,
     fontSize: bodyFrameTypography.button,
-    fontWeight: "800",
-    letterSpacing: 0
-  },
-  emptyTitle: {
-    color: colors.text,
-    fontSize: typography.section,
-    fontWeight: "800",
+    fontWeight: "700",
     letterSpacing: 0
   },
   message: {

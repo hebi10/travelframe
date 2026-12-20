@@ -6,7 +6,11 @@ const source = fs.readFileSync("features/trip-clip/BodyFrameVideoScreen.tsx", "u
 const tree = ts.createSourceFile("screen.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 let callback;
 let recordCallback;
+let retryAlbumSave;
 const visit = (node) => {
+  if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "retryAlbumSave") {
+    retryAlbumSave = node.initializer.getText(tree);
+  }
   if (ts.isVariableDeclaration(node) && node.name.getText(tree) === "createVideo") {
     callback = node.initializer.arguments[0].getText(tree);
   }
@@ -22,6 +26,8 @@ const compile = (code) => ts.transpileModule(code, {
 }).outputText;
 const limitExports = {};
 vm.runInNewContext(compile(fs.readFileSync("lib/local-library-limit.ts", "utf8")), { exports: limitExports });
+const videoHelpers = {};
+vm.runInNewContext(compile(fs.readFileSync("lib/body-frame-video.ts", "utf8")), { exports: videoHelpers });
 
 const runExport = async (storedCount, overrides = {}) => {
   const events = [];
@@ -30,6 +36,7 @@ const runExport = async (storedCount, overrides = {}) => {
   const savedVideos = [];
   const albumRetries = [];
   const context = {
+    ...videoHelpers,
     exportController: { current: null },
     AbortController,
     assertBodyFrameExportActive: signal => { if (signal.aborted) throw new Error("취소되었습니다"); },
@@ -37,6 +44,13 @@ const runExport = async (storedCount, overrides = {}) => {
     setAlbumRetryUri: uri => albumRetries.push(uri),
     activeProject: { id: "a", name: "기록" },
     editingVideo: null,
+    availablePhotos: [{ id: "photo", uri: "file:///photo.jpg" }],
+    setEditingVideo: () => {},
+    confirmVideoSave: async () => "copy",
+    updateMadeVideo: async (id, changes) => {
+      events.push("replace");
+      return { ...changes, id, uri: "file:///replacement.mp4" };
+    },
     selectedTrack: null,
     normalizeBodyFrameVideoOptions: (value) => value,
     getMeasurementForPhoto: () => null,
@@ -110,8 +124,63 @@ const cancelledRecording = await runExport(0, { recordProjectVideo: async signal
 assert.deepEqual(cancelledRecording.events, [], "cancelled recording never reaches either save destination");
 assert.match(cancelledRecording.messages.at(-1), /취소/);
 
-const videoHelpers = {};
-vm.runInNewContext(compile(fs.readFileSync("lib/body-frame-video.ts", "utf8")), { exports: videoHelpers });
+const editingVideo = { id: "saved", projectId: "a", title: "기록", photoIds: ["photo", "gone"] };
+const edits = { editingVideo, getMadeVideos: async () => [editingVideo] };
+let warned;
+const copied = await runExport(1, { ...edits, confirmVideoSave: async missing => { warned = missing; return "copy"; } });
+assert.equal(warned, 1);
+assert.deepEqual(copied.events, ["record", "app-save", "external-save", "ad"]);
+assert.deepEqual(Array.from(copied.savedVideos[0].photoIds), ["photo"]);
+assert.match(copied.savedVideos[0].title, /사본/);
+assert.deepEqual((await runExport(1, { ...edits, confirmVideoSave: async () => null })).events, []);
+assert.deepEqual((await runExport(1, { ...edits, isLoggedIn: false })).events, []);
+assert.deepEqual((await runExport(1, { ...edits, confirmVideoSave: async () => "replace" })).events, [],
+  "a missing photo must never result in replacing the original video");
+assert.deepEqual((await runExport(1, { ...edits, availablePhotos: [{ id: "photo" }, { id: "gone" }],
+  confirmVideoSave: async () => "replace" })).events, ["record", "replace", "external-save", "ad"]);
+assert.deepEqual((await runExport(30, { editingVideo })).events, [], "a copy still consumes library capacity");
+
+const controller = { current: null };
+const cancellableAtSave = [];
+const original = await runExport(1, {
+  exportController: controller,
+  recordProjectVideo: async () => {
+    cancellableAtSave.push(Boolean(controller.current));
+    return { uri: "file:///video.mp4", coverUri: "file:///cover.jpg", cleanup: async () => {} };
+  },
+  saveMadeVideo: async video => {
+    cancellableAtSave.push(Boolean(controller.current));
+    return { ...video, uri: "file:///persisted.mp4" };
+  },
+  saveVideoToLibrary: async () => { cancellableAtSave.push(Boolean(controller.current)); }
+});
+assert.deepEqual(cancellableAtSave, [true, false, false], "only preparation and encoding can be cancelled");
+assert.match(original.messages.at(-1), /저장했습니다/);
+assert.ok(retryAlbumSave, "album retry must be available independently of encoding");
+const retryState = { albumRetryUri: "file:///persisted.mp4", isExporting: false };
+const retryStages = [];
+let retryMessage;
+const retry = vm.runInNewContext(compile(`(${retryAlbumSave})`), {
+  ...retryState,
+  setIsExporting: value => { retryState.isExporting = value; },
+  setExportProgress: value => retryStages.push(value),
+  setAlbumRetryUri: uri => { retryState.albumRetryUri = uri; },
+  setMessage: value => { retryMessage = value; },
+  saveVideoToLibrary: async uri => assert.equal(uri, "file:///persisted.mp4"),
+  getUserFacingErrorMessage: error => error.message
+});
+await retry();
+assert.equal(retryState.albumRetryUri, null);
+assert.equal(retryState.isExporting, false);
+assert.deepEqual(retryStages, [94, 100], "retry only copies the saved file, never enters cancellable encoding");
+assert.match(retryMessage, /앨범에 저장했습니다/);
+assert.equal(videoHelpers.formatBodyFrameVideoDuration(0.3), "0.3초");
+assert.equal(videoHelpers.formatBodyFrameVideoDuration(60.3), "1분 0.3초");
+assert.equal(videoHelpers.formatBodyFrameVideoDuration(119.99), "2분 0초");
+assert.equal(videoHelpers.formatBodyFrameVideoOverlayDate("2026-12-14T15:30:00.000Z"), "26.12.15");
+assert.equal(videoHelpers.getInitialVideoOption("quality"), "quality");
+assert.equal(videoHelpers.getInitialVideoOption("interval"), "interval");
+assert.equal(videoHelpers.getInitialVideoOption("music"), null);
 const exportHelpers = {};
 vm.runInNewContext(compile(fs.readFileSync("lib/body-frame-video-export.ts", "utf8")), {
   exports: exportHelpers, AbortController, Error, setTimeout, clearTimeout

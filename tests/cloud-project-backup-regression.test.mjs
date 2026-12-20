@@ -17,6 +17,7 @@ function harness() {
   const queued = [];
   let localProjects = [project];
   let localWorks = [];
+  let localVideos = [];
   const sampleMeasurement = {
     id: "measurement-a", projectId: project.id, photoId: photo.id,
     sequence: 1, recordedAt: photo.createdAt,
@@ -139,7 +140,7 @@ function harness() {
     },
     "@/lib/subscription": { isCreatorSubscriptionActive: () => true },
     "@/lib/storage-mode": { isStorageSaverMode: () => false, shouldUseCloudBackupForStorageMode: () => true },
-    "@/lib/video-library": { getMadeVideos: async () => [], getDeletedVideoIds: async () => new Set(), wasVideoDeletedLocally: async () => false, mergeMadeVideosFromBackup: async values => values },
+    "@/lib/video-library": { getMadeVideos: async () => localVideos, getDeletedVideoIds: async () => new Set(), wasVideoDeletedLocally: async () => false, mergeMadeVideosFromBackup: async values => values },
     "@/lib/work-library": { getImageBundleWorks: async () => localWorks, getDeletedImageWorkIds: async () => new Set(), wasImageWorkDeletedLocally: async () => false, mergeImageBundleWorksFromBackup: async values => values }
   };
   function load(file) {
@@ -166,6 +167,7 @@ function harness() {
     changeUser: next => { auth.currentUser = next; },
     setOwner: next => { owner = next; },
     setWorks: values => { localWorks=values; },
+    setVideos: values => { localVideos=values; },
     setMeasurements: values => { localMeasurements=values; },
     setProjectSaveMode: mode => { localProjects = localProjects.map(value => ({ ...value, saveMode: mode })); },
     failUpload: n => { failUploadNumber=n; },
@@ -183,11 +185,34 @@ function harness() {
   const h = harness();
   h.changeUser({ uid: "other" });
   await assert.rejects(h.api.backupPhoto({ user, photo, enabled: true }));
+  await assert.rejects(h.api.deleteCloudBackupData({ user }), /계정이 변경/);
   assert.equal(h.uploads(), 0);
   assert.equal(h.remote.size, 0);
   h.changeUser(user); h.setOwner("other");
   await assert.rejects(h.api.backupCurrentWorkspace({ user, subscription: {} }), /owner mismatch/);
   await assert.rejects(h.api.restoreCloudBackupToLocal({ user }), /owner mismatch/);
+  await assert.rejects(h.api.deleteCloudBackupData({ user }), /owner mismatch/);
+}
+
+// Raw library arrays must never bypass per-project and local-health exclusions.
+{
+  const h = harness();
+  const key = "users/owner/backups/current";
+  h.setVideos([
+    { id: "unselected-video", projectId: "other", uri: "file:///outside.mp4" },
+    { id: "device-only", projectId: project.id, containsLocalHealthData: true, uri: "file:///health.mp4" }
+  ]);
+  h.setWorks([{ id: "unselected-work", photoIds: ["other-photo"], imageUris: ["file:///outside.jpg"] }]);
+  await h.api.backupCurrentWorkspace({ user, subscription: {} });
+  assert.equal(h.remote.get(key).photoCount, 1);
+  assert.equal(h.remote.get(key).videoCount, 0);
+  assert.equal(h.remote.get(key).imageBundleCount, 0);
+  assert.doesNotMatch(JSON.stringify([...h.remote.entries()]), /unselected-video|device-only|unselected-work|outside\.jpg|health\.mp4/);
+  const legacy = { videos: [{ id: "previous-video" }], imageBundles: [{ id: "previous-work" }] };
+  h.remote.set(key, { ...h.remote.get(key), ...legacy });
+  await h.api.backupCurrentWorkspace({ user, subscription: {} });
+  assert.deepEqual(h.remote.get(key).videos, legacy.videos, "existing server metadata must be preserved");
+  assert.deepEqual(h.remote.get(key).imageBundles, legacy.imageBundles);
 }
 
 // Regression: an already backed-up ID must not hide a newer edit.
@@ -197,6 +222,8 @@ function harness() {
   await h.api.backupPhoto({ user, photo: { ...photo, updatedAt: "2026-09-19T00:00:00.000Z" }, enabled: true });
   assert.equal(h.uploads(), 1, "new edit must upload even when the ID was backed up");
   assert.equal(h.remote.get("users/owner/photoBackups/photo-a").sourceUpdatedAt, "2026-09-19T00:00:00.000Z");
+  assert.equal(await h.api.backupPhoto({user, photo, enabled:true}), null);
+  assert.equal(h.uploads(), 1, "stale recovery must not overwrite a newer remote edit");
   assert.ok(h.released.includes("old-session"), "replacement should retire the old upload");
 }
 // Regression: repeated backup preserves a project's photo, measurement and selected UI settings.
@@ -217,7 +244,12 @@ function harness() {
   assert.equal(h.measurementSettings()[project.id].promptAfterCapture,true);
   assert.equal(h.poseSettings()[project.id].enabled,true);
   assert.equal(h.captureContext()[project.id].enabled,true);
-  await h.api.restoreCloudBackupToLocal({user});
+  assert.equal((await h.api.restoreCloudBackupToLocal({user})).measurementCount, 0);
+  h.setMeasurements([]);
+  const onlyMeasurement = await h.api.restoreCloudBackupToLocal({user, projectIds:[project.id]});
+  assert.equal(onlyMeasurement.measurementCount, 1);
+  assert.equal(onlyMeasurement.photoCount, 0);
+  assert.equal(onlyMeasurement.videoCount, 0);
   assert.equal(h.measurements().length,1,"repeat restore must not duplicate measurements");
   h.setMeasurements([{ ...h.measurements()[0], weightKg: 72.9 }]);
   await h.api.restoreCloudBackupToLocal({user});

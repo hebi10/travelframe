@@ -88,7 +88,9 @@ for (const removed of [
 }
 
 assert.ok(
-  settingsSource.includes('router.push("/advanced-settings")'),
+  settingsSource.includes('pathname: "/advanced-settings"') &&
+    settingsSource.includes('initialSection: "camera"') &&
+    settingsSource.includes('initialSection: "backup"'),
   "group-specific detail rows should retain access to advanced compatibility settings"
 );
 assert.ok(

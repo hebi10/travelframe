@@ -1,4 +1,6 @@
 import type { User } from "firebase/auth";
+import { collection, documentId, getDocsFromServer, query, where } from "firebase/firestore";
+import { isPhotoBackupCurrent } from "@/lib/body-project-backup";
 
 import { getAppSettings, isCloudBackupTargetEnabled } from "@/lib/app-settings";
 import { clearBackupFailure, getBackupFailures } from "@/lib/backup-failure-queue";
@@ -14,7 +16,7 @@ import {
   backupPhotoIfEnabled,
   backupProjectSupplementIfEnabled
 } from "@/lib/cloud-backup";
-import { firebaseAuth } from "@/lib/firebase";
+import { firebaseAuth, firestore } from "@/lib/firebase";
 import { localStorageAdapter } from "@/lib/local-storage";
 import { assertLocalLibraryOwner } from "@/lib/local-library-owner";
 import { getPlanEntitlements } from "@/lib/plan-entitlements";
@@ -25,7 +27,7 @@ import {
   processProjectCloudSyncQueue,
   type ProjectCloudSyncTask
 } from "@/lib/project-cloud-sync-queue";
-import { getPhotos } from "@/lib/photo-library";
+import { getDeletedPhotoIds, getPhotos, markPhotoVersionsBackedUp } from "@/lib/photo-library";
 import { isCreatorSubscriptionActive, type UserSubscription } from "@/lib/subscription";
 import { getMadeVideos } from "@/lib/video-library";
 import { getImageBundleWorks } from "@/lib/work-library";
@@ -74,10 +76,12 @@ export const prepareProjectCloudSync = async ({
     getPhotos(),
     getAppSettings()
   ]);
-  const pendingTasks = await getProjectCloudSyncTasks();
+  const [pendingTasks, deleted] = await Promise.all([getProjectCloudSyncTasks(), getDeletedPhotoIds()]);
+  if (firebaseAuth?.currentUser?.uid !== user.uid) return;
   const pendingIds = new Set(pendingTasks.map((task) => task.id));
   const selected = projects.filter(
     (project) => selectedIds.has(project.id) &&
+      !pendingIds.has(`delete-project:${project.id}:`) &&
       projectWantsCloudBackup(
         project, isCloudBackupTargetEnabled(settings, "photos")
       )
@@ -89,7 +93,10 @@ export const prepareProjectCloudSync = async ({
     }
   }
   const selectedProjectIds = new Set(selected.map((project) => project.id));
-  const photoById = new Map(photos.map((photo) => [photo.id, photo]));
+  const available = photos.filter(photo => photo.projectId && selectedProjectIds.has(photo.projectId) &&
+    !deleted.has(photo.id) && !pendingIds.has(`delete-photo:${photo.projectId}:${photo.id}`) &&
+    (!photo.userId || photo.userId === user.uid));
+  const photoById = new Map(available.map((photo) => [photo.id, photo]));
   for (const failure of failures) {
     if (failure.kind !== "photo") continue;
     const photo = photoById.get(failure.id);
@@ -100,7 +107,38 @@ export const prepareProjectCloudSync = async ({
         kind: "photo",
         itemId: photo.id
       });
+      pendingIds.add(`photo:${photo.projectId}:${photo.id}`);
     }
+  }
+
+  // Old builds did not queue photos taken while the subscription was inactive.
+  // Never infer remote absence from an offline cache or rescan confirmed files.
+  if (!firestore) return;
+  const candidates = available.filter(photo => photo.projectId && completedIds.includes(photo.projectId) &&
+    !pendingIds.has(`initial:${photo.projectId}:`) && !pendingIds.has(`photo:${photo.projectId}:${photo.id}`) &&
+    photo.localFileStatus !== "cloud_only" && photo.uri &&
+    photo.backupStatus !== "backed_up" && photo.backupStatus !== "restored");
+  const backups = collection(firestore, "users", user.uid, "photoBackups");
+  for (let offset = 0; offset < candidates.length; offset += 20) {
+    if (firebaseAuth?.currentUser?.uid !== user.uid) return;
+    const batch = candidates.slice(offset, offset + 20);
+    const snapshot = await getDocsFromServer(query(backups, where(documentId(), "in", batch.map(p => p.id))));
+    const remote = new Map(snapshot.docs.map(item => [item.id, item.data()]));
+    if (firebaseAuth?.currentUser?.uid !== user.uid) return;
+    await assertLocalLibraryOwner(user.uid);
+    const current = [];
+    for (const photo of batch) {
+      if (!photo.projectId || firebaseAuth?.currentUser?.uid !== user.uid) return;
+      const existing = remote.get(photo.id);
+      if (isPhotoBackupCurrent(photo, existing)) {
+        current.push(photo);
+        continue;
+      }
+      if (existing && (existing.localId !== photo.id || existing.projectId !== photo.projectId ||
+          !(Date.parse(existing.sourceUpdatedAt) < Date.parse(photo.updatedAt ?? photo.createdAt)))) continue;
+      await enqueueProjectCloudSync({ projectId: photo.projectId, kind: "photo", itemId: photo.id });
+    }
+    if (current.length && firebaseAuth?.currentUser?.uid === user.uid) await markPhotoVersionsBackedUp(current);
   }
 };
 

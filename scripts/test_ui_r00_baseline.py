@@ -57,6 +57,11 @@ assert len(capture.BASE_SCREENS) == 10
 assert len(capture.STATE_NAMES) == 10
 assert sum(2 * (10 + (10 if p == "phone-412dp" else 0)) for p in capture.PROFILES) == 100
 assert set(capture.PROFILES) == set(verifier.PROFILES)
+assert verifier.PROFILES == {
+    name: tuple(int(value) for value in size.split("x"))
+    for name, (size, _density) in capture.stage13.ALL_PROFILES.items()
+}
+assert verifier.PROFILES["tablet-750dp"] == (1200, 1920)
 assert set(capture.BASE_SCREENS) == set(verifier.BASE)
 assert set(capture.STATE_NAMES) == set(verifier.STATES)
 assert "ro.kernel.qemu" in Path(HERE / "capture_ui_r00_baseline.py").read_text(encoding="utf-8")

@@ -14,7 +14,7 @@ test("UI-R10-02A parses and preserves existing project and photo actions", () =>
     const parsed = ts.createSourceFile(path, [records, detail][index], ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     assert.equal(parsed.parseDiagnostics.length, 0, path);
   });
-  for (const token of ["getProjectCover(project, photos)", "getBodyProjectProgressSummary(photos, project)", "archiveBodyProject(project.id, false)", "createOnly", 'router.push("/camera")']) {
+  for (const token of ["getProjectCover(project, photos)", "getBodyProjectProgressSummary(photos, project)", "archiveBodyProject(project.id, false)", "createOnly", 'router.push({ pathname: "/camera", params: { captureProjectId: project.id } })']) {
     assert.ok(records.includes(token), token);
   }
   for (const token of ["getBodyFrameComparisonPhotos(projectPhotos, project.id)", "reorderBodyProjectPhotos", "getPhotoAccessibilityMoveIndex", "importProjectPhotos", "SortableProjectPhotoTile", "PhotoPositionSheet", "openVideo"]) {

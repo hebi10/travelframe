@@ -191,13 +191,13 @@ for (const token of [
 }
 
 for (const token of [
-  "#0B0B0C",
-  "#1A1A1D",
+  "#0E0E10",
+  "#1A1A1E",
   "#292D31",
-  "#323437",
-  "#F5F5F5",
-  "#A0A0A6",
-  "#88888F"
+  "#2C2C34",
+  "#F5F5F7",
+  "#B0B0BA",
+  "#9494A0"
 ]) {
   assert.ok(
     appThemeSource.includes(token) || appearanceSource.includes(token),
@@ -218,7 +218,7 @@ assert.ok(
   "Body Frame video screen should follow the shared light/dark palette"
 );
 assert.equal(
-  videoScreenSource.includes('backgroundColor: "#0B0B0C"'),
+  /backgroundColor: "#(?:0B0B0C|0E0E10)"/.test(videoScreenSource),
   false,
   "video screen should not hard-code the dark page background"
 );

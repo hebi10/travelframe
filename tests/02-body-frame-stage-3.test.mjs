@@ -25,6 +25,17 @@ const importTsModule = async (filePath) => {
 
 const cameraProject = await importTsModule("lib/body-frame-camera-project.ts");
 
+const { getProjectCreateConfirmFlex } = cameraProject;
+assert.equal(getProjectCreateConfirmFlex(360, 1), 1.6);
+assert.equal(getProjectCreateConfirmFlex(360, 1.3), 1.6);
+assert.equal(getProjectCreateConfirmFlex(600, 1.5 * 1.22), 1.6);
+assert.equal(getProjectCreateConfirmFlex(360, 1.5), 2.6);
+// At 360dp, 264dp remains after sheet insets, the gap and both buttons' padding and borders.
+const largeFontFlex = getProjectCreateConfirmFlex(360, 1.5 * 1.22);
+const cancelTextWidth = 264 / (1 + largeFontFlex);
+assert.ok(cancelTextWidth >= 48, "취소 must fit at 150% with large app text");
+assert.ok(264 - cancelTextWidth >= 175, "프로젝트 만들기 must fit at 150% with large app text");
+
 const projects = [
   {
     id: "project-a",
@@ -128,7 +139,7 @@ for (const token of [
   "getBodyProjects",
   "getLastActiveProjectId",
   "setLastActiveProjectId",
-  "selectActiveBodyProject",
+  "resolveCaptureProject",
   "selectBodyProjectReferencePhoto",
   "getNextBodyProjectSequence",
   "projectId: activeProject.id",

@@ -12,7 +12,7 @@ PROFILES = {
     "phone-360dp": (720, 1600),
     "phone-412dp": (824, 1832),
     "tablet-600dp": (900, 1600),
-    "tablet-750dp": (1125, 1800),
+    "tablet-750dp": (1200, 1920),
 }
 VARIANTS = ("dark-100", "light-100")
 BASE = (

@@ -43,13 +43,27 @@ for (const token of [
 }
 
 const advancedRouteCount = (
-  primarySource.match(/router\.push\("\/advanced-settings"\)/g) ?? []
+  primarySource.match(/pathname: "\/advanced-settings"/g) ?? []
 ).length;
 assert.equal(
   advancedRouteCount,
   2,
   "only the two explicit detail rows should navigate to default settings"
 );
+
+for (const [label, destination, section] of [
+  ["촬영 세부 설정", "/advanced-settings", 'initialSection: "camera"'],
+  ["저장·백업 세부 설정", "/advanced-settings", 'initialSection: "backup"'],
+  ["기본 사진 간격", "/video-create", 'initialOption: "interval"'],
+  ["기본 화질", "/video-create", 'initialOption: "quality"'],
+  ["플랜 및 Google Play 결제", "/account", 'initialSection: "billing"'],
+  ["프로젝트 클라우드 백업", "/account", 'initialSection: "backup"']
+]) {
+  const row = primarySource.split('label="' + label + '"')[1]?.split("/>")[0];
+  assert.ok(row?.includes(destination) && row.includes(section), label);
+}
+const videoSection = primarySource.split('title="영상 설정"')[1]?.split("</SettingsSectionBlock>")[0];
+assert.ok(videoSection?.includes('label="기본 사진 간격"') && videoSection.includes('label="기본 화질"'));
 
 for (const removedRow of [
   'label="화면 모드"',

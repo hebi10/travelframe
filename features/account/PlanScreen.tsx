@@ -1,5 +1,6 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { Pressable, StyleSheet, View } from "react-native";
+import { Feather } from "@expo/vector-icons";
+import { Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 
 import { AppText as Text } from "@/components/app-text";
 import { ScreenShell } from "@/components/screen-shell";
@@ -16,30 +17,23 @@ const planTierFor = {
   expert: "expert"
 } as const satisfies Record<PaymentPlanId, PlanTier>;
 
-const describePlan = (tier: "pro" | "plus" | "expert") => {
-  const entitlement = PLAN_ENTITLEMENTS[tier];
-  return [
-    "프로젝트 무제한 · 프로젝트당 사진 365장",
-    "클라우드 백업 대상 " + entitlement.maxCloudBackupProjects + "개 · 계정 전체 공유 " +
-      entitlement.backupStorageBytes / GIB + "GB",
-    "선택한 프로젝트의 사진·영상·몸무게·체지방률 및 촬영 설정 백업과 복원",
-    "광고 및 워터마크 제거 · 고급 영상 옵션"
-  ];
-};
-
 const entryMessages: Record<string, string> = {
   camera: "현재 사진 기록 한도보다 더 많이 촬영하려면 Pro 이상 플랜을 확인하세요.",
   records: "프로젝트를 추가하거나 더 많은 사진을 기록하려면 유료 플랜의 혜택을 비교하세요.",
   project: "프로젝트별 사진을 최대 365장까지 기록할 수 있는 플랜을 확인하세요.",
   video: "워터마크 없는 영상과 고급 출력 옵션은 Pro 이상에서 지원합니다.",
-  backup: "클라우드 백업은 Pro 1개·2GB, Plus 3개·6GB, Expert 5개·10GB의 계정 공유 저장 공간을 제공합니다.",
+  backup: "보관할 프로젝트 수와 사진·영상의 전체 용량을 기준으로 플랜을 선택하세요.",
   settings: "현재 플랜의 혜택과 Google Play 구독 관리 기능을 확인하세요."
 };
 
 export default function PlanScreen() {
-  const { palette } = useAppAppearance();
+  const { palette, fontSizeScale } = useAppAppearance();
+  const { width, fontScale } = useWindowDimensions();
+  const stackLimits = width / (fontScale * fontSizeScale) < 340;
   const { source, plan } = useLocalSearchParams<{ source?: string; plan?: string }>();
-  const contextMessage = typeof source === "string" ? entryMessages[source] : undefined;
+  const contextMessage = typeof source === "string" && Object.hasOwn(entryMessages, source)
+    ? entryMessages[source]
+    : undefined;
   const suggestedPlan = typeof plan === "string" && ["pro", "plus", "expert"].includes(plan)
     ? plan
     : null;
@@ -52,93 +46,121 @@ export default function PlanScreen() {
 
   return (
     <ScreenShell
-      eyebrow="멤버십"
       title="플랜"
       description={contextMessage ?? "기록을 더 오래 보관하고 변화 영상을 더 자유롭게 만드세요."}
       safeTop
     >
-      {contextMessage ? (
-        <SectionBlock title="필요한 유료 혜택">
-          <Text style={[styles.description, { color: palette.text }]}>{contextMessage}</Text>
-        </SectionBlock>
-      ) : null}
       <SectionBlock title="내 멤버십">
         <View style={[styles.panel, { borderColor: palette.line, backgroundColor: palette.surface }]}>
           <Text style={[styles.status, { color: palette.text }]}>{currentLabel}</Text>
           <Text style={[styles.description, { color: palette.muted }]}>
             {isUnverified
-              ? "구독을 확인할 수 있을 때까지 유료 권한을 임의로 표시하지 않습니다."
+              ? subscriptionStatus === "failed"
+                ? "계정 및 구매 복원에서 구독을 다시 확인해 주세요."
+                : "Google Play 구독 상태를 확인하고 있습니다."
               : currentTier === "guest"
                 ? "로그인하지 않아도 요금제 혜택을 미리 살펴볼 수 있습니다."
-                : "현재 이용 권한은 서버에서 검증된 구독 정보를 기준으로 합니다."}
-          </Text>
-        </View>
-      </SectionBlock>
-
-      <SectionBlock title="무료 플랜">
-        <View style={[styles.panel, { borderColor: palette.line, backgroundColor: palette.surface }]}>
-          <Text style={[styles.planTitle, { color: palette.text }]}>무료로 시작하기</Text>
-          <Text style={[styles.description, { color: palette.muted }]}>
-            로그인 시 프로젝트 1개, 프로젝트당 사진 100장까지 기록하고 변화 영상도 만들 수 있습니다.
-            광고와 워터마크가 포함됩니다.
+                : "계정에서 현재 구독을 관리하거나 구매를 복원할 수 있습니다."}
           </Text>
         </View>
       </SectionBlock>
 
       <SectionBlock title="Pro · Plus · Expert 비교">
+        <Text style={[styles.description, { color: palette.muted }]}>
+          백업할 프로젝트 수와 계정 전체 공유 용량이 다릅니다. 플랜을 누르면 구독 안내가 열립니다.
+        </Text>
+        {!stackLimits ? (
+          <View style={styles.columns} accessible={false} importantForAccessibility="no-hide-descendants">
+            {["플랜", "백업 수", "공유 용량", "월 요금"].map((heading) => (
+              <Text key={heading} style={[styles.column, styles.caption, { color: palette.muted }]}>
+                {heading}
+              </Text>
+            ))}
+            <View style={styles.arrow} />
+          </View>
+        ) : null}
         {paymentPlans.map((plan) => {
           const tier = planTierFor[plan.id];
+          const entitlement = PLAN_ENTITLEMENTS[tier];
+          const projects = entitlement.maxCloudBackupProjects;
+          const capacity = entitlement.backupStorageBytes / GIB;
           const active = currentTier === tier;
+          const note = active ? "이용 중" : suggestedPlan === tier ? "추천" : null;
+          const action = isLoggedIn ? "구독 안내 보기" : "로그인 후 구독하기";
           return (
-            <View
+            <Pressable
               key={plan.id}
-              style={[styles.panel, { borderColor: palette.line, backgroundColor: palette.surface }]}
+              accessibilityRole="button"
+              accessibilityLabel={`${plan.title} ${note ?? ""}, 백업 프로젝트 ${projects}개, 공유 용량 ${capacity}GB, 월 ${plan.price}`}
+              accessibilityHint={active ? undefined : action}
+              accessibilityState={{ disabled: active }}
+              disabled={active}
+              onPress={() =>
+                router.push({
+                  pathname: "/account",
+                  params: {
+                    purchasePlan: plan.id,
+                    checkoutId: String(Date.now()),
+                    returnSource: contextMessage && typeof source === "string" ? source : "plans"
+                  }
+                })
+              }
+              style={({ pressed }) => [
+                styles.planRow,
+                { borderColor: palette.line, backgroundColor: active || pressed ? palette.surfaceStrong : palette.surface }
+              ]}
             >
-              <View style={styles.planHeading}>
-                <Text style={[styles.planTitle, { color: palette.text }]}>
-                  {plan.title}{suggestedPlan === tier ? " · 현재 기능 추천" : ""}
-                </Text>
-                <Text style={[styles.price, { color: palette.text }]}>
-                  월 {plan.price}
-                </Text>
-              </View>
-              <Text style={[styles.caption, { color: palette.muted }]}>
-                코드에 등록된 참고 가격 · 실제 청구 금액은 Google Play 확인
-              </Text>
-              {describePlan(tier).map((benefit) => (
-                <Text key={benefit} style={[styles.description, { color: palette.muted }]}>
-                  {benefit}
-                </Text>
-              ))}
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={active ? plan.title + " 현재 이용 중" : plan.title + " 구독 안내"}
-                accessibilityState={{ disabled: active }}
-                disabled={active}
-                onPress={() =>
-                  router.push({
-                    pathname: "/account",
-                    params: {
-                      purchasePlan: plan.id,
-                      checkoutId: String(Date.now()),
-                      returnSource: contextMessage && typeof source === "string" ? source : "plans"
-                    }
-                  })
-                }
-                style={[
-                  styles.action,
-                  { backgroundColor: active ? palette.surfaceStrong : palette.text }
-                ]}
-              >
-                <Text
-                  style={[styles.actionText, { color: active ? palette.muted : palette.inverse }]}
-                >
-                  {active ? "현재 이용 중" : isLoggedIn ? "Google Play에서 구독하기" : "로그인 후 구독하기"}
-                </Text>
-              </Pressable>
-            </View>
+              {stackLimits ? (
+                <View style={styles.column}>
+                  <View style={styles.planHeading}>
+                    <Text style={[styles.planTitle, { color: palette.text }]}>
+                      {plan.title}{note ? " · " + note : ""}
+                    </Text>
+                    <Text style={[styles.price, { color: palette.text }]}>월 {plan.price}</Text>
+                  </View>
+                  <Text style={[styles.description, { color: palette.muted }]}>
+                    백업 {projects}개 · 공유 용량 {capacity}GB
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  <View style={styles.column}>
+                    <Text style={[styles.price, { color: palette.text }]}>{plan.title}</Text>
+                    {note ? <Text style={[styles.caption, { color: palette.muted }]}>{note}</Text> : null}
+                  </View>
+                  <Text style={[styles.column, styles.description, { color: palette.text }]}>{projects}개</Text>
+                  <Text style={[styles.column, styles.description, { color: palette.text }]}>{capacity}GB</Text>
+                  <Text style={[styles.column, styles.price, { color: palette.text }]}>{plan.price}</Text>
+                </>
+              )}
+              <Feather name={active ? "check" : "chevron-right"} size={18} color={palette.muted} />
+            </Pressable>
           );
         })}
+        <Text style={[styles.caption, { color: palette.muted }]}>
+          참고 가격입니다. 실제 청구 금액은 Google Play 확인 화면에 표시됩니다.
+        </Text>
+      </SectionBlock>
+
+      <SectionBlock title="유료 플랜 공통 혜택">
+        <Text style={[styles.description, { color: palette.text }]}>
+          프로젝트 무제한 · 프로젝트당 사진 365장{"\n"}
+          720p·1080p 영상 출력 · 광고 및 워터마크 제거
+        </Text>
+        <Text style={[styles.description, { color: palette.muted }]}>
+          선택한 프로젝트의 사진·영상·몸무게·체지방률과 촬영 설정을 백업할 수 있습니다.
+          Health Connect에서 가져온 수치는 이 기기에만 보관됩니다.
+        </Text>
+      </SectionBlock>
+
+      <SectionBlock title="무료 플랜">
+        <Text style={[styles.description, { color: palette.text }]}>
+          프로젝트 1개 · 사진 100장 · 워터마크가 있는 720p 영상
+        </Text>
+        <Text style={[styles.description, { color: palette.muted }]}>
+          비로그인 시 주 {PLAN_ENTITLEMENTS.guest.weeklyVideoExportLimit}회 출력할 수 있습니다.
+          무료 계정으로 로그인하면 출력 횟수 제한이 없어지고 광고가 표시됩니다.
+        </Text>
       </SectionBlock>
 
       <SectionBlock title="구독 안내">
@@ -195,12 +217,23 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption,
     lineHeight: 18
   },
-  action: {
-    minHeight: bodyFrameDesign.primaryButtonHeight,
-    paddingHorizontal: 12,
+  columns: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center"
+    paddingHorizontal: 12,
+    gap: 4
   },
+  planRow: {
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    borderWidth: bodyFrameDesign.borderWidth,
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 4
+  },
+  arrow: { width: 18 },
+  column: { flex: 1, minWidth: 0 },
   secondaryAction: {
     minHeight: bodyFrameDesign.primaryButtonHeight,
     borderWidth: bodyFrameDesign.borderWidth,

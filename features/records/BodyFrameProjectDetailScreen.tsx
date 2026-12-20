@@ -13,6 +13,7 @@ import { router,
 import { useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState } from "react";
 import {
   ActivityIndicator,
@@ -486,10 +487,11 @@ function SortableProjectPhotoTile({
           contentFit="contain"
           cachePolicy="memory-disk"
         />
-        <View style={styles.photoMetaOverlay}>
+        <View pointerEvents="none" style={[styles.photoMetaOverlay, orderMode && styles.photoMetaAboveAction]}>
           <Text style={styles.photoMetaText}>
             {photo.sequence ? `#${photo.sequence}` : "기록"}
           </Text>
+          <Text style={styles.photoMetaText}>{formatDate(photo.createdAt)}</Text>
         </View>
       </Animated.View>
     </GestureDetector>
@@ -499,7 +501,7 @@ function SortableProjectPhotoTile({
         accessibilityLabel={`${photo.sequence ?? count - index}번째 사진 순번 이동`}
         disabled={disabled}
         accessibilityState={{ disabled }}
-        style={{ position: "absolute", bottom: 0, left: 0, right: 0, minHeight: bodyFrameDesign.minTouchSize, justifyContent: "center", alignItems: "center", backgroundColor: palette.surface }}
+        style={{ position: "absolute", bottom: 0, left: 0, right: 0, minHeight: bodyFrameDesign.primaryButtonHeight, justifyContent: "center", alignItems: "center", backgroundColor: palette.surface }}
         onPress={onMoveToPosition}
       >
         <Text style={{ color: palette.text, fontSize: bodyFrameTypography.caption }}>순번 이동</Text>
@@ -517,7 +519,9 @@ export default function BodyFrameProjectDetailScreen() {
   const projectPhotoGridColumns = windowWidth >= 600
     ? PROJECT_PHOTO_TABLET_COLUMNS
     : PROJECT_PHOTO_PHONE_COLUMNS;
-  const { palette } = useAppAppearance();
+  const { palette, fontSizeScale } = useAppAppearance();
+  const compactActions = windowWidth / (fontScale * fontSizeScale) < 300;
+  const stackActions = fontScale * fontSizeScale >= 1.3 || windowWidth / (fontScale * fontSizeScale) < 320;
   const accent = palette.text;
   const { selected: modalSelectionColor, primaryText: modalSelectionText } =
     getBodyFrameControlColors(palette);
@@ -530,9 +534,13 @@ export default function BodyFrameProjectDetailScreen() {
   );
   const upgradePlanLabel = getBodyFrameUpgradeLabel(planEntitlements.tier);
   const [project, setProject] = useState<BodyProject | null | undefined>(undefined);
+  const projectActionRef = useRef<symbol | null>(null);
+  const [openingProjectAction, setOpeningProjectAction] = useState(false);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [nameDraft, setNameDraft] = useState("");
   const [targetDraft, setTargetDraft] = useState("");
+  const [referenceModeDraft, setReferenceModeDraft] = useState<ReferencePhotoMode>("latest");
+  // null means the user did not select a destination in this editing session.
   const [saveModeDraft, setSaveModeDraft] = useState<ProjectSaveMode | null>(null);
   const [saving, setSaving] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -571,7 +579,7 @@ export default function BodyFrameProjectDetailScreen() {
     useState<ProjectReminderWeekday[]>([0, 1, 2, 3, 4, 5, 6]);
   const [reminderSaving, setReminderSaving] = useState(false);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (isCurrent: () => boolean = () => true) => {
     if (!projectId) {
       setProject(null);
       return;
@@ -595,27 +603,34 @@ export default function BodyFrameProjectDetailScreen() {
       getProjectReminderSettings(projectId)
     ]);
 
+    if (!isCurrent()) return;
     setProject(storedProject);
     setPhotos(storedPhotos);
     setMeasurementSettings(storedMeasurementSettings);
-    setMeasurementDraft(storedMeasurementSettings);
     setMeasurements(storedMeasurements);
     setRememberCaptureContext(storedCaptureContextState.enabled);
-    setRememberCaptureContextDraft(storedCaptureContextState.enabled);
     setPoseAlignmentEnabled(storedPoseAlignmentSettings.enabled);
-    setPoseAlignmentDraft(storedPoseAlignmentSettings.enabled);
     setReminderSettings(storedReminderSettings);
-    if (storedProject) {
-      setNameDraft(storedProject.name);
-      setTargetDraft(String(storedProject.targetPhotoCount));
-      setSaveModeDraft(storedProject.cloudResumeMode ? null : storedProject.saveMode ?? null);
-      if (!storedProject.archived) await setLastActiveProjectId(storedProject.id);
-    }
+    return storedProject;
   }, [projectId]);
 
   useFocusEffect(
     useCallback(() => {
-      void reload();
+      let focused = true;
+      setOpeningProjectAction(false);
+      void reload(() => focused).then(async (storedProject) => {
+        if (focused && storedProject && !storedProject.archived) {
+          await setLastActiveProjectId(storedProject.id);
+        }
+      }).catch(() => {
+        if (!focused) return;
+        setProject((current) => current ?? null);
+        Alert.alert("프로젝트", "프로젝트를 불러오지 못했어요. 다시 시도해 주세요.");
+      });
+      return () => {
+        focused = false;
+        projectActionRef.current = null;
+      };
     }, [reload])
   );
 
@@ -664,15 +679,38 @@ export default function BodyFrameProjectDetailScreen() {
     ]
   );
 
-  const saveBasicInfo = useCallback(async () => {
-    if (!project || saving) return;
+  const resetProjectDraft = useCallback(() => {
+    if (!project) return;
+    setNameDraft(project.name);
+    setTargetDraft(String(project.targetPhotoCount));
+    setReferenceModeDraft(project.referenceMode);
+    setSaveModeDraft(null);
+    setMeasurementDraft(measurementSettings);
+    setRememberCaptureContextDraft(rememberCaptureContext);
+    setPoseAlignmentDraft(poseAlignmentEnabled);
+  }, [project, measurementSettings, rememberCaptureContext, poseAlignmentEnabled]);
 
-    const target = Number.parseInt(targetDraft, 10);
+  const openProjectSettings = useCallback(() => {
+    if (!project || project.archived || saving) return;
+    resetProjectDraft();
+    setSettingsOpen(true);
+  }, [project, saving, resetProjectDraft]);
+
+  const closeProjectSettings = useCallback(() => {
+    if (saving) return;
+    resetProjectDraft();
+    setSettingsOpen(false);
+  }, [resetProjectDraft, saving]);
+
+  const saveBasicInfo = useCallback(async () => {
+    if (!project || project.archived || saving) return;
+
+    const target = /^\d+$/.test(targetDraft.trim()) ? Number(targetDraft) : NaN;
     if (!nameDraft.trim()) {
       Alert.alert("프로젝트 이름", "프로젝트 이름을 입력해 주세요.");
       return;
     }
-    if (!Number.isInteger(target) || target <= 0) {
+    if (!Number.isSafeInteger(target) || target <= 0) {
       Alert.alert("목표 기록 수", "1 이상의 숫자를 입력해 주세요.");
       return;
     }
@@ -722,7 +760,7 @@ export default function BodyFrameProjectDetailScreen() {
                 text: "계정으로 이동",
                 onPress: () => {
                   setSettingsOpen(false);
-                  router.push("/account");
+                  router.push({ pathname: "/account", params: { initialSection: "backup" } });
                 }
               }
             ]
@@ -731,19 +769,24 @@ export default function BodyFrameProjectDetailScreen() {
         }
       }
 
+      // Save the project only after its auxiliary settings have succeeded. A failed
+      // preference write must not silently change where the next photo is saved.
       await Promise.all([
-        updateBodyProject(project.id, {
-          name: nextProjectName,
-          targetPhotoCount: target,
-          ...(saveModeDraft ? { saveMode: saveModeDraft } : {})
-        }),
-        updateBodyMeasurementSettings(project.id, measurementDraft),
-        updateBodyCaptureContextEnabled(
-          project.id,
-          rememberCaptureContextDraft
-        ),
-        updateBodyPoseAlignmentSettings(project.id, poseAlignmentDraft)
+        measurementDraft !== measurementSettings && updateBodyMeasurementSettings(project.id, measurementDraft),
+        rememberCaptureContextDraft !== rememberCaptureContext &&
+          updateBodyCaptureContextEnabled(project.id, rememberCaptureContextDraft),
+        poseAlignmentDraft !== poseAlignmentEnabled && updateBodyPoseAlignmentSettings(project.id, poseAlignmentDraft)
       ]);
+      const updated = await updateBodyProject(project.id, {
+        name: nextProjectName,
+        targetPhotoCount: target,
+        ...(referenceModeDraft !== project.referenceMode ? { referenceMode: referenceModeDraft } : {}),
+        ...(saveModeDraft ? { saveMode: saveModeDraft } : {})
+      });
+      if (!updated) {
+        Alert.alert("프로젝트 설정", "프로젝트를 찾을 수 없습니다. 기록 목록을 다시 열어 주세요.");
+        return;
+      }
       if (saveModeDraft && saveModeDraft !== project.saveMode &&
           isProjectCloudSaveMode(saveModeDraft)) {
         await enqueueProjectCloudSync({ projectId: project.id, kind: "initial" })
@@ -776,10 +819,14 @@ export default function BodyFrameProjectDetailScreen() {
     planEntitlements.maxCloudBackupProjects,
     planEntitlements.canBackupToCloud,
     saveModeDraft,
+    referenceModeDraft,
     user,
     measurementDraft,
+    measurementSettings,
     rememberCaptureContextDraft,
+    rememberCaptureContext,
     poseAlignmentDraft,
+    poseAlignmentEnabled,
     project,
     reload,
     reminderSettings,
@@ -860,20 +907,6 @@ export default function BodyFrameProjectDetailScreen() {
     reminderWeekdaysDraft
   ]);
 
-  const changeReferenceMode = useCallback(
-    async (referenceMode: ReferencePhotoMode) => {
-      if (!project || saving || project.referenceMode === referenceMode) return;
-      setSaving(true);
-      try {
-        await updateBodyProject(project.id, { referenceMode });
-        await reload();
-      } finally {
-        setSaving(false);
-      }
-    },
-    [project, reload, saving]
-  );
-
   const confirmArchive = useCallback(() => {
     if (!project || project.archived) return;
 
@@ -900,11 +933,32 @@ export default function BodyFrameProjectDetailScreen() {
     );
   }, [project]);
 
-  const openCamera = useCallback(async () => {
-    if (!project || project.archived) return;
-    await setLastActiveProjectId(project.id);
-    router.push("/camera");
-  }, [project]);
+  const openProjectAction = useCallback(async (destination: "camera" | "video") => {
+    if (!project || project.id !== projectId || project.archived || projectActionRef.current) return;
+    const request = Symbol();
+    projectActionRef.current = request;
+    setOpeningProjectAction(true);
+    try {
+      const stored = await getBodyProjectById(project.id);
+      if (projectActionRef.current !== request) return;
+      if (!stored || stored.archived || stored.id !== project.id) throw new Error("Project unavailable");
+      const selectedId = await setLastActiveProjectId(project.id);
+      if (projectActionRef.current !== request) return;
+      if (selectedId !== project.id) throw new Error("Project selection mismatch");
+      if (destination === "camera") {
+        router.push({ pathname: "/camera", params: { captureProjectId: project.id } });
+      } else {
+        router.push({ pathname: "/video-create", params: { projectId: project.id } });
+      }
+    } catch {
+      if (projectActionRef.current !== request) return;
+      projectActionRef.current = null;
+      setOpeningProjectAction(false);
+      Alert.alert("프로젝트 선택", "프로젝트를 선택하지 못했어요. 다시 시도해 주세요.");
+    }
+  }, [project, projectId]);
+  const openCamera = () => openProjectAction("camera");
+  const openVideo = () => openProjectAction("video");
 
   const importProjectPhotos = useCallback(async () => {
     if (!project || project.archived || isImportingPhotos) return;
@@ -1090,12 +1144,6 @@ export default function BodyFrameProjectDetailScreen() {
     [photoOrderSaving, project, projectPhotos, reload]
   );
 
-  const openVideo = useCallback(async () => {
-    if (!project || project.archived) return;
-    await setLastActiveProjectId(project.id);
-    router.push("/video-create");
-  }, [project]);
-
   if (project === undefined) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
@@ -1128,6 +1176,9 @@ export default function BodyFrameProjectDetailScreen() {
     summary.photoCount / Math.max(1, summary.targetPhotoCount)
   );
   const progressPercent = Math.round(progress * 100);
+  const actionsDisabled = project.archived || openingProjectAction || isImportingPhotos || photoOrderSaving;
+  const storedSaveMode = project.cloudResumeMode ? null : project.saveMode ?? null;
+  const selectedSaveMode = saveModeDraft ?? storedSaveMode;
   const comparisonPreview = getBodyFrameComparisonPhotos(projectPhotos, project.id);
   const firstPhoto = comparisonPreview?.before;
   const latestPhoto = comparisonPreview?.after;
@@ -1135,6 +1186,7 @@ export default function BodyFrameProjectDetailScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top, marginBottom: insets.bottom }}
         scrollEnabled={!isPhotoDragging}
         scrollEventThrottle={64}
         onScroll={({ nativeEvent }) => {
@@ -1146,8 +1198,8 @@ export default function BodyFrameProjectDetailScreen() {
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 16, 24),
-            paddingBottom: insets.bottom + 36
+            paddingTop: Math.max(16, 24 - insets.top),
+            paddingBottom: 36
           }
         ]}
       >
@@ -1155,7 +1207,7 @@ export default function BodyFrameProjectDetailScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="기록으로 돌아가기"
-            style={[styles.iconButton, { borderColor: palette.line }]}
+            style={[styles.iconButton, { borderColor: palette.controlBorder }]}
             onPress={() => router.back()}
           >
             <Feather name="chevron-left" size={bodyFrameDesign.iconSize} color={palette.text} />
@@ -1165,13 +1217,8 @@ export default function BodyFrameProjectDetailScreen() {
             accessibilityRole="button"
             accessibilityLabel="프로젝트 설정 열기"
             disabled={project.archived}
-            style={[styles.settingsButton, { borderColor: palette.line }]}
-            onPress={() => {
-              setMeasurementDraft(measurementSettings);
-              setRememberCaptureContextDraft(rememberCaptureContext);
-              setPoseAlignmentDraft(poseAlignmentEnabled);
-              setSettingsOpen(true);
-            }}
+            style={[styles.settingsButton, { borderColor: palette.controlBorder }]}
+            onPress={openProjectSettings}
           >
             <Text style={[styles.settingsButtonText, { color: palette.text }]}>설정</Text>
           </Pressable>
@@ -1226,29 +1273,25 @@ export default function BodyFrameProjectDetailScreen() {
             style={[styles.comparePreviewCard, { borderColor: palette.line, backgroundColor: palette.surface }]}
           >
             <View style={styles.comparePreviewPair}>
-              {[{ label: "시작", photo: firstPhoto }, { label: "최근", photo: latestPhoto }].map(({ label, photo }) => (
-                <View key={photo.id} style={[styles.comparePreviewItem, { backgroundColor: palette.surfaceStrong }]}>
+              {[{ label: "첫 장", photo: firstPhoto }, { label: "끝 장", photo: latestPhoto }].map(({ label, photo }) => (
+                <View key={photo.id} style={[styles.comparePreviewItem, compactActions && styles.compactPreviewItem, { backgroundColor: palette.surfaceStrong }]}>
                   <Image
                     source={{ uri: photo.previewUri ?? photo.uri }}
                     style={styles.comparePreviewImage}
                     contentFit="contain"
                     accessible={false}
                   />
-                  <View style={styles.comparePreviewMeta}>
-                    <Text style={styles.comparePreviewMetaText}>{label}</Text>
-                  </View>
+                  {!compactActions ? (
+                    <View style={styles.comparePreviewMeta}>
+                      <Text style={styles.comparePreviewMetaText}>{label}</Text>
+                    </View>
+                  ) : null}
                 </View>
               ))}
             </View>
             <View style={styles.comparePreviewCopy}>
               <Text style={[styles.comparePreviewTitle, { color: palette.text }]}>
-                전후 사진 비교
-              </Text>
-              <Text numberOfLines={2} style={[styles.comparePreviewDetail, { color: palette.muted }]}>
-                시작·최근 사진 비교
-              </Text>
-              <Text style={[styles.comparePreviewActionLabel, { color: palette.text }]}>
-                비교하기
+                {compactActions ? "비교하기" : "전후 사진 비교하기"}
               </Text>
             </View>
             <Feather name="chevron-right" size={bodyFrameDesign.iconSize} color={palette.text} />
@@ -1257,11 +1300,11 @@ export default function BodyFrameProjectDetailScreen() {
 
         <View style={styles.projectHeader}>
           <View style={styles.progressHeading}>
-            <Text style={[styles.progressCount, { color: palette.text }]}>
+            <Text style={[styles.progressCount, compactActions && styles.compactProgress, { color: palette.text }]}>
               기록 {summary.photoCount} / {summary.targetPhotoCount}장
             </Text>
             <Text style={[styles.progressPercent, { color: palette.muted }]}>
-              {progressPercent}% 진행
+              {progressPercent}%
             </Text>
           </View>
           <View
@@ -1284,63 +1327,74 @@ export default function BodyFrameProjectDetailScreen() {
         </View>
 
 
-        <View style={[styles.recordsFooterActions, fontScale >= 1.3 && styles.recordsFooterActionsLargeFont]}>
+        <View style={[styles.recordsFooterActions, stackActions && styles.recordsFooterActionsLargeFont]}>
           <Pressable
             accessibilityRole="button"
-            disabled={project.archived}
-            style={[styles.primaryAction, { backgroundColor: primaryColor, opacity: project.archived ? 0.5 : 1 }]}
+            accessibilityLabel="오늘 사진 찍기"
+            disabled={actionsDisabled}
+            accessibilityState={{ disabled: actionsDisabled, busy: openingProjectAction }}
+            style={[
+              styles.primaryAction,
+              !stackActions && styles.sideBySideAction,
+              { backgroundColor: primaryColor, opacity: actionsDisabled ? 0.5 : 1 }
+            ]}
             onPress={() => void openCamera()}
           >
+            <Feather name="camera" size={bodyFrameDesign.iconSize} color={primaryTextColor} />
             <Text style={[styles.primaryActionText, { color: primaryTextColor }]}>
               오늘 사진 찍기
             </Text>
           </Pressable>
           <Pressable
-            disabled={project.archived || isImportingPhotos}
             accessibilityRole="button"
-            accessibilityState={{ disabled: project.archived || isImportingPhotos, busy: isImportingPhotos }}
-            style={[styles.photoAddAction, { borderColor: palette.line }]}
-            onPress={() => void importProjectPhotos()}
+            accessibilityLabel="변화 영상 만들기"
+            accessibilityState={{ disabled: actionsDisabled, busy: openingProjectAction }}
+            disabled={actionsDisabled}
+            style={[
+              styles.videoAction,
+              !stackActions && styles.sideBySideAction,
+              { borderColor: palette.controlBorder, opacity: actionsDisabled ? 0.5 : 1 }
+            ]}
+            onPress={() => void openVideo()}
           >
-            <Feather name="upload" size={bodyFrameDesign.iconSize} color={palette.text} />
-            <Text style={[styles.sectionActionText, { color: palette.text }]}>
-              {isImportingPhotos ? "추가 중" : "사진 추가"}
+            <Feather name="film" size={bodyFrameDesign.iconSize} color={palette.text} />
+            <Text style={[styles.videoActionText, { color: palette.text }]}>
+              변화 영상 만들기
             </Text>
           </Pressable>
         </View>
 
-        <Pressable
-          accessibilityRole="button"
-          disabled={project.archived}
-          style={[styles.videoAction, { borderColor: palette.text, opacity: project.archived ? 0.5 : 1 }]}
-          onPress={() => void openVideo()}
-        >
-          <Text style={[styles.videoActionText, { color: palette.text }]}>
-            변화 영상 만들기
-          </Text>
-        </Pressable>
-
         <View style={styles.recordsSection}>
           <View style={styles.sectionHeader}>
-            <View style={styles.recordsHeadingCopy}>
-              <Text style={[styles.sectionTitle, { color: palette.text }]}>기록</Text>
-              <Text style={[styles.sectionCount, { color: palette.muted }]}>
-                {projectPhotos.length}장
-              </Text>
-            </View>
+            <Text accessibilityRole="header" style={[styles.sectionTitle, { color: palette.text }]}>
+              기록 {projectPhotos.length}장
+            </Text>
             <View style={styles.sectionActions}>
+              <Pressable
+                disabled={actionsDisabled}
+                accessibilityRole="button"
+                accessibilityState={{ disabled: actionsDisabled, busy: isImportingPhotos }}
+                style={[styles.sectionAction, { borderColor: palette.controlBorder, opacity: actionsDisabled ? 0.5 : 1 }]}
+                onPress={() => void importProjectPhotos()}
+              >
+                <Feather name="plus" size={16} color={palette.text} />
+                <Text style={[styles.sectionActionText, { color: palette.text }]}>
+                  {isImportingPhotos ? "추가 중" : "사진 추가"}
+                </Text>
+              </Pressable>
               {!project.archived && projectPhotos.length > 1 ? (
                 <Pressable
                   accessibilityRole="button"
-                  accessibilityState={{ selected: photoOrderMode }}
+                  accessibilityHint="사진을 길게 누르거나 순번을 입력해 순서를 변경합니다."
+                  accessibilityState={{ selected: photoOrderMode, disabled: actionsDisabled }}
                   style={[
                     styles.sectionAction,
                     {
-                      borderColor: photoOrderMode ? palette.text : palette.line,
-                      opacity: photoOrderSaving ? 0.5 : 1
+                      borderColor: photoOrderMode ? palette.text : palette.controlBorder,
+                      opacity: actionsDisabled ? 0.5 : 1
                     }
                   ]}
-                  disabled={photoOrderSaving}
+                  disabled={actionsDisabled}
                   onPress={() => {
                     setPhotoOrderMode((current) => !current);
                     setPhotoDragSourceIndex(null);
@@ -1360,13 +1414,11 @@ export default function BodyFrameProjectDetailScreen() {
             </View>
           </View>
 
-          {!project.archived && projectPhotos.length > 1 ? (
-            <Text style={[styles.recordsHint, { color: palette.faint }]}>
+          {!project.archived && (photoOrderMode || photoOrderSaving) ? (
+            <Text accessibilityLiveRegion="polite" style={[styles.recordsHint, { color: palette.muted }]}>
               {photoOrderSaving
                 ? "변경한 순서를 저장하는 중입니다."
-                : photoOrderMode
-                  ? "사진을 끌어 놓거나 순번 이동을 눌러 원하는 순번을 입력하세요."
-                  : "사진을 길게 누르면 이 화면에서 바로 순서를 바꿀 수 있습니다."}
+                : "사진을 끌어 놓거나 순번 이동을 눌러 원하는 순번을 입력하세요."}
             </Text>
           ) : null}
 
@@ -1423,17 +1475,12 @@ export default function BodyFrameProjectDetailScreen() {
                 { borderColor: palette.line, backgroundColor: palette.surface }
               ]}
             >
-              <Image
-                source={require("../../assets/ui/illustrations/empty-photos.png")}
-                style={styles.emptyIllustration}
-                contentFit="contain"
-                accessibilityLabel="첫 사진 기록을 시작하는 안내 이미지"
-              />
+              <Feather name="image" size={32} color={palette.muted} accessible={false} />
               <Text style={[styles.emptyTitle, { color: palette.text }]}>
                 아직 기록된 사진이 없습니다.
               </Text>
               <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                첫 사진을 찍으면 이곳에 날짜순으로 기록이 쌓입니다.
+                첫 사진을 찍으면 이곳에서 확인할 수 있습니다.
               </Text>
             </View>
           )}
@@ -1444,7 +1491,7 @@ export default function BodyFrameProjectDetailScreen() {
             accessibilityRole="button"
             accessibilityState={{ disabled: isPhotoDragging || photoOrderSaving }}
             disabled={isPhotoDragging || photoOrderSaving}
-            style={[styles.photoAddAction, { borderColor: palette.line }]}
+            style={[styles.photoAddAction, { borderColor: palette.controlBorder }]}
             onPress={loadMorePhotos}
           >
             <Text style={[styles.sectionActionText, { color: palette.text }]}>
@@ -1502,12 +1549,7 @@ export default function BodyFrameProjectDetailScreen() {
                   accessibilityRole="button"
                   style={[styles.detailTabAction, { borderColor: palette.line }]}
                   disabled={project.archived}
-                  onPress={() => {
-                    setMeasurementDraft(measurementSettings);
-                    setRememberCaptureContextDraft(rememberCaptureContext);
-                    setPoseAlignmentDraft(poseAlignmentEnabled);
-                    setSettingsOpen(true);
-                  }}
+                  onPress={openProjectSettings}
                 >
                   <Text style={[styles.sectionActionText, { color: palette.text }]}>프로젝트 설정 열기</Text>
                 </Pressable>
@@ -1865,7 +1907,7 @@ export default function BodyFrameProjectDetailScreen() {
         transparent
         animationType="slide"
         visible={!project.archived && settingsOpen}
-        onRequestClose={() => setSettingsOpen(false)}
+        onRequestClose={closeProjectSettings}
       >
         <KeyboardAvoidingView
           style={styles.keyboardAvoidingRoot}
@@ -1876,7 +1918,7 @@ export default function BodyFrameProjectDetailScreen() {
             accessibilityRole="button"
             accessibilityLabel="프로젝트 설정 닫기"
             style={StyleSheet.absoluteFill}
-            onPress={() => setSettingsOpen(false)}
+            onPress={closeProjectSettings}
           />
           <View
             style={[
@@ -1892,7 +1934,7 @@ export default function BodyFrameProjectDetailScreen() {
             <BodyFrameSheetHandle />
             <BodyFrameSheetHeader
               title="프로젝트 설정"
-              onClose={() => setSettingsOpen(false)}
+              onClose={closeProjectSettings}
               closeLabel="프로젝트 설정 닫기"
             />
 
@@ -1910,6 +1952,7 @@ export default function BodyFrameProjectDetailScreen() {
               <Text style={[styles.label, { color: palette.muted }]}>이름</Text>
               <TextInput
                 value={nameDraft}
+                editable={!saving}
                 onChangeText={setNameDraft}
                 placeholder="프로젝트 이름"
                 placeholderTextColor={palette.faint}
@@ -1933,6 +1976,7 @@ export default function BodyFrameProjectDetailScreen() {
               </View>
               <TextInput
                 value={targetDraft}
+                editable={!saving}
                 onChangeText={setTargetDraft}
                 keyboardType="number-pad"
                 placeholder="100"
@@ -1974,13 +2018,14 @@ export default function BodyFrameProjectDetailScreen() {
                   ["latest", "최근 사진"],
                   ["first", "첫 사진"]
                 ] as const).map(([mode, label]) => {
-                  const active = project.referenceMode === mode;
+                  const active = referenceModeDraft === mode;
                   return (
                     <Pressable
                       key={mode}
                       disabled={saving}
-                      accessibilityRole="button"
-                      onPress={() => void changeReferenceMode(mode)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected: active, disabled: saving }}
+                      onPress={() => setReferenceModeDraft(mode)}
                       style={[
                         styles.choiceButton,
                         {
@@ -2012,7 +2057,7 @@ export default function BodyFrameProjectDetailScreen() {
               </Text>
               <View style={styles.metricChoiceGrid}>
                 {PROJECT_SAVE_MODE_OPTIONS.map((option) => {
-                  const active = saveModeDraft === option.value;
+                  const active = selectedSaveMode === option.value;
                   return (
                     <Pressable
                       key={option.value}
@@ -2028,7 +2073,7 @@ export default function BodyFrameProjectDetailScreen() {
                           backgroundColor: active ? modalSelectionColor : palette.background
                         }
                       ]}
-                      onPress={() => setSaveModeDraft(option.value)}
+                      onPress={() => setSaveModeDraft(option.value === storedSaveMode ? null : option.value)}
                     >
                       <Text style={[styles.choiceText, { color: active ? modalSelectionText : palette.text }]}>
                         {option.label}
@@ -2038,13 +2083,14 @@ export default function BodyFrameProjectDetailScreen() {
                 })}
               </View>
               <Text style={[styles.settingHint, { color: palette.muted }]}>
-                {saveModeDraft
-                  ? PROJECT_SAVE_MODE_OPTIONS.find((item) => item.value === saveModeDraft)?.detail
+                {selectedSaveMode
+                  ? PROJECT_SAVE_MODE_OPTIONS.find((item) => item.value === selectedSaveMode)?.detail
                   : project.cloudResumeMode ? getPausedSaveDescription(project.cloudResumeMode)
                   : "기존 프로젝트는 이전 공통 저장 설정을 유지합니다. 선택하면 이 프로젝트부터 새 방식이 적용됩니다."}
               </Text>
               <Text style={[styles.settingHint, { color: palette.muted }]}>
                 클라우드를 포함한 방식은 Pro 이상 구독과 계정의 백업 프로젝트 선택이 필요합니다.
+                이 프로젝트의 저장 방식이 공통 백업 대상 설정보다 우선합니다.
                 저장 방식을 변경해도 이전 사진이나 기존 클라우드 백업이 자동 삭제되지 않습니다.
               </Text>
               <View style={styles.settingDivider} />
@@ -2322,7 +2368,7 @@ export default function BodyFrameProjectDetailScreen() {
             </ScrollView>
             <View style={styles.projectSettingsFooter}>
               <BodyFrameSheetFooter
-                onCancel={() => setSettingsOpen(false)}
+                onCancel={closeProjectSettings}
                 onConfirm={() => void saveBasicInfo()}
                 confirmLabel={saving ? "저장 중" : "변경 저장"}
                 disabled={saving}
@@ -2367,7 +2413,7 @@ const styles = StyleSheet.create({
   },
   projectTab: {
     flex: 1,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: bodyFrameDesign.buttonRadius
@@ -2396,8 +2442,8 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   iconButton: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize,
+    width: bodyFrameDesign.primaryButtonHeight,
+    height: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
@@ -2413,7 +2459,7 @@ const styles = StyleSheet.create({
   },
   settingsButton: {
     minWidth: 54,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
@@ -2455,16 +2501,9 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption,
     lineHeight: 18
   },
-  comparePreviewActionLabel: {
-    fontSize: bodyFrameTypography.caption,
-    fontWeight: "700"
-  },
-  comparePreviewHeading: {
-    minHeight: bodyFrameDesign.minTouchSize,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8
+  compactPreviewItem: {
+    width: 50,
+    height: 70
   },
   comparePreviewTitle: {
     fontSize: bodyFrameTypography.sectionTitle,
@@ -2534,6 +2573,7 @@ const styles = StyleSheet.create({
   },
   progressHeading: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "baseline",
     justifyContent: "space-between",
     gap: 12
@@ -2542,6 +2582,9 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.metric,
     fontWeight: "600",
     fontVariant: ["tabular-nums"]
+  },
+  compactProgress: {
+    fontSize: bodyFrameTypography.body
   },
   progressPercent: {
     fontSize: bodyFrameTypography.body,
@@ -2583,23 +2626,25 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: "600"
   },
+  sideBySideAction: { flex: 1 },
   primaryAction: {
-    flex: 1,
     minHeight: bodyFrameDesign.primaryButtonHeight,
+    flexDirection: "row",
+    gap: 6,
+    paddingVertical: 10,
     alignItems: "center",
     justifyContent: "center",
     borderRadius: bodyFrameDesign.buttonRadius
   },
   recordsFooterActions: {
     flexDirection: "row",
-    gap: 10,
-    marginTop: 10
+    gap: 8,
+    marginBottom: 8
   },
   recordsFooterActionsLargeFont: {
     flexDirection: "column"
   },
   photoAddAction: {
-    flex: 1,
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
@@ -2610,17 +2655,14 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   primaryActionText: {
+    flexShrink: 1,
+    textAlign: "center",
     fontSize: bodyFrameTypography.button,
     fontWeight: "700"
   },
   secondaryInfoSection: {
     marginTop: 28,
     gap: 12
-  },
-  emptyIllustration: {
-    width: 96,
-    height: 96,
-    alignSelf: "center"
   },
   recordsSection: {
     gap: 8
@@ -2632,24 +2674,20 @@ const styles = StyleSheet.create({
     flexWrap: "wrap",
     gap: 10
   },
-  recordsHeadingCopy: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    gap: 8
-  },
   sectionActions: {
     flexDirection: "row",
     flexWrap: "wrap",
-    justifyContent: "flex-end",
-    gap: 6
+    maxWidth: "100%",
+    gap: 8
   },
   sectionAction: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     gap: 5,
     paddingHorizontal: 10,
+    borderRadius: bodyFrameDesign.buttonRadius,
     borderWidth: bodyFrameDesign.borderWidth
   },
   sectionActionText: {
@@ -2663,11 +2701,6 @@ const styles = StyleSheet.create({
   sectionTitle: {
     fontSize: bodyFrameTypography.sectionTitle,
     fontWeight: "600"
-  },
-  sectionCount: {
-    fontSize: bodyFrameTypography.body,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"]
   },
   photoGrid: {
     width: "100%",
@@ -2692,9 +2725,17 @@ const styles = StyleSheet.create({
     right: 4,
     bottom: 4,
     minHeight: 22,
-    justifyContent: "center",
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    alignItems: "center",
+    columnGap: 6,
+    paddingVertical: 3,
     paddingHorizontal: 5,
     backgroundColor: "rgba(0,0,0,0.62)"
+  },
+  photoMetaAboveAction: {
+    bottom: bodyFrameDesign.primaryButtonHeight + 4
   },
   photoMetaText: {
     color: "#F5F5F5",
@@ -2711,15 +2752,19 @@ const styles = StyleSheet.create({
   },
   videoAction: {
     minHeight: bodyFrameDesign.primaryButtonHeight,
-    marginTop: 24,
-    alignItems: "center",
-    justifyContent: "center",
+    flexDirection: "row",
+    gap: 6,
+    paddingVertical: 10,
     borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.buttonRadius
+    borderRadius: bodyFrameDesign.buttonRadius,
+    alignItems: "center",
+    justifyContent: "center"
   },
   videoActionText: {
-    fontSize: bodyFrameTypography.button,
-    fontWeight: "700"
+    flexShrink: 1,
+    textAlign: "center",
+    fontSize: bodyFrameTypography.body,
+    fontWeight: "600"
   },
   modalBackdrop: {
     flex: 1,

@@ -1,16 +1,20 @@
-import { Tabs } from "expo-router";
+import { Tabs, usePathname } from "expo-router";
 import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { TabGlyph } from "@/components/tab-glyph";
-import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
+import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors, getNavigationPalette } from "@/constants/app-theme";
 import { useAppAppearance } from "@/lib/app-appearance";
+import { getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 
 
 export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const { fontScale: systemFontScale } = useWindowDimensions();
-  const { palette, fontSizeScale, layoutScale, emphasisWeight, fontFamily } = useAppAppearance();
+  const { palette: appPalette, fontSizeScale, layoutScale, settings, emphasisWeight } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const tabFontStyle = getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight);
+  const palette = getNavigationPalette(usePathname(), appPalette);
   const { selected: activeTabColor, unselected: inactiveTabColor } = getBodyFrameControlColors(palette);
   const tabBarBottomPadding = Math.max(insets.bottom + 8, 16);
   const tabLabelLineHeight = 16;
@@ -45,8 +49,7 @@ export default function TabsLayout() {
         },
         tabBarLabelStyle: {
           fontSize: Math.round(bodyFrameTypography.caption * fontSizeScale),
-          fontFamily,
-          fontWeight: emphasisWeight,
+          ...tabFontStyle,
           lineHeight: Math.round(tabLabelLineHeight * fontSizeScale),
           letterSpacing: 0
         }
@@ -56,28 +59,28 @@ export default function TabsLayout() {
         name="camera"
         options={{
           title: "촬영",
-          tabBarIcon: ({ focused }) => <TabGlyph kind="camera" focused={focused} />
+          tabBarIcon: ({ focused, color }) => <TabGlyph kind="camera" focused={focused} color={color} />
         }}
       />
       <Tabs.Screen
         name="studio"
         options={{
           title: "기록",
-          tabBarIcon: ({ focused }) => <TabGlyph kind="studio" focused={focused} />
+          tabBarIcon: ({ focused, color }) => <TabGlyph kind="studio" focused={focused} color={color} />
         }}
       />
       <Tabs.Screen
         name="trip-clip"
         options={{
           title: "영상",
-          tabBarIcon: ({ focused }) => <TabGlyph kind="video" focused={focused} />
+          tabBarIcon: ({ focused, color }) => <TabGlyph kind="video" focused={focused} color={color} />
         }}
       />
       <Tabs.Screen
         name="plans"
         options={{
           title: "플랜",
-          tabBarIcon: ({ focused }) => <TabGlyph kind="plans" focused={focused} />
+          tabBarIcon: ({ focused, color }) => <TabGlyph kind="plans" focused={focused} color={color} />
         }}
       />
       <Tabs.Screen
@@ -91,7 +94,7 @@ export default function TabsLayout() {
         name="settings"
         options={{
           title: "설정",
-          tabBarIcon: ({ focused }) => <TabGlyph kind="settings" focused={focused} />
+          tabBarIcon: ({ focused, color }) => <TabGlyph kind="settings" focused={focused} color={color} />
         }}
       />
     </Tabs>

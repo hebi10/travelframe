@@ -59,7 +59,7 @@ export function useGooglePlayBilling({
   >(null);
 
   const processVerifiedPurchase = useCallback(
-    async (purchase: Purchase, expectedUid = user?.uid) => {
+    async (purchase: Purchase, expectedUid = user?.uid, restoring = false) => {
       if (!expectedUid || !isGooglePlayProductId(purchase.productId)) {
         return false;
       }
@@ -76,6 +76,10 @@ export function useGooglePlayBilling({
       });
 
       assertBillingAccount(expectedUid);
+      if (restoring && verification.verified && verification.productId === purchase.productId &&
+          !verification.active && (verification.status === "inactive" || verification.status === "expired")) {
+        return false;
+      }
       if (!verification.verified || !verification.active || verification.productId !== purchase.productId) {
         throw new Error(
           verification.status === "expired"
@@ -89,7 +93,7 @@ export function useGooglePlayBilling({
         isConsumable: false
       });
       assertBillingAccount(expectedUid);
-      await refreshUser();
+      if (!restoring) await refreshUser();
       return true;
     },
     [refreshUser, user?.uid]
@@ -313,6 +317,8 @@ export function useGooglePlayBilling({
       });
       assertBillingAccount(user.uid);
       let restoredCount = 0;
+      let inactiveCount = 0;
+      let failedCount = 0;
 
       for (const purchase of purchases) {
         if (!isGooglePlayProductId(purchase.productId)) {
@@ -321,17 +327,22 @@ export function useGooglePlayBilling({
 
         assertBillingAccount(user.uid);
         try {
-          if (await processVerifiedPurchase(purchase, user.uid)) {
+          if (await processVerifiedPurchase(purchase, user.uid, true)) {
             restoredCount += 1;
+          } else {
+            inactiveCount += 1;
           }
         } catch {
-          // One stale/expired item must not prevent other valid products from restoring.
+          // A failed verification is not evidence that the purchase expired.
+          assertBillingAccount(user.uid);
+          failedCount += 1;
         }
       }
 
       assertBillingAccount(user.uid);
-      await refreshUser();
-      return restoredCount;
+      const refreshFailed = await refreshUser().then(() => false, () => true);
+      assertBillingAccount(user.uid);
+      return { restoredCount, inactiveCount, failedCount, refreshFailed };
     } finally {
       billingOperationRef.current = false;
       setIsRestoring(false);

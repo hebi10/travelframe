@@ -2,7 +2,8 @@ import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import {
   router,
-  useFocusEffect } from "expo-router";
+  useFocusEffect,
+  useLocalSearchParams } from "expo-router";
 import {
   useCallback,
   useEffect,
@@ -17,17 +18,17 @@ import { Alert,
   View
 } from "react-native";
 
-import { bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
+import { bodyFrameDarkColors, bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
 import { BodyFrameProjectSwitcher } from "@/features/camera/BodyFrameProjectSwitcher";
 import { BodyMeasurementEditorSheet } from "@/features/records/BodyMeasurementEditorSheet";
-import { createCaptureMeasurementPromptQueue, type CaptureMeasurementPrompt } from "@/lib/capture-measurement-prompt";
+import { createCaptureMeasurementPromptQueue, getProjectCapturePrompt, type CaptureMeasurementPrompt } from "@/lib/capture-measurement-prompt";
 import CameraScreen from "@/features/camera/CameraScreen";
 import { useAuth } from "@/lib/auth-context";
 import {
   getBodyProjectProgressSummary,
   getBodyProjectReferenceUri,
   getNextBodyProjectSequence,
-  selectActiveBodyProject,
+  resolveCaptureProject,
   selectBodyProjectReferencePhoto
 } from "@/lib/body-frame-camera-project";
 import {
@@ -79,9 +80,15 @@ export default function BodyFrameCameraScreen() {
     getBodyFrameCameraSessionSnapshot,
     getBodyFrameCameraSessionSnapshot
   );
+  const { captureProjectId } = useLocalSearchParams<{ captureProjectId?: string }>();
+  const requestedProject = useRef(captureProjectId);
+  requestedProject.current = captureProjectId;
+  const selectionVersion = useRef(0);
+  const [selectionStatus, setSelectionStatus] = useState<"loading" | "ready" | "error">("loading");
   const [projects, setProjects] = useState<BodyProject[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const latestSavedPhotoId = useRef<string | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [measurementPromptPhotoId, setMeasurementPromptPhotoId] =
     useState<string | null>(null);
@@ -101,7 +108,10 @@ export default function BodyFrameCameraScreen() {
           getBodyProjectById(projectId)
         ]);
         if (!measurementSettings.enabled) return null;
-        setMeasurementPromptPhotoId(photo.id);
+        if (latestSavedPhotoId.current === photo.id &&
+            getBodyFrameCameraSessionSnapshot().projectId === projectId) {
+          setMeasurementPromptPhotoId(photo.id);
+        }
         if (!measurementSettings.promptAfterCapture) return null;
         return {
           photo,
@@ -114,31 +124,46 @@ export default function BodyFrameCameraScreen() {
     });
   }
 
-  const reloadProjectState = useCallback(async () => {
-    const [storedProjects, storedPhotos, lastActiveProjectId] = await Promise.all([
-      getBodyProjects(),
-      getPhotos(),
-      getLastActiveProjectId()
-    ]);
-    const selectedProject = selectActiveBodyProject(
-      storedProjects,
-      lastActiveProjectId
-    );
-
-    setProjects(storedProjects);
-    setPhotos(storedPhotos);
-    setActiveProjectId(selectedProject?.id ?? null);
-
-    if (selectedProject && selectedProject.id !== lastActiveProjectId) {
-      await setLastActiveProjectId(selectedProject.id);
+  const reloadProjectState = useCallback(async (requestedId?: string) => {
+    const version = ++selectionVersion.current;
+    try {
+      const [storedProjects, storedPhotos, lastActiveProjectId] = await Promise.all([
+        getBodyProjects(),
+        getPhotos(),
+        getLastActiveProjectId()
+      ]);
+      if (version !== selectionVersion.current) return;
+      const selectedProject = resolveCaptureProject(storedProjects, lastActiveProjectId, requestedId);
+      setProjects(storedProjects);
+      setPhotos(storedPhotos);
+      if (selectedProject && !requestedId && selectedProject.id !== lastActiveProjectId) {
+        await setLastActiveProjectId(selectedProject.id);
+      }
+      if (version !== selectionVersion.current) return;
+      setActiveProjectId(selectedProject?.id ?? null);
+      setSelectionStatus(requestedId && !selectedProject ? "error" : "ready");
+    } catch {
+      if (version !== selectionVersion.current) return;
+      setActiveProjectId(null);
+      setSelectionStatus("error");
     }
   }, []);
 
   useFocusEffect(
     useCallback(() => {
+      // Consume a card selection once. Later visits via the tab use the saved project.
+      const requestedId = requestedProject.current;
+      if (requestedId) router.setParams({ captureProjectId: "" });
       setIsScreenFocused(true);
-      void reloadProjectState();
+      setSelectionStatus("loading");
+      setActiveProjectId(null);
+      latestSavedPhotoId.current = null;
+      setSaveMessage(null);
+      setMeasurementPromptPhotoId(null);
+      clearBodyFrameCameraSession();
+      void reloadProjectState(requestedId);
       return () => {
+        selectionVersion.current += 1;
         setIsScreenFocused(false);
         clearBodyFrameCameraSession();
       };
@@ -146,12 +171,17 @@ export default function BodyFrameCameraScreen() {
   );
 
   const activeProject = useMemo(
-    () =>
-      projects.find(
-        (project) => project.id === activeProjectId && !project.archived
-      ) ?? selectActiveBodyProject(projects, activeProjectId),
+    () => projects.find((project) => project.id === activeProjectId && !project.archived) ?? null,
     [activeProjectId, projects]
   );
+  const captureTargetReady = isScreenFocused && selectionStatus === "ready" &&
+    activeProject !== null && session.projectId === activeProjectId;
+
+  useEffect(() => {
+    latestSavedPhotoId.current = null;
+    setSaveMessage(null);
+    setMeasurementPromptPhotoId(null);
+  }, [activeProjectId]);
 
   useEffect(() => {
     let active = true;
@@ -220,7 +250,7 @@ export default function BodyFrameCameraScreen() {
       : null;
 
   useEffect(() => {
-    if (!activeProject) {
+    if (!isScreenFocused || selectionStatus !== "ready" || !activeProject) {
       clearBodyFrameCameraSession();
       return;
     }
@@ -236,6 +266,8 @@ export default function BodyFrameCameraScreen() {
     });
   }, [
     activeProject,
+    isScreenFocused,
+    selectionStatus,
     activeSummary?.photoCount,
     automaticReferenceUri,
     poseAlignmentEnabled,
@@ -245,19 +277,29 @@ export default function BodyFrameCameraScreen() {
   ]);
 
   const handleCapturedPhotoSaved = useCallback((photo: PhotoItem) => {
-    setSaveMessage(`${photo.sequence ?? 1}번째 사진을 저장했습니다.`);
-    setMeasurementPromptPhotoId(null);
+    const isCurrentProject = () =>
+      Boolean(photo.projectId) && getBodyFrameCameraSessionSnapshot().projectId === photo.projectId;
+    if (photo.projectId && isCurrentProject()) {
+      latestSavedPhotoId.current = photo.id;
+      setSaveMessage(`${photo.sequence ?? 1}번째 사진을 저장했습니다.`);
+      setMeasurementPromptPhotoId(null);
+      void reloadProjectState(photo.projectId);
+    }
+    // A delayed save can finish after navigation. Queue it for its own project.
     void capturePromptQueueRef.current?.enqueue(photo).catch(() => {
-      setSaveMessage("사진은 저장했습니다. 수치 정보는 사진 상세에서 입력할 수 있습니다.");
+      if (isCurrentProject() && latestSavedPhotoId.current === photo.id) {
+        setSaveMessage("사진은 저장했습니다. 수치 정보는 사진 상세에서 입력할 수 있습니다.");
+      }
     });
-    void reloadProjectState().catch(() => undefined);
   }, [reloadProjectState]);
 
   const dismissCapturePrompt = useCallback((photoId: string) => {
     capturePromptQueueRef.current?.dismiss(photoId);
   }, []);
 
-  const activeCapturePrompt = capturePrompts[0] ?? null;
+  const activeCapturePrompt = captureTargetReady
+    ? getProjectCapturePrompt(capturePrompts, activeProjectId)
+    : null;
 
   useEffect(() => {
     if (!saveMessage) {
@@ -265,6 +307,7 @@ export default function BodyFrameCameraScreen() {
     }
 
     const timeout = setTimeout(() => {
+      latestSavedPhotoId.current = null;
       setSaveMessage(null);
       setMeasurementPromptPhotoId(null);
     }, 4200);
@@ -273,13 +316,21 @@ export default function BodyFrameCameraScreen() {
   }, [saveMessage]);
 
   const handleSelectProject = useCallback(
-    (project: BodyProject) => {
-      if (session.pendingSaveCount > 0) {
-        return;
+    async (project: BodyProject) => {
+      if (session.pendingSaveCount > 0 || project.archived) return;
+      const version = ++selectionVersion.current;
+      setSelectionStatus("loading");
+      try {
+        const selectedId = await setLastActiveProjectId(project.id);
+        if (version !== selectionVersion.current) return;
+        if (selectedId !== project.id) throw new Error("프로젝트 선택 실패");
+        setActiveProjectId(selectedId);
+        setSelectionStatus("ready");
+      } catch {
+        if (version !== selectionVersion.current) return;
+        setActiveProjectId(null);
+        setSelectionStatus("error");
       }
-
-      setActiveProjectId(project.id);
-      void setLastActiveProjectId(project.id);
     },
     [session.pendingSaveCount]
   );
@@ -303,6 +354,7 @@ export default function BodyFrameCameraScreen() {
         );
       }
 
+      const version = ++selectionVersion.current;
       const project = await createBodyProject({
         name,
         targetPhotoCount,
@@ -313,10 +365,15 @@ export default function BodyFrameCameraScreen() {
       });
       const storedPhotos = await getPhotos();
       const storedProjects = await getBodyProjects();
+      if (version !== selectionVersion.current) return;
       setProjects(storedProjects);
       setPhotos(storedPhotos);
+      if (await setLastActiveProjectId(project.id) !== project.id) {
+        throw new Error("생성한 프로젝트를 다시 선택해 주세요.");
+      }
+      if (version !== selectionVersion.current) return;
       setActiveProjectId(project.id);
-      await setLastActiveProjectId(project.id);
+      setSelectionStatus("ready");
     },
     [planEntitlements.maxProjectCount, projects]
   );
@@ -368,17 +425,21 @@ export default function BodyFrameCameraScreen() {
     planEntitlements.maxCloudBackupProjects, session.pendingSaveCount, user
   ]);
 
-  const firstPhotoHint = captureBlockedReason
-    ? captureBlockedReason
-    : activeProject && activeSummary?.photoCount === 0
+  const selectionHint = selectionStatus === "error"
+    ? "촬영할 프로젝트를 다시 선택해 주세요."
+    : selectionStatus === "loading" ? "촬영할 프로젝트를 확인하고 있어요." : null;
+  const firstPhotoHint = selectionHint ?? captureBlockedReason ?? (
+    activeProject && activeSummary?.photoCount === 0
       ? "첫 사진을 찍어 기준을 만들어주세요."
       : activeProject
-        ? `오늘 ${nextProjectSequence}번째 기록`
-        : "프로젝트를 먼저 만들어주세요.";
+        ? `프로젝트 ${nextProjectSequence}번째 사진`
+        : "프로젝트를 먼저 만들어주세요."
+  );
 
   return (
     <View style={styles.screen}>
       <CameraScreen
+        captureTargetReady={captureTargetReady}
         projectReferenceMode={activeProject?.referenceMode}
         onProjectReferenceModeChange={activeProject ? handleChangeReferenceMode : undefined}
         projectSaveMode={activeProject?.saveMode ?? null}
@@ -393,7 +454,7 @@ export default function BodyFrameCameraScreen() {
             projects={projects}
             photos={photos}
             activeProject={activeProject}
-            disabled={session.pendingSaveCount > 0}
+            disabled={session.pendingSaveCount > 0 || selectionStatus === "loading"}
             maxProgressPhotos={planEntitlements.maxProgressPhotos}
             maxProjectCount={planEntitlements.maxProjectCount}
             upgradePlanLabel={upgradePlanLabel}
@@ -404,7 +465,7 @@ export default function BodyFrameCameraScreen() {
           />
         }
         footerStatus={
-          saveMessage ? (
+          saveMessage && selectionStatus === "ready" ? (
             <View style={styles.captureStatusRow} accessibilityLiveRegion="polite">
               <Text style={styles.captureSavedText} numberOfLines={2}>
                 {saveMessage}
@@ -462,7 +523,9 @@ export default function BodyFrameCameraScreen() {
           }}
           onClose={() => dismissCapturePrompt(activeCapturePrompt.photo.id)}
           onSaved={() => {
-            setSaveMessage("사진과 수치 기록을 저장했습니다.");
+            if (getBodyFrameCameraSessionSnapshot().projectId === activeCapturePrompt.photo.projectId) {
+              setSaveMessage("사진과 수치 기록을 저장했습니다.");
+            }
           }}
         />
       ) : null}
@@ -473,7 +536,7 @@ export default function BodyFrameCameraScreen() {
 const styles = StyleSheet.create({
   screen: {
     flex: 1,
-    backgroundColor: "#0B0B0C"
+    backgroundColor: bodyFrameDarkColors.background
   },
   captureStatusRow: {
     width: "100%",
@@ -493,24 +556,24 @@ const styles = StyleSheet.create({
   },
   captureSavedText: {
     flexShrink: 1,
-    color: "#F5F5F5",
+    color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.caption,
     lineHeight: 18,
     fontWeight: "600",
     textAlign: "center"
   },
   captureStatusAction: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
     borderWidth: bodyFrameDesign.borderWidth,
-    borderColor: "rgba(255,255,255,0.42)",
+    borderColor: bodyFrameDarkColors.controlBorder,
     borderRadius: bodyFrameDesign.buttonRadius,
-    backgroundColor: "#1A1A1D"
+    backgroundColor: bodyFrameDarkColors.surface
   },
   captureStatusActionText: {
-    color: "#F5F5F5",
+    color: bodyFrameDarkColors.text,
     fontSize: bodyFrameTypography.caption,
     fontWeight: "600"
   }

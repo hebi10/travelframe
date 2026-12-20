@@ -1,3 +1,4 @@
+import { recordFilters, visibleProjectCards, type RecordFilter, type RecordSort } from "@/lib/body-frame-record-list";
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import { Feather } from "@expo/vector-icons";
@@ -35,6 +36,7 @@ import {
 import {
   archiveBodyProject,
   createBodyProject,
+  getBodyProjectById,
   getBodyProjects
 } from "@/lib/body-project-library";
 import { permanentlyDeleteArchivedProject } from "@/lib/body-project-deletion";
@@ -84,18 +86,11 @@ type CreateProjectInput = {
 
 export default function BodyFrameRecordsScreen() {
   const insets = useSafeAreaInsets();
-  const { width: windowWidth, fontScale } = useWindowDimensions();
-  const contentWidth = Math.min(windowWidth, bodyFrameDesign.contentMaxWidth) - bodyFrameDesign.horizontalPadding * 2;
-  const projectColumnCount = contentWidth >= 560 ? 2 : 1;
-  const projectCardWidth = Math.max(
-    0,
-    (contentWidth - 12 * (projectColumnCount - 1)) / projectColumnCount
-  );
-  const { palette } = useAppAppearance();
-  const highlightColor = palette.text;
-  const coverWidth = fontScale >= 1.3
-    ? Math.min(120, Math.max(100, Math.round(projectCardWidth * 0.32)))
-    : Math.min(144, Math.max(116, Math.round(projectCardWidth * 0.40)));
+  const { width: windowWidth, fontScale: systemFontScale } = useWindowDimensions();
+  const { palette, fontSizeScale } = useAppAppearance();
+  const fontScale = systemFontScale * fontSizeScale;
+  const outerWidth = Math.min(windowWidth, bodyFrameDesign.contentMaxWidth);
+  const contentWidth = Math.min(bodyFrameDesign.gridMaxWidth, outerWidth - bodyFrameDesign.horizontalPadding * 2);
   const { isLoggedIn, subscription } = useAuth();
   const planEntitlements = useMemo(
     () => getPlanEntitlements({ isLoggedIn, subscription }),
@@ -105,8 +100,15 @@ export default function BodyFrameRecordsScreen() {
   const [projects, setProjects] = useState<BodyProject[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<BodyProject[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [filter, setFilter] = useState<RecordFilter>("all");
+  const [sort, setSort] = useState<RecordSort>("recent");
+  const [loadError, setLoadError] = useState(false);
+  const stacked = contentWidth < 400 || fontScale >= 1.3;
   const [loading, setLoading] = useState(true);
   const projectActivationInFlight = useRef(false);
+  const focusVersion = useRef(0);
+  const navigationPending = useRef(false);
+  const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
   const [restoringProjectId, setRestoringProjectId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -119,6 +121,9 @@ export default function BodyFrameRecordsScreen() {
       setProjects(storedProjects.filter((project) => !project.archived));
       setArchivedProjects(storedProjects.filter((project) => project.archived));
       setPhotos(storedPhotos);
+      setLoadError(false);
+    } catch {
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -127,6 +132,14 @@ export default function BodyFrameRecordsScreen() {
   useFocusEffect(
     useCallback(() => {
       void reload();
+      return () => {
+        focusVersion.current += 1;
+        if (navigationPending.current) {
+          navigationPending.current = false;
+          projectActivationInFlight.current = false;
+          setOpeningProjectId(null);
+        }
+      };
     }, [reload])
   );
 
@@ -140,12 +153,70 @@ export default function BodyFrameRecordsScreen() {
     [photos, projects]
   );
 
+  const visibleCards = useMemo(() => visibleProjectCards(cards, filter, sort), [cards, filter, sort]);
+
+  const wideTitle = visibleCards.some(({ project }) => project.name.length > 16);
+  const projectColumnCount = fontScale >= 1.3 || wideTitle ? 1 : contentWidth >= 560 ? 2 : 1;
+  const projectCardWidth = Math.max(
+    0,
+    (contentWidth - 12 * (projectColumnCount - 1)) / projectColumnCount
+  );
+  const highlightColor = palette.text;
+  const coverWidth = fontScale >= 1.3
+    ? Math.min(120, Math.max(100, Math.round(projectCardWidth * 0.32)))
+    : Math.min(144, Math.max(116, Math.round(projectCardWidth * 0.40)));
+
+  const startCapture = async (project: BodyProject): Promise<void> => {
+    if (project.archived || projectActivationInFlight.current) return;
+    const version = focusVersion.current;
+    projectActivationInFlight.current = true;
+    setOpeningProjectId(project.id);
+    try {
+      const stored = await getBodyProjectById(project.id);
+      if (focusVersion.current !== version) return;
+      if (!stored || stored.archived || stored.id !== project.id ||
+          await setLastActiveProjectId(project.id) !== project.id) {
+        throw new Error("프로젝트 선택 실패");
+      }
+      if (focusVersion.current === version) {
+        navigationPending.current = true;
+        router.push({ pathname: "/camera", params: { captureProjectId: project.id } });
+      }
+    } catch {
+      navigationPending.current = false;
+      if (focusVersion.current === version) {
+        Alert.alert("촬영", "프로젝트를 선택하지 못했어요. 다시 시도해 주세요.");
+      }
+    } finally {
+      if (!navigationPending.current) {
+        projectActivationInFlight.current = false;
+        setOpeningProjectId(null);
+      }
+    }
+  };
+
   const openProject = useCallback(async (project: BodyProject) => {
-    if (!project.archived) await setLastActiveProjectId(project.id);
-    router.push({
-      pathname: "/project/[id]",
-      params: { id: project.id }
-    });
+    if (projectActivationInFlight.current) return;
+    const version = focusVersion.current;
+    projectActivationInFlight.current = true;
+    setOpeningProjectId(project.id);
+    try {
+      if (!project.archived) await setLastActiveProjectId(project.id);
+      if (focusVersion.current === version) {
+        navigationPending.current = true;
+        router.push({ pathname: "/project/[id]", params: { id: project.id } });
+      }
+    } catch {
+      navigationPending.current = false;
+      if (focusVersion.current === version) {
+        Alert.alert("기록", "프로젝트를 열지 못했어요. 다시 시도해 주세요.");
+      }
+    } finally {
+      if (!navigationPending.current) {
+        projectActivationInFlight.current = false;
+        setOpeningProjectId(null);
+      }
+    }
   }, []);
 
   const restoreProject = useCallback(
@@ -247,6 +318,20 @@ export default function BodyFrameRecordsScreen() {
     [planEntitlements.maxProjectCount, reload]
   );
 
+  const projectBusy = openingProjectId !== null || restoringProjectId !== null || deletingProjectId !== null;
+
+  if (loadError && !loading) {
+    return (
+      <View style={[styles.centered, { backgroundColor: palette.background }]}>
+        <Text accessibilityRole="alert" style={[styles.emptyDetail, { color: palette.text }]}>
+          프로젝트 기록을 불러오지 못했습니다.
+        </Text>
+        <Pressable accessibilityRole="button" style={styles.filterButton} onPress={() => void reload()}>
+          <Text style={{ color: palette.text }}>다시 시도</Text>
+        </Pressable>
+      </View>
+    );
+  }
   if (loading) {
     return (
       <View style={[styles.centered, { backgroundColor: palette.background }]}>
@@ -261,11 +346,13 @@ export default function BodyFrameRecordsScreen() {
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 20, 28),
+            paddingTop: Math.max(20, 28 - insets.top),
+            paddingHorizontal: (outerWidth - contentWidth) / 2,
             paddingBottom: insets.bottom + 36
           }
         ]}
@@ -274,8 +361,8 @@ export default function BodyFrameRecordsScreen() {
           <Text style={[styles.pageTitle, { color: palette.text }]}>기록</Text>
         </View>
 
-        <View style={styles.projectsHeading}>
-          <View style={styles.projectsHeadingIntro}>
+        <View style={[styles.projectsHeading, stacked && styles.headingStack]}>
+          <View style={[styles.projectsHeadingIntro, stacked && styles.headingIntroStack]}>
             <View style={styles.projectsHeadingCopy}>
               <Text style={[styles.projectsTitle, { color: palette.text }]}>내 프로젝트</Text>
               <Text style={[styles.projectsCount, { color: palette.muted }]}>{cards.length}개</Text>
@@ -287,7 +374,7 @@ export default function BodyFrameRecordsScreen() {
           <View style={[styles.quickActions, fontScale >= 1.3 && styles.quickActionsLargeFont]}>
             <BodyFrameProjectSwitcher
               createOnly
-              disabled={restoringProjectId !== null}
+              disabled={projectBusy}
               compact
               projects={projects}
               photos={photos}
@@ -299,18 +386,37 @@ export default function BodyFrameRecordsScreen() {
               onCreateProject={handleCreateProject}
               onUpgrade={() => openPlans("records", upgradePlanLabel)}
             />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="바로 촬영"
-              accessibilityHint="촬영 화면으로 이동합니다."
-              style={[styles.captureButton, { backgroundColor: palette.text }]}
-              onPress={() => router.push("/camera")}
-            >
-              <Feather name="camera" size={bodyFrameDesign.iconSize} color={palette.inverse} />
-            </Pressable>
           </View>
         </View>
 
+        {cards.length > 1 ? (
+          <View style={styles.filters}>
+            {recordFilters.map(({ id, label }) => (
+              <Pressable
+                key={id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: filter === id }}
+                style={[styles.filterButton, { backgroundColor: filter === id ? palette.text : palette.surface }]}
+                onPress={() => setFilter(id)}
+              >
+                <Text style={[styles.filterText, { color: filter === id ? palette.inverse : palette.text }]}>
+                  {label}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityHint="최근 수정순과 이름순을 전환합니다."
+              onPress={() => setSort(sort === "recent" ? "name" : "recent")}
+              style={[styles.filterButton, styles.sortButton]}
+            >
+              <Feather name="repeat" size={15} color={palette.text} />
+              <Text style={[styles.filterText, { color: palette.text }]}>
+                {sort === "recent" ? "최근 수정순" : "이름순"}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
         {cards.length === 0 ? (
           <View
             style={[
@@ -321,12 +427,7 @@ export default function BodyFrameRecordsScreen() {
               }
             ]}
           >
-            <Image
-              source={require("../../assets/ui/illustrations/empty-project.png")}
-              style={styles.emptyArtwork}
-              contentFit="contain"
-              accessibilityLabel="새 프로젝트를 만드는 안내 아이콘"
-            />
+            <Feather name="folder" size={40} color={palette.muted} accessible={false} />
             <Text style={[styles.emptyTitle, { color: palette.text }]}>
               아직 프로젝트가 없습니다.
             </Text>
@@ -334,9 +435,18 @@ export default function BodyFrameRecordsScreen() {
               새 프로젝트를 만든 후 같은 구도로 사진을 기록해 보세요.
             </Text>
           </View>
+        ) : visibleCards.length === 0 ? (
+          <View style={[styles.emptyCard, { borderColor: palette.line }]}>
+            <Text accessibilityLiveRegion="polite" style={[styles.emptyDetail, { color: palette.text }]}>
+              이 조건에 맞는 프로젝트가 없습니다.
+            </Text>
+            <Pressable accessibilityRole="button" style={styles.filterButton} onPress={() => setFilter("all")}>
+              <Text style={{ color: palette.text }}>전체 보기</Text>
+            </Pressable>
+          </View>
         ) : (
-          <View style={styles.projectGrid}>
-            {cards.map(({ project, summary, cover }) => {
+          <View style={[styles.projectGrid, visibleCards.length === 1 && styles.centeredGrid]}>
+            {visibleCards.map(({ project, summary, cover }) => {
               const progress = Math.min(
                 1,
                 summary.photoCount / Math.max(1, summary.targetPhotoCount)
@@ -344,93 +454,103 @@ export default function BodyFrameRecordsScreen() {
               const progressPercent = Math.round(progress * 100);
 
               return (
-                <Pressable
+                <View
                   key={project.id}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${project.name} 프로젝트 열기`}
-                  accessibilityHint={`기록 ${summary.photoCount}장, 목표 ${summary.targetPhotoCount}장, 진행률 ${progressPercent}%, 예상 영상 ${formatDuration(summary.durationSeconds)}입니다.`}
-                  onPress={() => void openProject(project)}
-                  style={({ pressed }) => [
-                    styles.projectCard,
-                    { width: projectCardWidth },
-                    {
-                      backgroundColor: palette.surface,
-                      borderColor: palette.line,
-                      opacity: pressed ? 0.82 : 1
-                    }
-                  ]}
+                  style={[styles.projectCard, {
+                    width: projectCardWidth, backgroundColor: palette.surface, borderColor: palette.line
+                  }]}
                 >
-                  <View
-                    style={[
-                      styles.coverFrame,
-                      { width: coverWidth, backgroundColor: palette.surfaceStrong }
-                    ]}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`${project.name} 프로젝트 열기`}
+                    accessibilityHint={`기록 ${summary.photoCount}장, 목표 ${summary.targetPhotoCount}장, 진행률 ${progressPercent}%, 예상 영상 ${formatDuration(summary.durationSeconds)}입니다.`}
+                    disabled={projectBusy}
+                    onPress={() => void openProject(project)}
+                    style={({ pressed }) => [styles.projectBody, pressed && { opacity: 0.82 }]}
                   >
-                    {cover ? (
-                      <Image
-                        source={{ uri: cover.previewUri ?? cover.uri }}
-                        style={styles.coverImage}
-                        contentFit="contain"
-                        cachePolicy="memory-disk"
-                      />
-                    ) : (
-                      <View style={styles.coverEmpty}>
-                        <Image
-                          source={require("../../assets/ui/illustrations/empty-project.png")}
-                          style={styles.coverEmptyArtwork}
-                          contentFit="contain"
-                          accessible={false}
-                        />
-                        <Text style={[styles.coverEmptyText, { color: palette.muted }]}>
-                          첫 기록 전
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-
-                  <View style={styles.projectCopy}>
-                    <View style={styles.projectNameRow}>
-                      <Text numberOfLines={2} style={[styles.projectName, { color: palette.text }]}>
-                        {project.name}
-                      </Text>
-                      <Feather name="chevron-right" size={16} color={palette.muted} />
-                    </View>
-                    <Text style={[styles.projectDate, { color: palette.muted }]}>
-                      {formatProjectDate(project.createdAt)}
-                    </Text>
-                    <View style={styles.projectStatsRow}>
-                      <Text style={[styles.projectMeta, { color: palette.muted }]}>
-                        기록 {summary.photoCount} / {summary.targetPhotoCount}장
-                      </Text>
-                      <Text style={[styles.projectPercent, { color: palette.text }]}>
-                        {progressPercent}%
-                      </Text>
-                    </View>
                     <View
-                      accessible
-                      accessibilityRole="progressbar"
-                      accessibilityLabel={`${project.name} 기록 진행률`}
-                      accessibilityValue={{ min: 0, max: 100, now: progressPercent }}
                       style={[
-                        styles.progressTrack,
-                        { backgroundColor: palette.surfaceStrong }
+                        styles.coverFrame,
+                        { width: coverWidth, backgroundColor: palette.surfaceStrong }
                       ]}
                     >
-                      <View
-                        style={[
-                          styles.progressFill,
-                          {
-                            backgroundColor: highlightColor,
-                             width: `${progressPercent}%`
-                          }
-                        ]}
-                      />
+                      {cover ? (
+                        <Image
+                          source={{ uri: cover.previewUri ?? cover.uri }}
+                          style={styles.coverImage}
+                          contentFit="contain"
+                          cachePolicy="memory-disk"
+                        />
+                      ) : (
+                        <View style={styles.coverEmpty}>
+                          <Feather name="image" size={32} color={palette.muted} accessible={false} />
+                          <Text style={[styles.coverEmptyText, { color: palette.muted }]}>
+                            첫 기록 전
+                          </Text>
+                        </View>
+                      )}
                     </View>
+
+                    <View style={styles.projectCopy}>
+                      <View style={styles.projectNameRow}>
+                        <Text numberOfLines={2} style={[styles.projectName, { color: palette.text }]}>
+                          {project.name}
+                        </Text>
+                        <Feather name="chevron-right" size={16} color={palette.muted} />
+                      </View>
+                      <Text style={[styles.projectDate, { color: palette.muted }]}>
+                        {formatProjectDate(project.createdAt)}
+                      </Text>
+                      <View style={styles.projectStatsRow}>
+                        <Text style={[styles.projectMeta, { color: palette.muted }]}>
+                          기록 {summary.photoCount} / {summary.targetPhotoCount}장
+                        </Text>
+                        <Text style={[styles.projectPercent, { color: palette.text }]}>
+                          {progressPercent}%
+                        </Text>
+                      </View>
+                      <View
+                        accessible
+                        accessibilityRole="progressbar"
+                        accessibilityLabel={`${project.name} 기록 진행률`}
+                        accessibilityValue={{ min: 0, max: 100, now: progressPercent }}
+                        style={[
+                          styles.progressTrack,
+                          { backgroundColor: palette.surfaceStrong }
+                        ]}
+                      >
+                        <View
+                          style={[
+                            styles.progressFill,
+                            {
+                              backgroundColor: highlightColor,
+                               width: `${progressPercent}%`
+                            }
+                          ]}
+                        />
+                      </View>
+                    </View>
+                  </Pressable>
+                  <View style={styles.cardActions}>
                     <Text style={[styles.projectDuration, { color: palette.muted }]}>
                       예상 영상 {formatDuration(summary.durationSeconds)}
                     </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={`${project.name} 프로젝트 촬영`}
+                      accessibilityState={{ disabled: projectBusy, busy: openingProjectId === project.id }}
+                      disabled={projectBusy}
+                      onPress={() => void startCapture(project)}
+                      style={({ pressed }) => [
+                        styles.captureButton,
+                        { borderColor: palette.controlBorder, opacity: pressed || projectBusy ? 0.65 : 1 }
+                      ]}
+                    >
+                      <Feather name="camera" size={18} color={palette.text} />
+                      <Text style={[styles.captureButtonText, { color: palette.text }]}>촬영</Text>
+                    </Pressable>
                   </View>
-                </Pressable>
+                </View>
               );
             })}
           </View>
@@ -459,7 +579,7 @@ export default function BodyFrameRecordsScreen() {
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`${project.name} 보관 기록 열기`}
-                    disabled={deletingProjectId !== null}
+                    disabled={projectBusy}
                     onPress={() => void openProject(project)}
                     style={styles.archivedCopy}
                   >
@@ -478,7 +598,7 @@ export default function BodyFrameRecordsScreen() {
                     accessibilityRole="button"
                     accessibilityLabel={`${project.name} 영구 삭제`}
                     style={[styles.restoreButton, { borderColor: palette.line }]}
-                    disabled={deletingProjectId !== null || restoringProjectId !== null}
+                    disabled={projectBusy}
                     onPress={() => confirmDeleteProject(project)}
                   >
                     <Text style={[styles.restoreButtonText, { color: palette.text }]}>
@@ -488,8 +608,8 @@ export default function BodyFrameRecordsScreen() {
                   <Pressable
                     accessibilityRole="button"
                     style={[styles.restoreButton, { borderColor: palette.line }]}
-                    disabled={restoringProjectId !== null || deletingProjectId !== null}
-                    accessibilityState={{ disabled: restoringProjectId !== null, busy: restoringProjectId === project.id }}
+                    disabled={projectBusy}
+                    accessibilityState={{ disabled: projectBusy, busy: restoringProjectId === project.id }}
                     onPress={() => void restoreProject(project)}
                   >
                     <Text style={[styles.restoreButtonText, { color: palette.text }]}>
@@ -547,8 +667,19 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.body,
     lineHeight: 20
   },
+  cardActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    alignItems: "center",
+    justifyContent: "space-between",
+    padding: 10
+  },
   captureButton: {
-    width: bodyFrameDesign.primaryButtonHeight,
+    flexDirection: "row",
+    paddingHorizontal: 14,
+    gap: 6,
+    borderWidth: bodyFrameDesign.borderWidth,
     minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
@@ -566,6 +697,15 @@ const styles = StyleSheet.create({
     gap: 8,
     marginBottom: 12
   },
+  headingStack: { flexDirection: "column", alignItems: "stretch", flexWrap: "nowrap" },
+  headingIntroStack: { flex: 0, width: "100%" },
+  filters: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, marginBottom: 10 },
+  filterButton: {
+    minWidth: 48, minHeight: 48, flexDirection: "row", alignItems: "center",
+    justifyContent: "center", paddingHorizontal: 8, gap: 5
+  },
+  sortButton: { marginLeft: "auto" },
+  filterText: { fontSize: bodyFrameTypography.caption, fontWeight: "500" },
   projectsHeadingIntro: {
     flex: 1,
     minWidth: 0,
@@ -596,9 +736,13 @@ const styles = StyleSheet.create({
     justifyContent: "flex-start",
     gap: 12
   },
-  projectCard: {
+  centeredGrid: { justifyContent: "center" },
+  projectBody: {
     minHeight: 154,
     flexDirection: "row",
+    alignItems: "center"
+  },
+  projectCard: {
     overflow: "hidden",
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.cardRadius
@@ -618,10 +762,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 6,
     paddingHorizontal: 8
-  },
-  coverEmptyArtwork: {
-    width: 64,
-    height: 64
   },
   coverEmptyText: {
     fontSize: bodyFrameTypography.caption,
@@ -643,7 +783,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: bodyFrameTypography.sectionTitle,
     lineHeight: 24,
-    fontWeight: "600"
+    fontWeight: "700"
   },
   projectDate: {
     fontSize: bodyFrameTypography.caption,
@@ -668,6 +808,7 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"]
   },
   projectDuration: {
+    flexShrink: 1,
     fontSize: bodyFrameTypography.caption,
     lineHeight: 17
   },
@@ -730,11 +871,6 @@ const styles = StyleSheet.create({
   restoreButtonText: {
     fontSize: 13,
     fontWeight: "600"
-  },
-  emptyArtwork: {
-    width: 108,
-    height: 108,
-    alignSelf: "center"
   },
   emptyCard: {
     gap: 12,

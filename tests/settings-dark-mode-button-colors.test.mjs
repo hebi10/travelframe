@@ -7,9 +7,9 @@ const settingsStylesSource = readFileSync("features/settings/settings-screen.sty
 const settingsSource = readFileSync("features/settings/SettingsScreen.tsx", "utf8");
 
 for (const snippet of [
-  'background: "#0B0B0C"',
-  'chrome: "#0B0B0C"',
-  'inverse: "#111111"'
+  'background: "#0E0E10"',
+  'chrome: "#0E0E10"',
+  'inverse: "#111114"'
 ]) {
   assert.ok(
     appThemeSource.includes(snippet),

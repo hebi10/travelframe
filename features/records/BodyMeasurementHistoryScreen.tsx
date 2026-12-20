@@ -1,5 +1,4 @@
 import { AppText as Text } from "@/components/app-text";
-import { Image } from "@/components/private-media-image";
 import {
   Feather } from "@expo/vector-icons";
 import { router,
@@ -53,13 +52,6 @@ const formatDate = (value: string) =>
     day: "numeric"
   }).format(new Date(value));
 
-const formatSummaryDate = (value: string) =>
-  new Intl.DateTimeFormat("ko-KR", {
-    timeZone: "Asia/Seoul",
-    month: "numeric",
-    day: "numeric"
-  }).format(new Date(value));
-
 const PERIOD_OPTIONS: { value: BodyMeasurementPeriod; label: string }[] = [
   { value: "1m", label: "1개월" },
   { value: "3m", label: "3개월" },
@@ -80,10 +72,11 @@ export default function BodyMeasurementHistoryScreen() {
   const projectId = Array.isArray(id) ? id[0] : id;
   const addRequested = Array.isArray(add) ? add[0] : add;
   const insets = useSafeAreaInsets();
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
   const contentWidth = Math.min(windowWidth, bodyFrameDesign.contentMaxWidth) - bodyFrameDesign.horizontalPadding * 2;
-  const wideStats = contentWidth >= 560;
-  const { palette } = useAppAppearance();
+  const { palette, fontSizeScale } = useAppAppearance();
+  const textScale = fontScale * fontSizeScale;
+  const stackReadings = contentWidth / textScale < 310;
   const { selected: accent, primaryText: accentText } = getBodyFrameControlColors(palette);
   const [project, setProject] = useState<BodyProject | null | undefined>(undefined);
   const [settings, setSettings] = useState<BodyMeasurementSettings>(
@@ -204,7 +197,7 @@ export default function BodyMeasurementHistoryScreen() {
         </Text>
         <Pressable
           accessibilityRole="button"
-          style={[styles.secondaryButton, { borderColor: palette.line }]}
+          style={[styles.secondaryButton, { borderColor: palette.controlBorder }]}
           onPress={() => router.replace("/studio")}
         >
           <Text style={[styles.secondaryButtonText, { color: palette.text }]}>
@@ -235,7 +228,7 @@ export default function BodyMeasurementHistoryScreen() {
           </Text>
           <Pressable
             accessibilityRole="button"
-            style={[styles.secondaryButton, { borderColor: palette.line }]}
+            style={[styles.secondaryButton, { borderColor: palette.controlBorder }]}
             onPress={() =>
               router.replace({
                 pathname: "/project/[id]",
@@ -253,16 +246,25 @@ export default function BodyMeasurementHistoryScreen() {
   }
 
   const metricMeta = bodyMeasurementMetricMeta[selectedMetric];
+  const { unit } = metricMeta;
+  const firstValue = seriesSummary.first ? `${seriesSummary.first.value}${unit}` : "–";
+  const currentValue = seriesSummary.latest ? `${seriesSummary.latest.value}${unit}` : "–";
+  const delta = seriesSummary.change;
+  const changeValue = delta === null ? "–" : `${delta > 0 ? "+" : ""}${delta}${unit}`;
+  const wideStats = contentWidth / textScale >= 360 &&
+    [firstValue, currentValue, changeValue].every((value) => value.length <= 7);
+  const statProps = { wide: wideStats, textColor: palette.text, mutedColor: palette.muted };
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
+        style={{ marginTop: insets.top, marginBottom: insets.bottom }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(insets.top + 12, 20),
-            paddingBottom: insets.bottom + 36
+            paddingTop: Math.max(12, 20 - insets.top),
+            paddingBottom: 36
           }
         ]}
       >
@@ -270,7 +272,7 @@ export default function BodyMeasurementHistoryScreen() {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="프로젝트로 돌아가기"
-            style={[styles.iconButton, { borderColor: palette.line }]}
+            style={[styles.iconButton, { borderColor: palette.controlBorder }]}
             onPress={() => router.back()}
           >
             <Feather name="chevron-left" size={bodyFrameDesign.iconSize} color={palette.text} />
@@ -280,7 +282,7 @@ export default function BodyMeasurementHistoryScreen() {
           </Text>
           <Pressable
             accessibilityRole="button"
-            style={[styles.addButton, { borderColor: palette.line }]}
+            style={[styles.addButton, { borderColor: palette.controlBorder }]}
             disabled={project.archived}
             onPress={openNewEntry}
           >
@@ -297,7 +299,6 @@ export default function BodyMeasurementHistoryScreen() {
           </Text>
         </View>
 
-        <Text style={[styles.filterLabel, { color: palette.muted }]}>기록 지표</Text>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator
@@ -309,135 +310,102 @@ export default function BodyMeasurementHistoryScreen() {
             return (
               <Pressable
                 key={metric}
-                accessibilityRole="radio"
+                accessibilityRole="tab"
                 accessibilityLabel={`${bodyMeasurementMetricMeta[metric].label} 기록 표시`}
                 accessibilityState={{ selected: active }}
-                style={[
-                  styles.metricButton,
-                  {
-                    borderColor: active ? accent : palette.line,
-                    backgroundColor: active ? accent : palette.surface
-                  }
-                ]}
+                style={styles.metricButton}
                 onPress={() => setSelectedMetric(metric)}
               >
                 <Text
                   style={[
                     styles.metricButtonText,
-                    { color: active ? accentText : palette.text }
+                    { color: active ? accent : palette.muted, fontWeight: active ? "700" : "500" }
                   ]}
                 >
                   {bodyMeasurementMetricMeta[metric].label}
                 </Text>
+                {active ? <View style={[styles.metricMarker, { backgroundColor: accent }]} /> : null}
               </Pressable>
             );
           })}
         </ScrollView>
-
-        <Text style={[styles.filterLabel, { color: palette.muted }]}>조회 기간</Text>
-        <View style={styles.periodSelector} accessibilityLabel="기록 기간">
-          {PERIOD_OPTIONS.map((option) => {
-            const selected = selectedPeriod === option.value;
-            return (
-              <Pressable
-                key={option.value}
-                accessibilityRole="radio"
-                accessibilityLabel={`${option.label} 기간 기록 보기`}
-                accessibilityState={{ selected }}
-                onPress={() => setSelectedPeriod(option.value)}
-                style={[
-                  styles.periodButton,
-                  {
-                    borderColor: selected ? accent : palette.line,
-                    backgroundColor: selected ? accent : palette.surface
-                  }
-                ]}
-              >
-                <Text numberOfLines={1} style={[styles.periodButtonText, { color: selected ? accentText : palette.text }]}>
-                  {option.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <View style={styles.overviewGrid} accessibilityLabel="선택한 지표의 기간별 요약">
-          <OverviewStat
-            label="현재"
-            value={
-              seriesSummary.latest
-                ? String(seriesSummary.latest.value) + metricMeta.unit
-                : "-"
-            }
-            dateLabel={seriesSummary.latest ? formatSummaryDate(seriesSummary.latest.recordedAt) : undefined}
-            prominent
-            wide={wideStats}
-            textColor={palette.text}
-            mutedColor={palette.muted}
-            borderColor={palette.line}
-            backgroundColor={palette.surface}
-          />
-          <OverviewStat
-            label="변화"
-            value={
-              seriesSummary.change === null
-                ? "-"
-                : (seriesSummary.change > 0 ? "+" : "") +
-                  seriesSummary.change +
-                  metricMeta.unit
-            }
-            dateLabel="시작 대비"
-            prominent
-            wide={wideStats}
-            textColor={palette.text}
-            mutedColor={palette.muted}
-            borderColor={palette.line}
-            backgroundColor={palette.surface}
-          />
-          <OverviewStat
-            label="시작"
-            value={
-              seriesSummary.first
-                ? String(seriesSummary.first.value) + metricMeta.unit
-                : "-"
-            }
-            dateLabel={seriesSummary.first ? formatSummaryDate(seriesSummary.first.recordedAt) : undefined}
-            wide={wideStats}
-            textColor={palette.text}
-            mutedColor={palette.muted}
-            borderColor={palette.line}
-            backgroundColor={palette.surface}
-          />
-          <OverviewStat
-            label="기록"
-            value={String(seriesSummary.count) + "회"}
-            wide={wideStats}
-            textColor={palette.text}
-            mutedColor={palette.muted}
-            borderColor={palette.line}
-            backgroundColor={palette.surface}
-          />
-        </View>
 
         <BodyMeasurementSummaryCard
           metric={selectedMetric}
           series={series}
           compact
           chartOnly
-          onAddMeasurement={openNewEntry}
+          onAddMeasurement={project.archived ? undefined : openNewEntry}
+          headerContent={
+            <>
+              <View style={styles.periodSelector} accessibilityLabel="기록 기간">
+                {PERIOD_OPTIONS.map((option) => {
+                  const selected = selectedPeriod === option.value;
+                  return (
+                    <Pressable
+                      key={option.value}
+                      accessibilityRole="radio"
+                      accessibilityLabel={`${option.label} 기간 기록 보기`}
+                      accessibilityState={{ selected }}
+                      onPress={() => setSelectedPeriod(option.value)}
+                      style={[
+                        styles.periodButton,
+                        stackReadings && styles.periodButtonStacked,
+                        {
+                          borderColor: selected ? accent : palette.controlBorder,
+                          backgroundColor: selected ? accent : palette.surface
+                        }
+                      ]}
+                    >
+                      <Text style={[styles.periodButtonText, { color: selected ? accentText : palette.text }]}>
+                        {option.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {seriesSummary.latest ? (
+                <View style={styles.chartReading}>
+                  <Text
+                    accessibilityLabel={`현재 ${metricMeta.label} ${currentValue}`}
+                    style={[styles.overviewValueProminent, { color: palette.text }]}
+                  >
+                    {currentValue}
+                  </Text>
+                  {seriesSummary.count > 1 ? (
+                    <Text style={[styles.changeText, { color: palette.muted }]}>
+                      시작 대비 {changeValue}
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
+            </>
+          }
         />
 
-        <View style={styles.historySection}>
-          <View style={styles.sectionHeader}>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              기록 목록
-            </Text>
-            <Text style={[styles.sectionCount, { color: palette.muted }]}>
-              {visibleEntries.length}회
-            </Text>
+        {seriesSummary.count > 1 ? (
+          <View
+            style={[styles.overviewGrid, { borderColor: palette.line, backgroundColor: palette.surface }]}
+            accessibilityLabel="선택한 지표의 기간별 요약"
+          >
+            <OverviewStat label="시작" value={firstValue} {...statProps} />
+            <OverviewStat label="현재" value={currentValue} {...statProps} />
+            <OverviewStat label="변화" value={changeValue} {...statProps} />
+            <OverviewStat label="기록" value={`${seriesSummary.count}회`} {...statProps} />
           </View>
+        ) : null}
 
-          {visibleEntries.length > 0 ? (
+        {visibleEntries.length > 0 ? (
+          <View style={styles.historySection}>
+            <View style={styles.sectionHeader}>
+              <Text style={[styles.sectionTitle, { color: palette.text }]}>
+                기록 목록
+              </Text>
+              <Text style={[styles.sectionCount, { color: palette.muted }]}>
+                {visibleEntries.length}회
+              </Text>
+            </View>
+
             <View style={styles.historyList}>
               {visibleEntries.map((entry) => {
                 const value = getBodyMeasurementMetricValue(
@@ -459,7 +427,7 @@ export default function BodyMeasurementHistoryScreen() {
                       accessibilityRole="button"
                       accessibilityLabel={`${formatDate(entry.recordedAt)}, ${metricMeta.label} ${value}${metricMeta.unit}${project.archived ? "" : " 기록 수정"}`}
                       disabled={project.archived}
-                      style={styles.historyMain}
+                      style={[styles.historyMain, stackReadings && styles.historyMainStacked]}
                       onPress={() => openEntry(entry)}
                     >
                       <View style={styles.historyCopy}>
@@ -467,7 +435,6 @@ export default function BodyMeasurementHistoryScreen() {
                           {formatDate(entry.recordedAt)}
                         </Text>
                         <Text
-                          numberOfLines={2}
                           style={[styles.historyMeta, { color: palette.muted }]}
                         >
                           {entry.sequence
@@ -479,7 +446,7 @@ export default function BodyMeasurementHistoryScreen() {
                             : ""}
                         </Text>
                       </View>
-                      <View style={styles.historyReading}>
+                      <View style={[styles.historyReading, stackReadings && styles.historyReadingStacked]}>
                         <Text style={[styles.historyValue, { color: palette.text }]}>
                           {value}
                         </Text>
@@ -511,45 +478,18 @@ export default function BodyMeasurementHistoryScreen() {
                 );
               })}
             </View>
-          ) : (
-            <View
-              style={[
-                styles.emptyCard,
-                { borderColor: palette.line, backgroundColor: palette.surface }
-              ]}
-            >
-              <Image
-                source={require("../../assets/ui/illustrations/empty-metrics.png")}
-                style={styles.emptyIllustration}
-                contentFit="contain"
-                accessibilityLabel="수치 기록이 없는 상태"
-              />
-              <Text style={[styles.emptyDetail, { color: palette.muted }]}>
-                아직 {metricMeta.label} 기록이 없습니다.
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                style={[styles.secondaryButton, { borderColor: palette.line }]}
-                disabled={project.archived}
-                onPress={openNewEntry}
-              >
-                <Text
-                  style={[styles.secondaryButtonText, { color: palette.text }]}
-                >
-                  수치 기록 추가
-                </Text>
-              </Pressable>
-            </View>
-          )}
-        </View>
-        {!project.archived ? <View style={styles.healthConnectSection}>
-          <Text style={[styles.sectionTitle, { color: palette.text }]}>외부 데이터 가져오기</Text>
-        <BodyHealthConnectImportCard
-          projectId={project.id}
-          settings={settings}
-          onImported={() => void reload()}
-        />
-        </View> : null}
+          </View>
+        ) : null}
+        {!project.archived ? (
+          <View style={styles.healthConnectSection}>
+            <Text style={[styles.sectionTitle, { color: palette.text }]}>외부 데이터 가져오기</Text>
+            <BodyHealthConnectImportCard
+              projectId={project.id}
+              settings={settings}
+              onImported={() => void reload()}
+            />
+          </View>
+        ) : null}
       </ScrollView>
 
       <BodyMeasurementEditorSheet
@@ -577,38 +517,21 @@ export default function BodyMeasurementHistoryScreen() {
 function OverviewStat({
   label,
   value,
-  dateLabel,
   wide,
-  prominent = false,
   textColor,
-  mutedColor,
-  borderColor,
-  backgroundColor
+  mutedColor
 }: {
   label: string;
   value: string;
-  dateLabel?: string;
   wide: boolean;
-  prominent?: boolean;
   textColor: string;
   mutedColor: string;
-  borderColor: string;
-  backgroundColor: string;
 }) {
   return (
-    <View
-      style={[
-        styles.overviewStat,
-        wide && styles.overviewStatWide,
-        prominent && styles.overviewStatProminent,
-        { borderColor, backgroundColor }
-      ]}
-    >
+    <View accessible accessibilityLabel={`${label} ${value}`}
+      style={[styles.overviewStat, wide && styles.overviewStatWide]}>
       <Text style={[styles.overviewLabel, { color: mutedColor }]}>{label}</Text>
-      <Text style={[styles.overviewValue, prominent && styles.overviewValueProminent, { color: textColor }]}>{value}</Text>
-      {dateLabel ? (
-        <Text style={[styles.overviewDate, { color: mutedColor }]}>{dateLabel}</Text>
-      ) : null}
+      <Text style={[styles.overviewValue, { color: textColor }]}>{value}</Text>
     </View>
   );
 }
@@ -638,8 +561,8 @@ const styles = StyleSheet.create({
     marginBottom: 8
   },
   iconButton: {
-    width: bodyFrameDesign.minTouchSize,
-    height: bodyFrameDesign.minTouchSize,
+    width: bodyFrameDesign.primaryButtonHeight,
+    height: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     borderWidth: bodyFrameDesign.borderWidth,
@@ -650,8 +573,8 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   addButton: {
-    minWidth: bodyFrameDesign.minTouchSize,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minWidth: bodyFrameDesign.primaryButtonHeight,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10,
@@ -674,86 +597,87 @@ const styles = StyleSheet.create({
     fontSize: bodyFrameTypography.caption,
     lineHeight: 17
   },
-  filterLabel: {
-    fontSize: bodyFrameTypography.caption,
-    fontWeight: "600",
-    marginBottom: 4
-  },
   metricSelector: {
-    gap: 6,
+    flexGrow: 1,
     paddingBottom: 8
   },
   metricButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    flexGrow: 1,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    alignItems: "center",
     justifyContent: "center",
-    paddingHorizontal: 14,
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.buttonRadius
+    paddingHorizontal: 10
+  },
+  metricMarker: {
+    position: "absolute", bottom: 0, left: 0, right: 0, height: 2
   },
   metricButtonText: {
-    fontSize: bodyFrameTypography.button,
-    fontWeight: "600"
+    fontSize: bodyFrameTypography.button
   },
   periodSelector: {
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: 6,
     marginBottom: 8
   },
   periodButton: {
     flex: 1,
     minWidth: 0,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 4,
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.buttonRadius
   },
+  periodButtonStacked: { flexBasis: "45%" },
   periodButtonText: {
     fontSize: bodyFrameTypography.body,
     fontWeight: "600",
     textAlign: "center"
   },
+  chartReading: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "baseline",
+    gap: 8
+  },
+  overviewValueProminent: {
+    fontSize: bodyFrameTypography.projectTitle,
+    fontWeight: "700",
+    fontVariant: ["tabular-nums"]
+  },
+  changeText: {
+    fontSize: bodyFrameTypography.body,
+    fontVariant: ["tabular-nums"]
+  },
   overviewGrid: {
     flexDirection: "row",
     flexWrap: "wrap",
     justifyContent: "space-between",
-    gap: 6,
-    marginBottom: 8
+    borderWidth: bodyFrameDesign.borderWidth,
+    borderRadius: bodyFrameDesign.cardRadius,
+    paddingHorizontal: 4,
+    marginBottom: 16
   },
   overviewStat: {
     width: "48%",
     minWidth: 0,
     minHeight: 60,
-    justifyContent: "space-between",
-    gap: 4,
-    padding: 8,
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.cardRadius
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+    paddingVertical: 6
   },
   overviewStatWide: {
     width: "24%"
   },
-  overviewStatProminent: {
-    minHeight: 74
-  },
-  overviewLabel: {
-    fontSize: bodyFrameTypography.caption
-  },
+  overviewLabel: { fontSize: bodyFrameTypography.caption },
   overviewValue: {
-    fontSize: bodyFrameTypography.sectionTitle,
+    fontSize: bodyFrameTypography.body,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
-    flexShrink: 1
-  },
-  overviewValueProminent: {
-    fontSize: bodyFrameTypography.projectTitle,
-    lineHeight: 30,
-    fontWeight: "700"
-  },
-  overviewDate: {
-    fontSize: bodyFrameTypography.caption,
-    fontVariant: ["tabular-nums"]
+    textAlign: "center"
   },
   historySection: {
     gap: 8
@@ -794,8 +718,10 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10
   },
+  historyMainStacked: { flexDirection: "column", alignItems: "stretch", gap: 6 },
   historyCopy: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 1,
     minWidth: 0,
     gap: 4
   },
@@ -808,6 +734,7 @@ const styles = StyleSheet.create({
     justifyContent: "flex-end",
     gap: 3
   },
+  historyReadingStacked: { maxWidth: "100%", justifyContent: "flex-start" },
   historyUnit: {
     fontSize: bodyFrameTypography.caption,
     fontWeight: "600"
@@ -827,7 +754,7 @@ const styles = StyleSheet.create({
   },
   photoButton: {
     minWidth: 52,
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 10
@@ -835,13 +762,6 @@ const styles = StyleSheet.create({
   photoButtonText: {
     fontSize: bodyFrameTypography.caption,
     fontWeight: "600"
-  },
-  emptyIllustration: { width: 96, height: 96, alignSelf: "center" },
-  emptyCard: {
-    gap: 12,
-    padding: 16,
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.cardRadius
   },
   emptyTitle: {
     fontSize: bodyFrameTypography.sectionTitle,
@@ -854,7 +774,7 @@ const styles = StyleSheet.create({
     textAlign: "center"
   },
   secondaryButton: {
-    minHeight: bodyFrameDesign.minTouchSize,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 14,

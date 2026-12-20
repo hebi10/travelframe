@@ -23,7 +23,15 @@ import {
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
 import type { PhotoItem, SaveCapturedPhotoInput } from "@/types/photo";
 
-export * from "@/lib/legacy-photo-library";
+// Capture and deletion must go through the project-aware handlers below.
+export {
+  createCaptureDraft, deleteLocalFile, discardPhotoDraft, ensurePhotoPreviews,
+  getDeletedPhotoIds, getPhotoById, getPhotos, getRecentPhoto,
+  markPhotoCloudOnly, markPhotoVersionBackedUp, markPhotoVersionsBackedUp,
+  mergePhotosFromBackup, recordPhotoLocalDeletion, reorderProjectPhotos,
+  replacePhotosFromBackup, restorePhotoOriginalIfNeeded, saveCapturedPhotoToDevice,
+  saveEditedPhoto, togglePhotoForVideo, updatePhotoMetadata, wasPhotoDeletedLocally
+} from "@/lib/legacy-photo-library";
 
 export const deletePhoto = async (id: string, { projectDeletion = false } = {}) => {
   // Remove the measurement link before a concurrent manual measurement edit can reuse it.
@@ -115,8 +123,9 @@ export const saveCapturedPhoto = async (
     legacyPhoto = await saveLegacyCapturedPhoto({
       ...input,
       localImageLimit: undefined,
-      projectId: undefined,
-      sequence: undefined
+      // A retry may already be on disk if the app is interrupted after staging.
+      projectId: input.recoveryPhotoId ? resolvedProjectId : undefined,
+      sequence: input.recoveryPhotoId ? resolvedSequence : undefined
     }, { deferProjectOptimization: true });
     // Make the reservation available to an edit of this visible draft, including
     // when later project-file storage fails and that newer edit must survive.

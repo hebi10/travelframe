@@ -1067,7 +1067,7 @@ export const backupCurrentWorkspace = async ({
       continue;
     }
     if (isPhotoBackupCurrent(photo, existingPhotoBackups.get(photo.id))) {
-      if (photo.backupStatus === "pending") await markPhotoVersionBackedUp(photo);
+      if (photo.backupStatus !== "backed_up" && photo.backupStatus !== "restored") await markPhotoVersionBackedUp(photo);
       continue;
     }
     backupablePhotoBackups.push(photo);
@@ -1180,7 +1180,7 @@ export const backupCurrentWorkspace = async ({
     ...optimizedPhotos.map((item) => item.optimized),
     ...optimizedImageBundles.flatMap((item) => item.images)
   ];
-  const imageBackupBytes = await assertImageBackupCapacity({
+  await assertImageBackupCapacity({
     userId: user.uid,
     newImages: allOptimizedImages,
     excludePhotoIds: optimizedPhotos.map(({ photo }) => photo.id),
@@ -1275,7 +1275,7 @@ export const backupCurrentWorkspace = async ({
       continue;
     }
 
-    if (photo.backupStatus === "pending") await markPhotoVersionBackedUp(photo);
+    if (photo.backupStatus !== "backed_up" && photo.backupStatus !== "restored") await markPhotoVersionBackedUp(photo);
     await applyStorageSaverPolicy({
       settings,
       photo,
@@ -1476,13 +1476,13 @@ export const backupCurrentWorkspace = async ({
 
   emitBackupProgress(onProgress, 96, "백업을 마무리하고 있습니다.");
   const overview = await refreshBackupOverview(user.uid, backedUpAt);
+  // Media lives in the filtered project collections. Do not copy local-only
+  // entries into the overview or overwrite legacy arrays already stored there.
   await setDoc(
     doc(firestore, "users", user.uid, "backups", "current"),
     {
       userId: user.uid,
       settings,
-      imageBundles,
-      videos,
       deleteAfter: null,
       updatedAt: serverTimestamp()
     },
@@ -1589,9 +1589,14 @@ export const backupPhoto = async ({
     | Record<string, unknown>
     | undefined;
 
+  // A different device may have saved a newer version since the recovery scan.
+  if (existingData && (existingData.projectId !== photo.projectId || existingData.localId !== photo.id ||
+      Date.parse(existingData.sourceUpdatedAt as string) > Date.parse(photo.updatedAt ?? photo.createdAt))) {
+    return null;
+  }
   if (photo.projectId) await backupBodyProjects(user.uid, photo.projectId);
   if (existingSnapshot.exists() && isPhotoBackupCurrent(photo, existingData)) {
-    if (photo.backupStatus === "pending") await markPhotoVersionBackedUp(photo);
+    if (photo.backupStatus !== "backed_up" && photo.backupStatus !== "restored") await markPhotoVersionBackedUp(photo);
     return existingData;
   }
 
@@ -1693,7 +1698,7 @@ export const backupPhoto = async ({
     return null;
   }
 
-  if (photo.backupStatus === "pending") await markPhotoVersionBackedUp(photo);
+  if (photo.backupStatus !== "backed_up" && photo.backupStatus !== "restored") await markPhotoVersionBackedUp(photo);
   await refreshBackupOverview(user.uid, backedUpAt);
   await applyStorageSaverPolicy({
     settings,
@@ -2378,7 +2383,7 @@ export const restoreCloudBackupToLocal = async ({
       .filter((project) => !deletedProjectIds.has(project.id)).map((project) => project.id));
     const remoteMeasurements = selected.measurements.filter((entry) => restoredProjectIds.has(entry.projectId));
     const remoteProjectSettings = selected.settings.filter((entry) => restoredProjectIds.has(entry.projectId));
-    await mergeBodyMeasurementsFromBackup(
+    const addedMeasurements = await mergeBodyMeasurementsFromBackup(
       remoteMeasurements,
       new Set(remoteMeasurements.filter((entry) =>
         explicitlyRestoredIds.has(entry.projectId) && canRestore("delete-measurement", entry.id)
@@ -2408,6 +2413,7 @@ export const restoreCloudBackupToLocal = async ({
     return {
       photoCount: missingPhotos.length,
       imageBundleCount: missingImageWorks.length,
+      measurementCount: addedMeasurements.length,
       videoCount: missingVideos.length
     };
   }, projectIds !== undefined, deletingAtStart);
@@ -2457,6 +2463,7 @@ export const deleteCloudBackupData = async ({ user }: { user: User | null }) => 
   if (!user) {
     throw new Error("로그인 후 백업 데이터를 삭제할 수 있습니다.");
   }
-
+  await assertLocalLibraryOwner(user.uid);
+  if (firebaseAuth?.currentUser?.uid !== user.uid) throw new Error("백업 계정이 변경되었습니다.");
   return deleteCloudBackupDataCallable();
 };

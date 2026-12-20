@@ -69,8 +69,8 @@ assert.ok(
 assert.ok(
   records.includes("quickActions") &&
     records.includes("새 프로젝트") &&
-    records.includes("바로 촬영"),
-  "records header should present project creation and capture as a coherent action group"
+    records.includes("startCapture(project)"),
+  "records should offer creation and project-specific capture"
 );
 
 assert.ok(

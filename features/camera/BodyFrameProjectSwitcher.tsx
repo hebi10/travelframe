@@ -13,13 +13,14 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   View
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { bodyFrameDesign, bodyFrameSheetDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
 import { useAppAppearance } from "@/lib/app-appearance";
-import { getBodyProjectProgressSummary } from "@/lib/body-frame-camera-project";
+import { getBodyProjectProgressSummary, getProjectCreateConfirmFlex } from "@/lib/body-frame-camera-project";
 import {
   getBodyFrameProjectCreationLimitState,
   isBodyFrameProjectTargetAllowed
@@ -70,7 +71,8 @@ export function BodyFrameProjectSwitcher({
   onSheetVisibilityChange
 }: BodyFrameProjectSwitcherProps) {
   const insets = useSafeAreaInsets();
-  const { palette } = useAppAppearance();
+  const { width: windowWidth, fontScale: systemFontScale } = useWindowDimensions();
+  const { palette, fontSizeScale } = useAppAppearance();
   const { primaryBackground: actionColor, primaryText: actionTextColor } =
     getBodyFrameControlColors(palette);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -263,7 +265,7 @@ export function BodyFrameProjectSwitcher({
             onPress={() => setPickerOpen(false)}
           />
           <View
-            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16), backgroundColor: palette.surface, borderColor: palette.line }]}
+            style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16), backgroundColor: palette.surfaceElevated, borderColor: palette.line }]}
             accessibilityViewIsModal
           >
             <BodyFrameSheetHandle />
@@ -389,7 +391,7 @@ export function BodyFrameProjectSwitcher({
             onPress={dismissCreateSheet}
           />
           <View
-            style={[styles.sheet, { paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 16), backgroundColor: palette.surface, borderColor: palette.line }]}
+            style={[styles.sheet, { paddingBottom: keyboardVisible ? 8 : Math.max(insets.bottom, 16), backgroundColor: palette.surfaceElevated, borderColor: palette.line }]}
             accessibilityViewIsModal
           >
             <BodyFrameSheetHandle />
@@ -563,12 +565,15 @@ export function BodyFrameProjectSwitcher({
 
             </ScrollView>
             <View style={[styles.createFooter, keyboardVisible && styles.createFooterKeyboard]}>
+              <Text style={[styles.albumNotice, { color: palette.text }]}>
+                사진은 앱 보관함과 기기 앨범에 함께 저장됩니다.
+              </Text>
               <BodyFrameSheetFooter
                 compactTypography={compact}
                 onCancel={dismissCreateSheet}
                 onConfirm={() => void submitProject()}
                 confirmLabel={submitting ? "생성 중..." : "프로젝트 만들기"}
-                confirmFlex={1.6}
+                confirmFlex={getProjectCreateConfirmFlex(windowWidth, systemFontScale * fontSizeScale)}
                 disabled={submitting}
               />
             </View>
@@ -590,6 +595,11 @@ const styles = StyleSheet.create({
     flexShrink: 0,
     paddingTop: 12,
     paddingBottom: 4
+  },
+  albumNotice: {
+    fontSize: bodyFrameTypography.caption,
+    lineHeight: 18,
+    marginBottom: 8
   },
   createFooterKeyboard: {
     paddingTop: 8,

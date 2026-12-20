@@ -1,5 +1,5 @@
-import { router, useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -9,9 +9,14 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Text,
-  TextInput,
+  StyleSheet,
+  Text as NativeText,
+  TextInput as NativeTextInput,
   View,
+  type StyleProp,
+  type TextInputProps,
+  type TextProps,
+  type TextStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -20,6 +25,9 @@ import { BodyFrameSheetHandle } from "@/components/body-frame-sheet";
 import { ActionRow } from "@/components/action-row";
 import { CameraGuideOverlay } from "@/components/camera-guide-overlay";
 import { ScreenShell } from "@/components/screen-shell";
+import { useInitialSectionScroll } from "@/features/account/hooks/useInitialSectionScroll";
+import { useBackupDownloads } from "@/features/account/hooks/useBackupDownloads";
+import { checkBackupDeletion, deletionWarning } from "@/lib/cloud-backup-media";
 import { ProjectCloudStatusCards } from "@/features/settings/ProjectCloudStatusCards";
 import { SectionBlock } from "@/components/section-block";
 import { GUIDE_LABELS, GUIDE_TYPES } from "@/constants/camera-guides";
@@ -47,6 +55,7 @@ import {
   type AppSettings,
   type CameraSaveTarget,
   type CloudBackupTarget,
+  type FontStyle,
   type StorageMode,
 } from "@/lib/app-settings";
 import {
@@ -58,7 +67,7 @@ import {
   isGoogleSignInConfigured,
   signInWithGoogleAuthSession
 } from "@/lib/google-auth";
-import { APP_FONT_OPTIONS } from "@/lib/app-fonts";
+import { APP_FONT_OPTIONS, getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 import { useAuth } from "@/lib/auth-context";
 import { GIB, getPlanEntitlements } from "@/lib/plan-entitlements";
 import { getProjectCloudBackupStatuses, type ProjectCloudBackupStatus } from "@/lib/project-cloud-backup-status";
@@ -120,9 +129,41 @@ import {
 import { createThemedStyles, styles } from "@/features/settings/settings-screen.styles";
 import { backupTargetOptions, cameraRatioOptions, cameraSaveScopeOptions, fontSizeOptions, getBackupTargetsSummary, getCameraSaveScopeLabel, guideColorOptions, guideLineOpacityOptions, guideSizeOptions, guideStrokeWidthOptions, imageQualityLabel, imageSaveFormatLabel, imageSaveFormatOptions, themeOptions, tripClipExportFormatLabel, tripClipExportFormatOptions, videoQualityLabel, type SettingKey } from "@/features/settings/settings-screen.model";
 
+const SettingsFontContext = createContext<{
+  fontStyle: FontStyle;
+  fontsReady: boolean;
+} | null>(null);
+
+function useSettingsFontStyle(style: StyleProp<TextStyle>): TextStyle | undefined {
+  const appearance = useContext(SettingsFontContext);
+  if (!appearance) return undefined;
+  return getResolvedFontStyle(
+    appearance.fontStyle,
+    appearance.fontsReady,
+    StyleSheet.flatten(style)?.fontWeight
+  );
+}
+
+function Text({ style, ...props }: TextProps) {
+  const fontStyle = useSettingsFontStyle(style);
+  return <NativeText {...props} style={[style, fontStyle]} />;
+}
+
+function TextInput({ style, ...props }: TextInputProps) {
+  const fontStyle = useSettingsFontStyle(style);
+  return <NativeTextInput {...props} style={[style, fontStyle]} />;
+}
+
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
-  const { palette, fontFamily } = useAppAppearance();
+  const { initialSection } = useLocalSearchParams<{ initialSection?: string }>();
+  const { scrollRef, anchor } = useInitialSectionScroll(initialSection);
+  const { palette, fontFamily, settings: appearanceSettings } = useAppAppearance();
+  const fontsReady = useAppFontsReady();
+  const settingsFont = useMemo(
+    () => ({ fontStyle: appearanceSettings.fontStyle, fontsReady }),
+    [appearanceSettings.fontStyle, fontsReady]
+  );
   const themed = useMemo(
     () => createThemedStyles(palette, fontFamily),
     [palette, fontFamily]
@@ -163,6 +204,7 @@ export default function SettingsScreen() {
   const [guideExpanded, setGuideExpanded] = useState(false);
   const [guideReplaySignal, setGuideReplaySignal] = useState(0);
   const [isBackupSubmitting, setIsBackupSubmitting] = useState(false);
+  const { offerDownload, downloadDialog } = useBackupDownloads(user, setIsBackupSubmitting);
   const guideSizeBounds = useMemo(
     () => getGuideSizeBounds(settings.defaultGuide),
     [settings.defaultGuide]
@@ -439,8 +481,17 @@ export default function SettingsScreen() {
       ...settings,
       cloudBackupTargets: nextTargets
     };
-    setSettings(nextSettings);
-    await saveAppSettings(nextSettings);
+    try {
+      await saveAppSettings(nextSettings);
+      setSettings(nextSettings);
+    } catch {
+      Alert.alert("설정을 저장하지 못했습니다", "기존 백업 설정을 유지합니다. 다시 시도해 주세요.");
+    }
+  };
+
+  const manageProjectBackups = () => {
+    setActiveSetting(null);
+    router.push({ pathname: "/account", params: { initialSection: "backup" } });
   };
 
   const openDeleteRequestPage = () => {
@@ -597,13 +648,8 @@ export default function SettingsScreen() {
       setIsBackupSubmitting(true);
       setAuthMessage(null);
       const summary = await restoreCloudBackupToLocal({ user });
-      await updateSetting({
-        storageMode: "local_backup",
-        cloudBackupEnabled: true
-      });
-      setAuthMessage(
-        `클라우드 백업에서 현재 앱에 없는 항목만 불러왔습니다. 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개를 추가했습니다.`
-      );
+      void refreshProjectStatuses();
+      await offerDownload(summary);
     } catch (error) {
       setAuthMessage(getUserFacingErrorMessage(error, "클라우드 백업을 불러오지 못했습니다."));
     } finally {
@@ -612,27 +658,14 @@ export default function SettingsScreen() {
   };
 
   const confirmCloudRestore = (localSummary: LocalWorkspaceSummary) => {
-    const showWarning = () =>
-      Alert.alert(
-        "클라우드 데이터 불러오기",
-        "클라우드 백업 데이터 중 현재 앱에 없는 사진, 작업물, 영상만 불러옵니다. 이미 저장된 항목은 그대로 둡니다. 계속하시겠습니까?",
-        [
-          { text: "취소", style: "cancel" },
-          {
-            text: "불러오기",
-            onPress: () => {
-              void restoreBackupData();
-            }
-          }
-        ]
-      );
-
-    if (localSummary.totalCount > 0) {
-      showWarning();
-      return;
-    }
-
-    void restoreBackupData();
+    Alert.alert(
+      "클라우드 데이터 불러오기",
+      `현재 기기 목록 ${localSummary.totalCount}건은 유지합니다. 없는 사진·작업물·영상의 목록과 수치 기록, 촬영 설정을 불러옵니다. 파일은 목록 복원 후 따로 내려받을 수 있습니다.`,
+      [
+        { text: "취소", style: "cancel" },
+        { text: "불러오기", onPress: () => void restoreBackupData() }
+      ]
+    );
   };
 
   const handleRestoreBackupPress = async () => {
@@ -702,9 +735,8 @@ export default function SettingsScreen() {
         projectIds: [project.id]
       });
       setShowProjectRestorePicker(false);
-      setAuthMessage(
-        `"${project.name}" 프로젝트를 복원했습니다. 새로 추가한 사진 ${summary.photoCount}장, 여러 사진 작업 ${summary.imageBundleCount}개, 영상 ${summary.videoCount}개입니다. 기존 기기 데이터는 유지됩니다.`
-      );
+      void refreshProjectStatuses();
+      await offerDownload(summary, project.id);
     } catch (error) {
       setAuthMessage(getUserFacingErrorMessage(error, "선택한 프로젝트를 복원하지 못했습니다."));
     } finally {
@@ -825,15 +857,29 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleDeleteBackupData = () => {
+  const handleDeleteBackupData = async () => {
+    if (isBackupSubmitting) return;
     if (!isLoggedIn || !user) {
       setAuthMessage("로그인 후 백업 데이터를 삭제할 수 있습니다.");
       return;
     }
 
+    let warning: string;
+    try {
+      setActiveSetting(null);
+      setIsBackupSubmitting(true);
+      setBackupCheckMessage("클라우드 파일과 기기 보관함을 대조하고 있습니다.");
+      warning = deletionWarning(await checkBackupDeletion(user));
+    } catch {
+      Alert.alert("삭제 전 확인 필요", "백업 파일을 확인할 수 없어 삭제하지 않았습니다. 로그인과 인터넷 연결을 확인해 주세요.");
+      return;
+    } finally {
+      setIsBackupSubmitting(false);
+      setBackupCheckMessage(null);
+    }
     Alert.alert(
       "백업 데이터를 삭제할까요?",
-      "클라우드에 저장된 사진·영상·프로젝트·몸무게·체지방률 등 측정 기록과 촬영 설정을 모두 영구 삭제합니다. 다른 기기에서 원본을 복원하지 않았다면 다시 찾을 수 없습니다. 현재 기기 파일은 삭제하지 않습니다.",
+      warning + "\n\n클라우드에 저장된 사진·영상·프로젝트·몸무게·체지방률 등 측정 기록과 촬영 설정을 모두 영구 삭제합니다. 현재 기기 파일은 삭제하지 않습니다.",
       [
         { text: "취소", style: "cancel" },
         {
@@ -841,7 +887,7 @@ export default function SettingsScreen() {
           style: "destructive",
           onPress: () => Alert.alert(
             "모든 클라우드 백업 영구 삭제",
-            "프로젝트 수치 기록을 포함한 클라우드 데이터를 영구 삭제합니다. 이 작업은 취소할 수 없습니다.",
+            warning + "\n\n프로젝트 수치 기록을 포함한 클라우드 데이터를 영구 삭제합니다. 이 작업은 취소할 수 없습니다.",
             [
               { text: "취소", style: "cancel" },
               {
@@ -851,6 +897,7 @@ export default function SettingsScreen() {
             try {
               setIsBackupSubmitting(true);
               const summary = await deleteCloudBackupData({ user });
+              void refreshProjectStatuses();
               await updateSetting({
                 storageMode: "local_only",
                 cloudBackupEnabled: false
@@ -929,7 +976,7 @@ export default function SettingsScreen() {
     }
 
     if (!isGoogleReady) {
-      setAuthMessage(GOOGLE_SIGN_IN_MESSAGES.missingConfig);
+      setAuthMessage("이 버전에서는 Google 로그인을 사용할 수 없습니다. 이메일로 로그인하거나 앱 업데이트를 확인해 주세요.");
       return;
     }
 
@@ -959,19 +1006,22 @@ export default function SettingsScreen() {
   };
 
   return (
-    <>
+    <SettingsFontContext.Provider value={settingsFont}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
       <ScreenShell
+        scrollRef={scrollRef}
         eyebrow="설정"
         title="기본값 설정"
         description="가이드, 저장 품질과 세부 기본값을 관리합니다."
         safeTop
+        safeBottom
         onBack={() => router.back()}
         backLabel="설정"
       >
+        <View onLayout={anchor("backup")}>
         <SectionBlock title="계정">
           <View style={[styles.accountPanel, themed.panelStrong]}>
             <View style={styles.accountHeader}>
@@ -983,7 +1033,9 @@ export default function SettingsScreen() {
                   {isLoggedIn
                     ? planEntitlements.canBackupToCloud
                       ? `${user?.email ?? "계정"}으로 ${planEntitlements.label} 기능과 클라우드 백업을 사용할 수 있습니다.`
-                      : `${user?.email ?? "계정"}으로 로그인하면 무료 플랜에서 프로젝트 1개, 프로젝트당 사진 최대 100장과 변화 영상 만들기를 사용할 수 있습니다.`
+                      : planEntitlements.tier === "ad_remove"
+                        ? "기존 광고 제거 구매를 사용 중입니다. 프로젝트 2개에 각각 사진을 최대 100장까지 기록할 수 있습니다."
+                        : "무료 플랜에서 프로젝트 1개, 프로젝트당 사진 최대 100장과 변화 영상 만들기를 사용할 수 있습니다."
                     : "비로그인 상태에서는 기본 촬영과 로컬 기록을 사용할 수 있습니다."}
                 </Text>
               </View>
@@ -1004,14 +1056,14 @@ export default function SettingsScreen() {
                     isLoggedIn && themed.inverseText
                   ]}
                 >
-                  {isLoggedIn ? "전체" : "무료"}
+                  {planEntitlements.label}
                 </Text>
               </View>
             </View>
 
             {!isFirebaseReady ? (
               <Text selectable style={[styles.accountNotice, themed.mutedText]}>
-                로그인 기능을 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.
+                이 버전에서는 로그인을 사용할 수 없습니다. 촬영과 기기 기록은 계속 사용할 수 있습니다. Google Play에서 업데이트를 확인해 주세요.
               </Text>
             ) : null}
 
@@ -1084,10 +1136,14 @@ export default function SettingsScreen() {
               <View style={styles.loggedInActions}>
                 <ActionRow
                   label="백업 대상"
-                  detail="클라우드 백업에 포함할 데이터를 선택합니다."
+                  detail="프로젝트별 저장 방식이 없는 이전 기록과 사용자 음악에 적용됩니다."
                   mark={getBackupTargetsSummary(settings.cloudBackupTargets)}
                   onPress={planEntitlements.canBackupToCloud ? () => setActiveSetting("cloudBackupTargets") : undefined}
                 />
+                <Pressable accessibilityRole="button" style={[styles.authSecondaryButton, themed.secondaryButton]}
+                  onPress={manageProjectBackups}>
+                  <Text style={[styles.authSecondaryButtonText, themed.text]}>프로젝트별 백업 선택·중지·재개</Text>
+                </Pressable>
                 <View style={[styles.backupStatusPanel, themed.border]}>
                   <Text selectable style={[styles.backupStatusTitle, themed.text]}>
                     백업 데이터
@@ -1142,6 +1198,14 @@ export default function SettingsScreen() {
                     </Text>
                   </Pressable>
 
+                  <Text style={[styles.backupStatusDetail, themed.mutedText]}>
+                    목록 복원 후 백업 파일을 앱 보관함에 내려받으면 인터넷 없이도 열 수 있습니다.
+                  </Text>
+                  <Pressable accessibilityRole="button" disabled={isBackupSubmitting}
+                    onPress={() => void offerDownload()}
+                    style={[styles.authSecondaryButton, themed.secondaryButton, isBackupSubmitting && styles.disabledButton]}>
+                    <Text style={[styles.authSecondaryButtonText, themed.text]}>백업 파일 내려받기</Text>
+                  </Pressable>
                   <ProjectCloudStatusCards
                     statuses={projectStatuses}
                     loading={projectStatusBusy}
@@ -1196,6 +1260,7 @@ export default function SettingsScreen() {
           </View>
         </SectionBlock>
 
+        </View>
         <SectionBlock title="플랜 한도">
           <View style={[styles.backupStatusPanel, themed.border]}>
             <Text selectable style={[styles.backupStatusTitle, themed.text]}>
@@ -1264,6 +1329,7 @@ export default function SettingsScreen() {
           />
         </SectionBlock>
 
+        <View onLayout={anchor("camera")}>
         <SectionBlock title="가이드">
           <View style={[styles.guidePanel, themed.panel]}>
             <View style={styles.guidePanelHeader}>
@@ -1547,10 +1613,11 @@ export default function SettingsScreen() {
           </View>
         </SectionBlock>
 
+        </View>
         <SectionBlock title="내보내기">
           <ActionRow
             label="저장 범위"
-            detail="카메라 촬영 사진을 앱 보관함, 핸드폰 앨범, 클라우드 중 어디에 저장할지 선택"
+            detail="프로젝트별 저장 방식이 없는 이전 기록에 적용됩니다. 앱 보관함에는 항상 저장합니다."
             mark={getCameraSaveScopeLabel(settings.cameraSaveScope)}
             onPress={() => setActiveSetting("cameraSaveScope")}
           />
@@ -1587,6 +1654,7 @@ export default function SettingsScreen() {
         </SectionBlock>
       </ScreenShell>
       </KeyboardAvoidingView>
+      {downloadDialog}
 
       <Modal
         animationType="fade"
@@ -1896,6 +1964,17 @@ export default function SettingsScreen() {
                   ))
                 : null}
 
+              {activeSetting === "cloudBackupTargets" ? (
+                <>
+                  <Text style={[styles.backupStatusDetail, themed.text]}>
+                    사진·영상·사진 작업은 저장 방식이 없는 이전 기록에만 적용됩니다. 클라우드로 지정한 프로젝트는 여기서 꺼도 계속 백업됩니다. 사용자 음악은 아래 설정을 따릅니다.
+                  </Text>
+                  <Pressable accessibilityRole="button" style={[styles.authSecondaryButton, themed.secondaryButton]}
+                    onPress={manageProjectBackups}>
+                    <Text style={[styles.authSecondaryButtonText, themed.text]}>프로젝트별 백업 중지·재개</Text>
+                  </Pressable>
+                </>
+              ) : null}
               {activeSetting === "cloudBackupTargets"
                 ? backupTargetOptions.map((option) => (
                     <OptionButton
@@ -2105,6 +2184,7 @@ export default function SettingsScreen() {
             >
               <Text selectable style={[styles.optionDetail, themed.mutedText]}>
                 선택한 프로젝트의 사진·영상·수치 기록과 촬영 설정만 불러옵니다. 다른 프로젝트와 현재 기기에 있는 기록은 변경하지 않습니다.
+                사진과 영상 파일은 목록 복원 후 따로 내려받을 수 있습니다.
               </Text>
               {restorableProjects.map((project) => {
                 const selected = selectedRestoreProjectId === project.id;
@@ -2187,7 +2267,7 @@ export default function SettingsScreen() {
               showsVerticalScrollIndicator={false}
             >
               <Text selectable style={[styles.optionDetail, themed.mutedText]}>
-                현재 기기에 저장된 사진, 편집 결과, 영상 만들기 작업, 만든 영상 기록과 앱 설정을 계정 백업으로 저장합니다.
+                선택한 프로젝트의 사진·영상·사진 작업·수치 기록과 설정을 백업합니다. 새 백업을 중지한 프로젝트와 기기 전용 건강 데이터는 제외합니다.
               </Text>
               <Text selectable style={[styles.optionDetail, themed.mutedText]}>
                 {IMAGE_BACKUP_OPTIMIZATION_MESSAGE} {IMAGE_QUALITY_DESCRIPTION}
@@ -2260,6 +2340,6 @@ export default function SettingsScreen() {
         </View>
       </Modal>
       <AppGuideOverlay tabKey="settings" replaySignal={guideReplaySignal} />
-    </>
+    </SettingsFontContext.Provider>
   );
 }
