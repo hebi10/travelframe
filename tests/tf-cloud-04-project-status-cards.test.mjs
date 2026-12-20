@@ -25,6 +25,7 @@ const files = new Map([
 let active = { uid: "owner" };
 let ownerCalls = 0;
 let reads = 0;
+let decodedPhotos = 0;
 const user = { uid: "owner" };
 const exports = {};
 const source = fs.readFileSync("lib/project-cloud-backup-status.ts", "utf8");
@@ -41,7 +42,10 @@ vm.runInNewContext(compile, {
           reads++;
           return { docs: (files.get(type) ?? []).map((item) => ({
             id: item.id,
-            data: () => item.data
+            data: () => {
+              if (type === "photoBackups") decodedPhotos++;
+              return item.data;
+            }
           })) };
         }
       },
@@ -101,13 +105,38 @@ assert.equal(byId.get("b").cloudPhotos, 0);
 assert.equal(byId.get("remote-only").cloudPhotos, 1);
 assert.equal(byId.get("remote-only").localPhotos, 0);
 assert.equal(ownerCalls, 1);
-files.get("bodyProjectSettings").push({id:"b",data:{backedUpAt:"2026-11-18T06:00:00Z"}});
+files.get("bodyProjectSettings").push({
+  id: "b",
+  data: { backedUpAt: "2026-11-18T06:00:00Z", lastBackedUpAt: "2026-11-18T09:00:00Z" }
+});
+files.get("photoBackups").push({
+  id: "photo-b-with-invalid-latest-timestamp",
+  data: { projectId: "b", lastBackedUpAt: false, backedUpAt: "2026-11-18T08:00:00Z" }
+});
 files.get("bodyMeasurements")[0].data.backedUpAt = "2026-11-18T10:00:00+09:00";
 const more = await exports.getProjectCloudBackupStatuses({user});
-assert.equal(more.find(s => s.projectId === "b").lastFileBackedUpAt, null);
-assert.equal(more.find(s => s.projectId === "b").lastBackedUpAt, "2026-11-18T06:00:00Z");
+assert.equal(more.find(s => s.projectId === "b").lastFileBackedUpAt, null,
+  "a malformed preferred timestamp must not change the existing file timestamp policy");
+assert.equal(more.find(s => s.projectId === "b").lastBackedUpAt, "2026-11-18T06:00:00Z",
+  "settings use their backedUpAt timestamp for the overall backup time");
 assert.equal(more.find(s => s.projectId === "a").lastBackedUpAt, "2026-11-18T05:00:00Z");
 assert.ok(reads >= 5);
+const projects = ["a", "b", "remote-only", "new-1", "new-2"];
+files.get("bodyProjects").push({id:"new-1",data:{}}, {id:"new-2",data:{}});
+files.set("photoBackups", projects.flatMap((projectId, index) => Array.from({ length: 365 }, (_, i) => ({
+  id: projectId + "-" + i, data: { projectId, imageBackupSize: index + 1, backedUpAt: "2026-11-18T03:00:00Z" }
+}))));
+const beforeScale = reads;
+decodedPhotos = 0;
+const scaled = await exports.getProjectCloudBackupStatuses({user});
+assert.equal(scaled.length, 5);
+assert.equal(reads - beforeScale, 5, "no extra collection reads per project");
+assert.equal(decodedPhotos, 1825, "decode each photo once for all project cards");
+for (const [index,id] of projects.entries()) {
+  const card = scaled.find(item => item.projectId === id);
+  assert.equal(card.cloudPhotos, 365);
+  assert.equal(card.cloudBytes, 365 * (index + 1) + (id === "a" ? 5000000 : 0));
+}
 const before = reads;
 active = { uid: "another" };
 const disabled = await exports.getProjectCloudBackupStatuses({ user });
