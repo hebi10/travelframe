@@ -3,7 +3,7 @@ import { useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { TabGlyph } from "@/components/tab-glyph";
-import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors, getNavigationPalette } from "@/constants/app-theme";
+import { bodyFrameDarkColors, bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors, getNavigationPalette, journalAccent } from "@/constants/app-theme";
 import { useAppAppearance } from "@/lib/app-appearance";
 import { getResolvedFontStyle, useAppFontsReady } from "@/lib/app-fonts";
 
@@ -15,7 +15,8 @@ export default function TabsLayout() {
   const fontsReady = useAppFontsReady();
   const tabFontStyle = getResolvedFontStyle(settings.fontStyle, fontsReady, emphasisWeight);
   const palette = getNavigationPalette(usePathname(), appPalette);
-  const { selected: activeTabColor, unselected: inactiveTabColor } = getBodyFrameControlColors(palette);
+  const { selected, unselected: inactiveTabColor } = getBodyFrameControlColors(palette);
+  const activeTabColor = palette.background === bodyFrameDarkColors.background ? journalAccent : selected;
   const tabBarBottomPadding = Math.max(insets.bottom + 8, 16);
   const tabLabelLineHeight = 16;
   const extraFontHeight = Math.max(0, Math.ceil(tabLabelLineHeight * fontSizeScale * systemFontScale) - tabLabelLineHeight);

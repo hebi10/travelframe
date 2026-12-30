@@ -185,7 +185,8 @@ export function CloudBackupProjectSlotsSection({
     if (busyProjectId) return;
     setBusyProjectId(project.id);
     try {
-      const resumeMode = project.cloudResumeMode === "cloud" ? "cloud" : "local_cloud";
+      const resumeMode = project.saveMode === "app_only" ||
+        project.cloudResumeMode === "cloud" ? "cloud" : "local_cloud";
       await updateBodyProject(project.id, { saveMode: resumeMode, cloudResumeMode: null });
       await enqueueProjectCloudSync({ projectId: project.id, kind: "initial" });
       await reload();
@@ -333,6 +334,7 @@ export function CloudBackupProjectSlotsSection({
           const project = projectById.get(slot.projectId);
           const lockedByPlan = slot.slotNumber > maxSlots;
           const replacing = slot.status === "replacing";
+          const paused = project?.saveMode === "app_only" || project?.saveMode === "local_only";
           return (
             <View
               key={slot.id}
@@ -349,7 +351,7 @@ export function CloudBackupProjectSlotsSection({
                     ? "현재 플랜 한도 초과"
                     : replacing
                       ? "교체 중단 · 재시도 필요"
-                      : project?.saveMode === "local_only" ? "새 백업 중지 중" : "백업 대상으로 선택됨"}
+                      : paused ? "새 백업 중지 중" : "백업 대상으로 선택됨"}
                 </Text>
               </View>
               {!lockedByPlan && !replacing && project ? (
@@ -358,7 +360,7 @@ export function CloudBackupProjectSlotsSection({
                   disabled={Boolean(busyProjectId)}
                   style={[styles.smallButton, { borderColor: palette.line }]}
                   onPress={() => {
-                    if (project.saveMode === "local_only") {
+                    if (paused) {
                       confirmUpload(project, true);
                     } else {
                       Alert.alert(
@@ -376,7 +378,7 @@ export function CloudBackupProjectSlotsSection({
                   }}
                 >
                   <Text style={[styles.buttonText, { color: palette.text }]}>
-                    {project.saveMode === "local_only" ? "클라우드 재개" : "새 백업 중지"}
+                    {paused ? "클라우드 재개" : "새 백업 중지"}
                   </Text>
                 </Pressable>
               ) : null}

@@ -96,7 +96,8 @@ export const getProjectCloudBackupStatuses = async ({
   return [...names.entries()].map(([projectId, name]) => {
     const slot = slotMap.get(projectId);
     const local = localById.get(projectId);
-    const paused = local ? local.saveMode === "local_only" : projectsById.get(projectId)?.saveMode === "local_only";
+    const saveMode = local ? local.saveMode : projectsById.get(projectId)?.saveMode;
+    const paused = saveMode === "local_only" || saveMode === "app_only";
     const projectPhotos = photosByProject.get(projectId) ?? [];
     const projectVideos = videosByProject.get(projectId) ?? [];
     const projectMeasurements = measurementsByProject.get(projectId) ?? [];

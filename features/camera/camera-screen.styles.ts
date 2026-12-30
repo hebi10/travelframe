@@ -40,12 +40,16 @@ export const styles = StyleSheet.create({
   camera: {
     ...StyleSheet.absoluteFillObject
   },
+  frameCorners: { position: "absolute", left: 18, right: 18 },
+  frameCorner: { position: "absolute", width: 22, height: 22 },
+  frameHorizontal: { width: 22, height: 1, backgroundColor: "rgba(255,255,255,0.5)" },
+  frameVertical: { width: 1, height: 21, backgroundColor: "rgba(255,255,255,0.5)" },
   poseAlignmentBanner: {
     position: "absolute",
-    left: 18,
-    right: 18,
-    bottom: 12,
-    minHeight: bodyFrameDesign.minTouchSize,
+    alignSelf: "center",
+    maxWidth: "84%",
+    minHeight: 32,
+    paddingVertical: 6,
     alignItems: "center",
     justifyContent: "center",
     paddingHorizontal: 12,
@@ -1526,34 +1530,26 @@ export const styles = StyleSheet.create({
     borderColor: "rgba(255, 255, 255, 0.62)",
     backgroundColor: "rgba(0, 0, 0, 0.38)"
   },
+  cameraShortcutRow: {
+    flexDirection: "row", alignItems: "center", paddingHorizontal: 14, gap: 8, paddingBottom: 6
+  },
+  cameraFlipButton: {
+    position: "absolute", right: CAMERA_CONTROL_TRAY_HORIZONTAL_PADDING,
+    width: 52, height: 52, alignItems: "center", justifyContent: "center"
+  },
   overlayQuickButton: {
-    position: "absolute",
-    right: CAMERA_CONTROL_TRAY_HORIZONTAL_PADDING,
-    width: 72,
-    minHeight: 52,
-    paddingVertical: 6,
-    borderRadius: 12,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 2,
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderColor: "rgba(255, 255, 255, 0.62)",
-    backgroundColor: "rgba(0, 0, 0, 0.38)"
+    flexDirection: "row", alignItems: "center", minHeight: 48, paddingRight: 10, paddingLeft: 4,
+    borderRadius: 8, gap: 7, flexShrink: 1, backgroundColor: "rgba(11,11,12,0.78)"
   },
-  overlayQuickButtonDisabled: {
-    opacity: 0.42
-  },
-  overlayQuickValue: {
-    color: colors.inverse,
-    fontSize: typography.body,
-    includeFontPadding: false,
-    lineHeight: 20,
-    fontWeight: "800",
-    letterSpacing: 0,
-    fontVariant: ["tabular-nums"]
+  referenceThumbnail: { height: 42, width: 32, borderRadius: 4 },
+  journalTimer: {
+    minHeight: 48, paddingHorizontal: 12, borderRadius: 8, marginLeft: "auto",
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7,
+    backgroundColor: "rgba(11,11,12,0.78)"
   },
   overlayQuickLabel: {
-    color: "rgba(255, 255, 255, 0.72)",
+    color: bodyFrameDarkColors.text,
+    flexShrink: 1,
     fontSize: bodyFrameTypography.caption,
     includeFontPadding: false,
     lineHeight: 18,

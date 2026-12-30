@@ -67,7 +67,11 @@ test("Stage C Android QA distinguishes initial launch from settings replay", () 
   assert.ok(qa.includes("device.find_control('다음')"));
   assert.ok(cases.includes('intro_seen=False'));
   assert.ok(cases.includes('"onboarding-first-run"'));
-  assert.ok(cases.includes('"시작하기", "나중에 보기"'));
+  assert.ok(cases.includes('device.seed(False, font, theme_mode=theme, intro_seen=False)'));
+  assert.ok(cases.includes('"앱에만 저장", "첫 사진 찍기", "예전 사진 불러오기"'));
+  const welcome = fs.readFileSync("features/camera/JournalWelcome.tsx", "utf8");
+  assert.ok(welcome.includes("첫 사진 찍기") && welcome.includes("예전 사진 불러오기"));
+  assert.ok(welcome.includes("start.prepare") && welcome.includes("start.open(id, importPhotos)"));
   assert.ok(cases.includes('"onboarding-welcome"'));
   assert.ok(cases.includes('"첫 사진을 남겨 보세요", "다음"'));
 });

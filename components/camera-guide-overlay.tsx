@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { type DimensionValue, StyleSheet, View, type LayoutChangeEvent } from "react-native";
+import { Image, type DimensionValue, StyleSheet, View, type LayoutChangeEvent } from "react-native";
 
 import type { GuideType } from "@/constants/camera-guides";
 import type {
@@ -92,9 +92,16 @@ function renderCrossGuideLines(
   ));
 }
 
+// The default mask draws a single fine line. Heavier settings retain their original offsets.
+function personOutlineOffsets(stroke: number) {
+  const radius = (stroke - 1) / 2;
+  return radius ? [[0, 0], [-radius, 0], [radius, 0], [0, -radius], [0, radius]] : [[0, 0]];
+}
+
 type CameraGuideOverlayProps = {
   guide: GuideType;
   visible: boolean;
+  personInsets?: { top: number; bottom: number };
   color?: string;
   size?: number;
   strokeWidth?: number;
@@ -114,6 +121,7 @@ type CameraGuideOverlayProps = {
 export function CameraGuideOverlay({
   guide,
   visible,
+  personInsets,
   color = "rgba(255, 255, 255, 0.72)",
   size = 44,
   strokeWidth = 1,
@@ -274,6 +282,28 @@ export function CameraGuideOverlay({
         onLayout={handleGuideFrameLayout}
       >
         <View style={styles.overlay}>
+          {guide === "person" ? (
+            <View pointerEvents="none" style={[styles.overlay, personInsets]}>
+              <View style={{
+                width: "100%",
+                // The shared "기본" preset (44) fills most of the viewfinder.
+                height: `${safeSize <= 44 ? safeSize * 2 : 88 + (safeSize - 44) * 12 / 42}%`
+              }}>
+                {personOutlineOffsets(safeStrokeWidth).map(([x, y], index) => (
+                  <Image
+                    key={index}
+                    source={safeStrokeWidth === 1
+                      ? require("@/assets/images/person-guide-fine.png")
+                      : require("@/assets/images/person-guide.png")}
+                    accessible={false} resizeMode="contain"
+                    style={[StyleSheet.absoluteFill, {
+                      width: "100%", height: "100%", tintColor: color,
+                      transform: [{ translateX: x }, { translateY: y }]
+                    }]} />
+                ))}
+              </View>
+            </View>
+          ) : null}
           {guide === "dot" ? (
             <View
               style={[

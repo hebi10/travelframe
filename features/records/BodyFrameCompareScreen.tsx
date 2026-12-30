@@ -1,5 +1,5 @@
 import * as FileSystem from "expo-file-system/legacy";
-import { Feather } from "@expo/vector-icons";
+import { Feather, MaterialIcons } from "@expo/vector-icons";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -17,7 +17,15 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "@/components/app-text";
 import { BodyFrameStatusNotice } from "@/components/body-frame-status-notice";
 import { Image } from "@/components/private-media-image";
-import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
+import {
+  bodyFrameDesign,
+  bodyFrameTypography,
+  colors,
+  getBodyFrameControlColors,
+  getBodyFrameStatusColors,
+  journalAccent
+} from "@/constants/app-theme";
+import { getComparisonDateLabel, getComparisonDayGap } from "@/lib/comparison-date-label";
 import {
   getBodyFrameComparisonCandidates,
   getBodyFrameComparisonPhotos,
@@ -38,6 +46,7 @@ import type { BodyMeasurementEntry } from "@/types/body-measurement";
 import { getBodyProjectById } from "@/lib/body-project-library";
 import { getPhotos } from "@/lib/photo-library";
 import { useAppAppearance } from "@/lib/app-appearance";
+import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
 
 const COMPARISON_EXPORT_WIDTH = 360;
@@ -70,18 +79,30 @@ const comparisonModes: { id: ComparisonMode; label: string }[] = [
   { id: "overlay", label: "겹쳐보기" }
 ];
 
+function getCapturedComparison(candidates: PhotoItem[], projectId: string, capturedId?: string) {
+  if (!projectId || typeof capturedId !== "string" || !capturedId || !candidates[0]) return null;
+  return selectBodyFrameComparisonPhotos(candidates, projectId, candidates[0].id, capturedId);
+}
+
 export default function BodyFrameCompareScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, capturedId: capturedParam } = useLocalSearchParams<{ id: string; capturedId?: string }>();
   const projectId = typeof id === "string" ? id : "";
+  const capturedId = typeof capturedParam === "string" ? capturedParam : undefined;
   const insets = useSafeAreaInsets();
-  const { palette } = useAppAppearance();
-  const { selected: controlColor, primaryText: controlTextColor } =
-    getBodyFrameControlColors(palette);
-  const [projectName, setProjectName] = useState<string | null>(null);
+  const { palette, effectiveThemeMode, fontSizeScale } = useAppAppearance();
+  const controls = getBodyFrameControlColors(palette);
+  const dark = effectiveThemeMode === "dark";
+  const controlColor = dark ? journalAccent : controls.selected;
+  const controlTextColor = dark ? colors.text : controls.primaryText;
+  const savedColor = dark ? journalAccent : getBodyFrameStatusColors(palette).success;
+  const [project, setProject] = useState<BodyProject | null>(null);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
   const [measurements, setMeasurements] = useState<BodyMeasurementEntry[]>([]);
   const [exportMessage, setExportMessage] = useState<string | null>(null);
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight, fontScale } = useWindowDimensions();
+  const photoWidth = Math.min(520, windowWidth - insets.left - insets.right - 2 * bodyFrameDesign.horizontalPadding);
+  const viewportHeight = windowHeight - insets.top - insets.bottom;
+  const compact = photoWidth / (fontScale * fontSizeScale) < 280;
   const [previewAction, setPreviewAction] = useState<"save" | "share" | null>(null);
   const [fields, setFields] = useState(emptyComparisonFields);
   const [readyImages, setReadyImages] = useState(0);
@@ -102,6 +123,7 @@ export default function BodyFrameCompareScreen() {
   const widthRef = useRef(0);
   const [comparisonMode, setComparisonMode] = useState<ComparisonMode>("slider");
   const [overlayOpacity, setOverlayOpacity] = useState(0.5);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerSide, setPickerSide] = useState<"before" | "after">("before");
   const [draftBeforeId, setDraftBeforeId] = useState<string | null>(null);
@@ -117,17 +139,25 @@ export default function BodyFrameCompareScreen() {
     () => candidates.filter(photo => Number.isFinite(Date.parse(photo.createdAt))).length >= 2,
     [candidates]
   );
+  const capturedComparison = useMemo(
+    () => project?.id === projectId && order === "sequence"
+      ? getCapturedComparison(candidates, projectId, capturedId)
+      : null,
+    [project, projectId, order, candidates, capturedId]
+  );
   const comparison = useMemo(
     () => chosenBeforeId && chosenAfterId
       ? selectBodyFrameComparisonPhotos(candidates, projectId, chosenBeforeId, chosenAfterId, order)
-      : getBodyFrameComparisonPhotos(candidates, projectId, order),
-    [candidates, projectId, chosenBeforeId, chosenAfterId, order]
+      : capturedComparison ?? getBodyFrameComparisonPhotos(candidates, projectId, order),
+    [candidates, projectId, chosenBeforeId, chosenAfterId, order, capturedComparison]
   );
+  const showSaved = !!capturedComparison && comparison?.after.id === capturedComparison.after.id;
+  const dayGap = comparison ? getComparisonDayGap(comparison.before.createdAt, comparison.after.createdAt) : null;
   const datesReversed = hasReversedComparisonDates(comparison);
   const toggleOrder = () => {
     const nextOrder = order === "date" ? "sequence" : "date";
     // Retain an explicitly selected pair. Only its before/after direction changes.
-    if (comparison && chosenBeforeId && chosenAfterId) {
+    if (comparison && (capturedComparison || (chosenBeforeId && chosenAfterId))) {
       const pair = getBodyFrameComparisonPhotos([comparison.before, comparison.after], projectId, nextOrder);
       setChosenBeforeId(pair?.before.id ?? null);
       setChosenAfterId(pair?.after.id ?? null);
@@ -182,24 +212,30 @@ export default function BodyFrameCompareScreen() {
     [changeDivider]
   );
 
+  useEffect(() => {
+    setChosenBeforeId(null);
+    setChosenAfterId(null);
+    setOrder("sequence");
+    setOptionsOpen(false);
+    setComparisonMode("slider");
+    setOverlayOpacity(0.5);
+    changeDivider(0.5);
+  }, [projectId, capturedId, changeDivider]);
+
   useFocusEffect(
     useCallback(() => {
       let active = true;
       setLoading(true);
       setError(null);
-      changeDivider(0.5);
       setPreviewAction(null);
       setFields(emptyComparisonFields());
-      setChosenBeforeId(null);
-      setChosenAfterId(null);
-      setOrder("sequence");
       setPickerOpen(false);
 
       setExportMessage(null);
       void Promise.all([getBodyProjectById(projectId), getPhotos(), getBodyMeasurements(projectId)])
-        .then(([project, storedPhotos, storedMeasurements]) => {
+        .then(([storedProject, storedPhotos, storedMeasurements]) => {
           if (!active) return;
-          setProjectName(project?.name ?? null);
+          setProject(storedProject);
           setPhotos(storedPhotos);
           setMeasurements(storedMeasurements);
         })
@@ -213,7 +249,7 @@ export default function BodyFrameCompareScreen() {
       return () => {
         active = false;
       };
-    }, [projectId, changeDivider])
+    }, [projectId])
   );
 
   const formatDate = (photo: PhotoItem) => {
@@ -318,36 +354,343 @@ export default function BodyFrameCompareScreen() {
     }
   };
 
-  const showSliderFooter = !loading && !error && !!comparison && comparisonMode === "slider";
+  // Keep the photo and divider above the fold even when text and Android navigation take more space.
+  const photoSpace = viewportHeight - (compact ? 320 : 290);
+  const mediaHeight = Math.max(180, Math.min(
+    photoWidth * (comparisonMode === "side-by-side" ? 1.02 : 1.25),
+    photoSpace
+  ));
+  const actionSpacing = optionsOpen || comparisonMetrics.length || datesReversed
+    ? 0 : Math.max(0, Math.min(24, (photoSpace - mediaHeight) / 3));
+  const canShare = !loading && !error && !!comparison && !exporting;
 
   return (
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
-        style={{ marginTop: insets.top, marginBottom: showSliderFooter ? 0 : insets.bottom }}
-        contentContainerStyle={[
-          styles.content,
-          { paddingTop: Math.max(8, 16 - insets.top), paddingBottom: showSliderFooter ? insets.bottom + 28 : 28 }
-        ]}
+        style={{ marginTop: insets.top, marginBottom: insets.bottom, marginLeft: insets.left, marginRight: insets.right }}
+        contentContainerStyle={styles.content}
       >
         <View style={styles.header}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="프로젝트로 돌아가기"
-            style={[styles.backButton, { borderColor: palette.controlBorder }]}
-            onPress={() => router.back()}
+            style={styles.backButton}
+            onPress={() => router.canGoBack() ? router.back() : router.replace("/studio")}
           >
-            <Feather name="chevron-left" size={20} color={palette.text} />
+            <Feather name="arrow-left" size={24} color={palette.text} />
           </Pressable>
-          <View pointerEvents="none" style={styles.headerCopy}>
-            <Text accessibilityRole="header" style={[styles.heading, { color: palette.text }]}>전후 사진 비교</Text>
-            {projectName ? (
-              <Text numberOfLines={1} accessibilityLabel={projectName} style={[styles.projectName, { color: palette.muted }]}>{projectName}</Text>
-            ) : null}
-          </View>
+          <Text
+            accessibilityRole="header"
+            accessibilityLabel="전후 사진 비교"
+            style={[styles.heading, styles.headerCopy, { color: palette.text }]}
+          >
+            전후 비교
+          </Text>
+          {canShare ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="비교 이미지 공유"
+              accessibilityHint="날짜와 수치 포함 여부를 선택할 수 있는 미리보기를 엽니다."
+              style={styles.shareButton}
+              onPress={() => openPreview("share")}
+            >
+              <Feather name="share-2" size={22} color={palette.text} />
+            </Pressable>
+          ) : null}
         </View>
-
-        {!loading && !error && candidates.length >= 2 ? (
-          <View style={styles.selectionActions}>
+        {loading ? (
+          <BodyFrameStatusNotice
+            variant="loading"
+            title="비교 사진을 불러오는 중입니다."
+          />
+        ) : error || !comparison ? (
+          <BodyFrameStatusNotice
+            variant={error ? "error" : "empty"}
+            title={error ? "비교 사진을 불러오지 못했습니다." : "비교할 사진이 없습니다."}
+            detail={error ?? (chosenBeforeId && chosenAfterId
+              ? "선택한 사진을 찾을 수 없습니다. 다른 사진을 선택하세요."
+              : "비교할 사진이 2장 이상 필요합니다.")}
+          />
+        ) : (
+          <>
+            <View style={styles.labels}>
+              {showSaved ? (
+                <View style={styles.saved} accessibilityLiveRegion="polite">
+                  <MaterialIcons name="check-circle" allowFontScaling={false} size={20} color={savedColor} />
+                  <Text style={[styles.statusText, { color: savedColor }]}>저장 완료</Text>
+                </View>
+              ) : (
+                <Text numberOfLines={1} accessibilityLabel={project?.name} style={[styles.statusText, { color: palette.text }]}>
+                  {project?.name}
+                </Text>
+              )}
+              {dayGap !== null ? (
+                <Text style={[styles.gapText, styles.labelRight, { color: palette.text }]}>
+                  {dayGap === 0 ? "같은 날" : `${dayGap}일 간격`}
+                </Text>
+              ) : null}
+            </View>
+            <View style={[styles.mediaFrame, { height: mediaHeight }]}>
+              {comparisonMode === "slider" ? (
+                <View
+                  style={[styles.comparison, { borderColor: palette.line, backgroundColor: palette.surface }]}
+                  accessible
+                  accessibilityRole="adjustable"
+                  accessibilityLabel="첫 사진 표시 비율"
+                  accessibilityHint="가로로 밀거나 접근성 늘리기·줄이기 동작으로 10에서 90퍼센트 사이를 조정합니다."
+                  accessibilityValue={{ min: 10, max: 90, now: Math.round(divider * 100), text: `${Math.round(divider * 100)}%` }}
+                  accessibilityActions={[
+                    { name: "increment", label: "첫 사진 표시 비율 늘리기" },
+                    { name: "decrement", label: "첫 사진 표시 비율 줄이기" }
+                  ]}
+                  onAccessibilityAction={({ nativeEvent }) => {
+                    if (nativeEvent.actionName === "increment") changeDivider(divider + 0.1);
+                    if (nativeEvent.actionName === "decrement") changeDivider(divider - 0.1);
+                  }}
+                  onLayout={(event) => {
+                    const nextWidth = Math.max(0, event.nativeEvent.layout.width - 2 * bodyFrameDesign.borderWidth);
+                    widthRef.current = nextWidth;
+                    setWidth(nextWidth);
+                  }}
+                  {...panResponder.panHandlers}
+                >
+                  <Image
+                    source={{ uri: comparison.after.uri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="contain"
+                    accessibilityLabel="마지막 사진"
+                  />
+                  <View style={[styles.clippedBefore, { width: dividerX }, { backgroundColor: palette.surface }]}>
+                    <Image
+                      source={{ uri: comparison.before.uri }}
+                      style={{ width, height: "100%" }}
+                      contentFit="contain"
+                      accessibilityLabel="첫 사진"
+                    />
+                  </View>
+                  <View
+                    pointerEvents="none"
+                    style={[styles.divider, { left: dividerX - 2 }]}
+                  >
+                    <View style={styles.dividerCore} />
+                  </View>
+                  <View
+                    pointerEvents="none"
+                    style={[styles.dividerHandle, { left: Math.max(0, Math.min(width - 48, dividerX - 24)) }]}
+                  >
+                    <Feather name="chevron-left" allowFontScaling={false} size={16} color="#111111" />
+                    <Feather name="chevron-right" allowFontScaling={false} size={16} color="#111111" />
+                  </View>
+                </View>
+              ) : comparisonMode === "side-by-side" ? (
+                <View style={[styles.sideBySide, { borderColor: palette.line, backgroundColor: palette.background }]}>
+                  {[{ photo: comparison.before, label: "이전" }, { photo: comparison.after, label: "현재" }].map(item => (
+                    <View key={item.photo.id} style={[styles.sidePhoto, { backgroundColor: palette.surface }]}>
+                      <Image
+                        source={{ uri: item.photo.uri }}
+                        style={styles.sideImage}
+                        contentFit="contain"
+                        accessibilityLabel={item.label + " 사진"}
+                      />
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <View style={[styles.comparison, { borderColor: palette.line, backgroundColor: palette.surface }]}>
+                  <Image
+                    source={{ uri: comparison.after.uri }}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="contain"
+                    accessibilityLabel="현재 사진"
+                  />
+                  <Image
+                    source={{ uri: comparison.before.uri }}
+                    style={[StyleSheet.absoluteFill, { opacity: overlayOpacity }]}
+                    contentFit="contain"
+                    accessibilityLabel="겹쳐진 이전 사진"
+                  />
+                </View>
+              )}
+              <View style={styles.dateLabels} pointerEvents="box-none">
+                {[comparison.before, comparison.after].map((photo, index) => (
+                  <View
+                    key={photo.id}
+                    pointerEvents="box-none"
+                    style={[styles.dateSlot, index === 1 && comparisonMode !== "side-by-side" && styles.endSlot]}
+                  >
+                    <Text
+                      accessible
+                      accessibilityLabel={`${index === 0 ? "이전" : "현재"} · #${photo.sequence}, ${formatDate(photo) || "날짜 없음"}`}
+                      style={styles.dateBadge}
+                    >
+                      {getComparisonDateLabel(photo.createdAt) || `#${photo.sequence}`}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            </View>
+            <View
+              style={[styles.modeTabs, styles.segmented, {
+                borderColor: palette.line, backgroundColor: palette.surfaceStrong, marginVertical: actionSpacing
+              }]}
+              accessibilityLabel="사진 비교 방식"
+            >
+              {comparisonModes.filter(option => option.id !== "overlay" || optionsOpen || comparisonMode === "overlay").map(option => (
+                <Pressable
+                  key={option.id}
+                  accessibilityRole="tab"
+                  accessibilityLabel={option.label}
+                  accessibilityHint={
+                    option.id === "slider"
+                      ? chosenBeforeId || capturedComparison || datesReversed
+                        ? "구분선을 좌우로 이동해 선택한 두 사진을 비교합니다."
+                        : "구분선을 좌우로 이동해 첫 사진과 최근 사진을 비교합니다."
+                      : option.id === "side-by-side"
+                        ? "두 사진을 나란히 표시합니다."
+                        : "이전 사진의 불투명도를 조절해 겹쳐 봅니다."
+                  }
+                  accessibilityState={{ selected: comparisonMode === option.id }}
+                  onPress={() => setComparisonMode(option.id)}
+                  style={[
+                    styles.modeTab,
+                    styles.segment,
+                    { borderColor: comparisonMode === option.id ? controlColor : palette.controlBorder,
+                      backgroundColor: comparisonMode === option.id ? controlColor : palette.surfaceStrong }
+                  ]}
+                >
+                  <Text style={[styles.segmentLabel, { color: comparisonMode === option.id ? controlTextColor : palette.text }]}>
+                    {option.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {comparisonMode === "overlay" ? (
+              <>
+                <Text style={[styles.hint, { color: palette.muted }]}>이전 사진 불투명도</Text>
+                <View style={styles.positions}>
+                  {[0.25, 0.5, 0.75].map(value => (
+                    <Pressable
+                      key={value}
+                      accessibilityRole="button"
+                      accessibilityLabel={`이전 사진 불투명도 ${Math.round(value * 100)}%`}
+                      accessibilityState={{ selected: overlayOpacity === value }}
+                      onPress={() => setOverlayOpacity(value)}
+                      style={[styles.positionButton, {
+                        borderColor: overlayOpacity === value ? controlColor : palette.controlBorder,
+                        backgroundColor: overlayOpacity === value ? controlColor : palette.surface
+                      }]}
+                    >
+                      <Text style={{ color: overlayOpacity === value ? controlTextColor : palette.text }}>
+                        {Math.round(value * 100)}%
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            ) : null}
+            {datesReversed ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: palette.text }]}>
+                현재 사진의 촬영일이 더 이릅니다. 시간에 따른 변화를 보려면 비교 옵션에서 촬영일순을 선택하세요.
+              </Text>
+            ) : null}
+            {comparisonMetrics.map((metric) => (
+              <View key={metric.label} style={styles.labels}>
+                <Text style={[styles.date, { color: palette.text }]}>
+                  {metric.label} · {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}
+                </Text>
+                <Text style={[styles.date, styles.dateRight, { color: palette.text }]}>
+                  변화 {formatChange(metric.before, metric.after, metric.deltaUnit)}
+                </Text>
+              </View>
+            ))}
+            {exportMessage || exporting ? (
+              <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: palette.text }]}>
+                {exporting ? "비교 이미지를 만드는 중입니다." : exportMessage}
+              </Text>
+            ) : null}
+            <View style={styles.measurementRow}>
+              {project?.id === projectId && !project.archived ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityHint={`현재 사진 #${comparison.after.sequence}의 수치 입력 화면을 엽니다.`}
+                  style={styles.measurementAction}
+                  onPress={() => router.push({
+                    pathname: "/photo/[id]",
+                    params: { id: comparison.after.id, measurement: "1" }
+                  })}
+                >
+                  <Feather name={afterMeasurement ? "edit-2" : "plus"} size={20} color={palette.text} />
+                  <Text style={[styles.measurementLabel, { color: palette.text }]}>
+                    {afterMeasurement ? "수치 수정" : "수치 추가"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="비교 옵션 더보기"
+                accessibilityHint="사진 선택, 촬영일순, 겹쳐보기와 내보내기를 설정합니다."
+                accessibilityState={{ expanded: optionsOpen }}
+                style={styles.optionsButton}
+                onPress={() => setOptionsOpen(open => !open)}
+              >
+                <Feather name={optionsOpen ? "chevron-up" : "more-horizontal"} size={22} color={palette.text} />
+              </Pressable>
+            </View>
+            {optionsOpen ? (
+              <>
+                <Text style={[styles.hint, { color: palette.muted }]}>
+                  {comparisonMode === "slider"
+                    ? "구분선을 좌우로 움직여 전후 사진을 비교하세요."
+                    : comparisonMode === "side-by-side"
+                      ? "두 사진을 나란히 확인하세요."
+                      : "이전 사진의 불투명도를 바꾸어 비교하세요."}
+                </Text>
+                {comparisonMode === "slider" ? (
+                  <View style={styles.positions}>
+                    {[0.25, 0.5, 0.75].map((value) => {
+                      const selected = Math.abs(divider - value) < 0.01;
+                      return (
+                        <Pressable
+                          key={value}
+                          accessibilityRole="button"
+                          accessibilityLabel={`첫 사진 표시 비율 ${Math.round(value * 100)}%`}
+                          accessibilityState={{ selected }}
+                          onPress={() => changeDivider(value)}
+                          style={[
+                            styles.positionButton,
+                            {
+                              borderColor: selected ? controlColor : palette.controlBorder,
+                              backgroundColor: selected ? controlColor : palette.surface
+                            }
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.positionText,
+                              { color: selected ? controlTextColor : palette.text }
+                            ]}
+                          >
+                            {Math.round(value * 100)}%
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                <View style={styles.labels}>
+                  <Text style={[styles.date, { color: palette.text }]}>
+                    이전 · #{comparison.before.sequence}{"\n"}{formatDate(comparison.before)}
+                  </Text>
+                  <Text style={[styles.date, styles.dateRight, { color: palette.text }]}>
+                    현재 · #{comparison.after.sequence}{"\n"}{formatDate(comparison.after)}
+                  </Text>
+                </View>
+              </>
+            ) : null}
+          </>
+        )}
+        {!loading && !error && candidates.length >= 2 && (optionsOpen || !comparison) ? (
+          <View style={[styles.selectionActions, compact && styles.stackActions]}>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="비교할 사진 두 장 선택"
@@ -373,210 +716,31 @@ export default function BodyFrameCompareScreen() {
           </View>
         ) : null}
 
-        {loading ? (
-          <BodyFrameStatusNotice
-            variant="loading"
-            title="비교 사진을 불러오는 중입니다."
-          />
-        ) : error || !comparison ? (
-          <BodyFrameStatusNotice
-            variant={error ? "error" : "empty"}
-            title={error ? "비교 사진을 불러오지 못했습니다." : "비교할 사진이 없습니다."}
-            detail={error ?? (chosenBeforeId && chosenAfterId
-              ? "선택한 사진을 찾을 수 없습니다. 다른 사진을 선택하세요."
-              : "비교할 사진이 2장 이상 필요합니다.")}
-          />
-        ) : (
-          <>
-            <View style={styles.labels}>
-              <Text numberOfLines={2} style={[styles.label, { color: palette.text }]}>
-                이전 · #{comparison.before.sequence}
-              </Text>
-              <Text numberOfLines={2} style={[styles.label, styles.labelRight, { color: palette.text }]}>
-                현재 · #{comparison.after.sequence}
-              </Text>
-            </View>
-            <View style={styles.dateLabels}>
-              <Text numberOfLines={2} style={[styles.date, { color: palette.muted }]}>
-                {formatDate(comparison.before)}
-              </Text>
-              <Text numberOfLines={2} style={[styles.date, styles.dateRight, { color: palette.muted }]}>
-                {formatDate(comparison.after)}
-              </Text>
-            </View>
-            {datesReversed ? (
-              <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: palette.text }]}>
-                현재 사진의 촬영일이 더 이릅니다. 시간에 따른 변화를 보려면 촬영일순을 선택하세요.
-              </Text>
-            ) : null}
-            <View style={styles.modeTabs} accessibilityLabel="사진 비교 방식">
-              {comparisonModes.map(option => (
-                <Pressable
-                  key={option.id}
-                  accessibilityRole="tab"
-                  accessibilityLabel={option.label}
-                  accessibilityHint={
-                    option.id === "slider"
-                      ? chosenBeforeId || datesReversed
-                        ? "구분선을 좌우로 이동해 선택한 두 사진을 비교합니다."
-                        : "구분선을 좌우로 이동해 첫 사진과 최근 사진을 비교합니다."
-                      : option.id === "side-by-side"
-                        ? "두 사진을 나란히 표시합니다."
-                        : "이전 사진의 불투명도를 조절해 겹쳐 봅니다."
-                  }
-                  accessibilityState={{ selected: comparisonMode === option.id }}
-                  onPress={() => setComparisonMode(option.id)}
-                  style={[
-                    styles.modeTab,
-                    { borderColor: comparisonMode === option.id ? controlColor : palette.controlBorder,
-                      backgroundColor: comparisonMode === option.id ? controlColor : palette.surface }
-                  ]}
-                >
-                  <Text style={[styles.controlText, { color: comparisonMode === option.id ? controlTextColor : palette.text }]}>
-                    {option.label}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            {comparisonMode === "slider" ? (
-            <View
-              style={[styles.comparison, { borderColor: palette.line, backgroundColor: palette.surface }]}
-              accessible
-              accessibilityRole="adjustable"
-              accessibilityLabel="첫 사진 표시 비율"
-              accessibilityHint="가로로 밀거나 접근성 늘리기·줄이기 동작으로 10에서 90퍼센트 사이를 조정합니다."
-              accessibilityValue={{ min: 10, max: 90, now: Math.round(divider * 100), text: `${Math.round(divider * 100)}%` }}
-              accessibilityActions={[
-                { name: "increment", label: "첫 사진 표시 비율 늘리기" },
-                { name: "decrement", label: "첫 사진 표시 비율 줄이기" }
-              ]}
-              onAccessibilityAction={({ nativeEvent }) => {
-                if (nativeEvent.actionName === "increment") changeDivider(divider + 0.1);
-                if (nativeEvent.actionName === "decrement") changeDivider(divider - 0.1);
-              }}
-              onLayout={(event) => {
-                const nextWidth = Math.max(0, event.nativeEvent.layout.width - 2 * bodyFrameDesign.borderWidth);
-                widthRef.current = nextWidth;
-                setWidth(nextWidth);
-              }}
-              {...panResponder.panHandlers}
-            >
-              <Image
-                source={{ uri: comparison.after.uri }}
-                style={StyleSheet.absoluteFill}
-                contentFit="contain"
-                accessibilityLabel="마지막 사진"
-              />
-              <View style={[styles.clippedBefore, { width: dividerX }]}>
-                <Image
-                  source={{ uri: comparison.before.uri }}
-                  style={{ width, height: "100%" }}
-                  contentFit="contain"
-                  accessibilityLabel="첫 사진"
-                />
-              </View>
-              <View
-                pointerEvents="none"
-                style={[styles.divider, { left: dividerX - 2 }]}
+        {optionsOpen && !loading && !error && comparison ? (
+          <View style={styles.modeTabs}>
+            {(["save", "share"] as const).map((action) => (
+              <Pressable
+                key={action}
+                accessibilityRole="button"
+                disabled={exporting}
+                style={[styles.modeTab, { borderColor: palette.controlBorder, backgroundColor: palette.surface }]}
+                accessibilityHint="날짜와 수치 포함 여부를 선택할 수 있는 미리보기를 엽니다."
+                onPress={() => openPreview(action)}
               >
-                <View style={styles.dividerCore} />
-              </View>
-              <View
-                pointerEvents="none"
-                style={[styles.dividerHandle, { left: Math.max(0, Math.min(width - 48, dividerX - 24)) }]}
-              >
-                <Feather name="chevron-left" allowFontScaling={false} size={16} color="#111111" />
-                <Feather name="chevron-right" allowFontScaling={false} size={16} color="#111111" />
-              </View>
-            </View>
-            ) : comparisonMode === "side-by-side" ? (
-              <View style={[styles.sideBySide, { borderColor: palette.line }]}>
-                {[{ photo: comparison.before, label: "이전" }, { photo: comparison.after, label: "현재" }].map(item => (
-                  <View key={item.photo.id} style={[styles.sidePhoto, { backgroundColor: palette.surface }]}>
-                    <Image
-                      source={{ uri: item.photo.uri }}
-                      style={styles.sideImage}
-                      contentFit="contain"
-                      accessibilityLabel={item.label + " 사진"}
-                    />
-                  </View>
-                ))}
-              </View>
-            ) : (
-              <>
-                <View style={[styles.comparison, { borderColor: palette.line, backgroundColor: palette.surface }]}>
-                  <Image
-                    source={{ uri: comparison.after.uri }}
-                    style={StyleSheet.absoluteFill}
-                    contentFit="contain"
-                    accessibilityLabel="현재 사진"
-                  />
-                  <Image
-                    source={{ uri: comparison.before.uri }}
-                    style={[StyleSheet.absoluteFill, { opacity: overlayOpacity }]}
-                    contentFit="contain"
-                    accessibilityLabel="겹쳐진 이전 사진"
-                  />
-                </View>
-                <View style={styles.positions}>
-                  {[0.25, 0.5, 0.75].map(value => (
-                    <Pressable
-                      key={value}
-                      accessibilityRole="button"
-                      accessibilityLabel={`이전 사진 불투명도 ${Math.round(value * 100)}%`}
-                      accessibilityState={{ selected: overlayOpacity === value }}
-                      onPress={() => setOverlayOpacity(value)}
-                      style={[styles.positionButton, {
-                        borderColor: overlayOpacity === value ? controlColor : palette.controlBorder,
-                        backgroundColor: overlayOpacity === value ? controlColor : palette.surface
-                      }]}
-                    >
-                      <Text style={{ color: overlayOpacity === value ? controlTextColor : palette.text }}>
-                        {Math.round(value * 100)}%
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              </>
-            )}
-            <Text style={[styles.hint, { color: palette.muted }]}>
-              {comparisonMode === "slider"
-                ? "구분선을 좌우로 움직여 전후 사진을 비교하세요."
-                : comparisonMode === "side-by-side"
-                  ? "두 사진을 나란히 확인하세요."
-                  : "이전 사진의 불투명도를 바꾸어 비교하세요."}
-            </Text>
-            {comparisonMetrics.map((metric) => (
-              <View key={metric.label} style={styles.labels}>
-                <Text style={[styles.date, { color: palette.text }]}>
-                  {metric.label} · {formatMetric(metric.before, metric.unit)} → {formatMetric(metric.after, metric.unit)}
-                </Text>
-                <Text style={[styles.date, styles.dateRight, { color: palette.text }]}>
-                  변화 {formatChange(metric.before, metric.after, metric.deltaUnit)}
-                </Text>
-              </View>
+                <Text style={[styles.controlText, { color: palette.text }]}>{action === "save" ? "비교 이미지 저장" : "비교 이미지 공유"}</Text>
+              </Pressable>
             ))}
-            <View style={styles.modeTabs}>
-              {(["save", "share"] as const).map((action) => (
-                <Pressable
-                  key={action}
-                  accessibilityRole="button"
-                  disabled={exporting}
-                  style={[styles.modeTab, { borderColor: palette.controlBorder, backgroundColor: palette.surface }]}
-                  accessibilityHint="날짜와 수치 포함 여부를 선택할 수 있는 미리보기를 엽니다."
-                  onPress={() => openPreview(action)}
-                >
-                  <Text style={[styles.controlText, { color: palette.text }]}>{action === "save" ? "비교 이미지 저장" : "비교 이미지 공유"}</Text>
-                </Pressable>
-              ))}
-            </View>
-            {exportMessage || exporting ? (
-              <Text accessibilityLiveRegion="polite" style={[styles.hint, { color: palette.text }]}>
-                {exporting ? "비교 이미지를 만드는 중입니다." : exportMessage}
-              </Text>
-            ) : null}
-          </>
-        )}
+          </View>
+        ) : null}
+        {!loading && !error && comparison ? (
+          <Pressable
+            accessibilityRole="button"
+            style={[styles.recordsButton, { marginTop: actionSpacing }]}
+            onPress={() => router.replace("/studio")}
+          >
+            <Text style={styles.recordsLabel}>기록 보기</Text>
+          </Pressable>
+        ) : null}
       </ScrollView>
       {previewAction && comparison ? (
         <Modal visible animationType="fade" onRequestClose={closePreview}>
@@ -648,49 +812,6 @@ export default function BodyFrameCompareScreen() {
           >
             {renderCanvas(exportImages, true)}
           </OptionalRecordingView>
-        </View>
-      ) : null}
-      {showSliderFooter ? (
-        <View
-          style={[
-            styles.footer,
-            {
-              backgroundColor: palette.chrome,
-              borderColor: palette.line,
-              paddingBottom: Math.max(insets.bottom, 12)
-            }
-          ]}
-        >
-          <View style={styles.positions}>
-            {[0.25, 0.5, 0.75].map((value) => {
-              const selected = Math.abs(divider - value) < 0.01;
-              return (
-                <Pressable
-                  key={value}
-                  accessibilityRole="button"
-                  accessibilityLabel={`첫 사진 표시 비율 ${Math.round(value * 100)}%`}
-                  accessibilityState={{ selected }}
-                  onPress={() => changeDivider(value)}
-                  style={[
-                    styles.positionButton,
-                    {
-                      borderColor: selected ? controlColor : palette.controlBorder,
-                      backgroundColor: selected ? controlColor : palette.surface
-                    }
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.positionText,
-                      { color: selected ? controlTextColor : palette.text }
-                    ]}
-                  >
-                    {Math.round(value * 100)}%
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
         </View>
       ) : null}
       <Modal
@@ -811,34 +932,41 @@ const styles = StyleSheet.create({
     maxWidth: bodyFrameDesign.contentMaxWidth,
     alignSelf: "center",
     paddingHorizontal: bodyFrameDesign.horizontalPadding,
+    paddingTop: 4,
+    paddingBottom: 16,
     gap: 8
   },
   header: {
+    width: "100%",
+    maxWidth: 520,
+    alignSelf: "center",
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center"
   },
   backButton: {
-    position: "absolute",
-    left: 0,
-    top: 0,
-    width: bodyFrameDesign.primaryButtonHeight,
-    minHeight: bodyFrameDesign.primaryButtonHeight,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: bodyFrameDesign.borderWidth,
-    borderRadius: bodyFrameDesign.buttonRadius
+    position: "absolute", left: 0, width: 48, minHeight: 48,
+    alignItems: "center", justifyContent: "center"
   },
-  headerCopy: { flex: 1, paddingHorizontal: bodyFrameDesign.primaryButtonHeight, gap: 2 },
-  heading: { fontSize: bodyFrameTypography.sectionTitle, fontWeight: "600", textAlign: "center" },
-  projectName: { fontSize: bodyFrameTypography.caption, textAlign: "center" },
+  shareButton: {
+    position: "absolute", right: 0, width: 48, minHeight: 48,
+    alignItems: "center", justifyContent: "center"
+  },
+  headerCopy: { flex: 1, marginHorizontal: 48 },
+  heading: { fontSize: 20, fontWeight: "700", textAlign: "center" },
+  saved: { flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 6 },
+  statusText: { flexShrink: 1, fontSize: 16, fontWeight: "600" },
+  gapText: { maxWidth: "54%", fontSize: 16, fontWeight: "500", fontVariant: ["tabular-nums"] },
   labels: {
     width: "100%",
     maxWidth: 520,
     alignSelf: "center",
     flexDirection: "row",
+    alignItems: "center",
     justifyContent: "space-between",
+    paddingHorizontal: 8,
+    minHeight: 28,
     gap: 8
   },
   label: {
@@ -848,11 +976,12 @@ const styles = StyleSheet.create({
     fontWeight: "600"
   },
   labelRight: { textAlign: "right" },
+  mediaFrame: { width: "100%", maxWidth: 520, alignSelf: "center" },
   comparison: {
     width: "100%",
     maxWidth: 520,
     alignSelf: "center",
-    aspectRatio: 3 / 4,
+    flex: 1,
     overflow: "hidden",
     borderWidth: bodyFrameDesign.borderWidth,
     borderRadius: bodyFrameDesign.cardRadius
@@ -874,16 +1003,19 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     borderWidth: 1,
     borderColor: "#171717",
-    borderRadius: 22,
+    borderRadius: 24,
     backgroundColor: "#FFFFFF"
   },
   dateLabels: {
-    width: "100%",
-    maxWidth: 520,
-    alignSelf: "center",
-    flexDirection: "row",
-    justifyContent: "space-between",
-    gap: 8
+    position: "absolute", top: 10, width: "100%", maxWidth: 520,
+    alignSelf: "center", flexDirection: "row"
+  },
+  dateSlot: { flex: 1, alignItems: "flex-start", paddingHorizontal: 10 },
+  endSlot: { alignItems: "flex-end" },
+  dateBadge: {
+    maxWidth: "100%", paddingHorizontal: 8, paddingVertical: 3,
+    borderRadius: 4, backgroundColor: "rgba(17,17,20,0.80)", color: "#FFFFFF",
+    fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"]
   },
   date: {
     flex: 1,
@@ -898,12 +1030,30 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     paddingHorizontal: 8
   },
-  footer: {
-    width: "100%",
-    borderWidth: bodyFrameDesign.borderWidth,
-    paddingTop: 10,
-    paddingHorizontal: bodyFrameDesign.horizontalPadding
+  measurementRow: {
+    width: "100%", maxWidth: 520, minHeight: 48, alignSelf: "center",
+    justifyContent: "center", alignItems: "center", paddingHorizontal: 48
   },
+  measurementAction: {
+    minHeight: 48, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8
+  },
+  measurementLabel: { fontSize: 16, fontWeight: "500", flexShrink: 1, textAlign: "center" },
+  optionsButton: {
+    position: "absolute", right: 0, width: 48, minHeight: 48,
+    alignItems: "center", justifyContent: "center"
+  },
+  recordsButton: {
+    width: "100%", maxWidth: 520, minHeight: 56, padding: 10,
+    alignSelf: "center", alignItems: "center", justifyContent: "center",
+    backgroundColor: journalAccent, borderRadius: bodyFrameDesign.buttonRadius
+  },
+  recordsLabel: { fontSize: 21, fontWeight: "700", color: colors.text, textAlign: "center" },
+  stackActions: { flexDirection: "column" },
+  segmented: {
+    borderRadius: 10, borderWidth: 1, padding: 2, gap: 0
+  },
+  segment: { minHeight: 44, borderRadius: 8 },
+  segmentLabel: { fontSize: 16, fontWeight: "600", textAlign: "center", flexShrink: 1 },
   positions: {
     width: "100%",
     maxWidth: 520,
@@ -920,7 +1070,6 @@ const styles = StyleSheet.create({
     borderRadius: bodyFrameDesign.buttonRadius
   },
   positionText: { fontSize: bodyFrameTypography.body, fontWeight: "600" },
-  emptyText: { marginTop: 24, textAlign: "center", fontSize: bodyFrameTypography.body },
   selectionActions: { flexDirection: "row", width: "100%", maxWidth: 520, alignSelf: "center", gap: 8 },
   controlText: { flexShrink: 1, textAlign: "center", fontSize: bodyFrameTypography.body, fontWeight: "600" },
   pickPhotosButton: { flex: 1, minHeight: 48, paddingHorizontal: 6, paddingVertical: 4,
@@ -929,10 +1078,12 @@ const styles = StyleSheet.create({
   modeTabs: { flexDirection: "row", gap: 8, width: "100%", maxWidth: 520, alignSelf: "center" },
   modeTab: { flex: 1, minHeight: 48, borderWidth: 1, borderRadius: 8,
     alignItems: "center", justifyContent: "center", paddingHorizontal: 4, paddingVertical: 4 },
-  sideBySide: { flexDirection: "row", gap: 8, borderWidth: 1, borderRadius: 8,
-    maxWidth: 520, width: "100%", alignSelf: "center", padding: 8, minHeight: 280 },
-  sidePhoto: { flex: 1, minWidth: 0, borderRadius: 8, padding: 4, gap: 8 },
-  sideImage: { width: "100%", aspectRatio: 3 / 4 },
+  sideBySide: {
+    flex: 1, flexDirection: "row", gap: 1, borderWidth: 1,
+    borderRadius: bodyFrameDesign.cardRadius, overflow: "hidden"
+  },
+  sidePhoto: { flex: 1, minWidth: 0 },
+  sideImage: { width: "100%", height: "100%" },
   pickerBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.62)" },
   pickerSheet: { maxHeight: "86%", minHeight: 380, borderWidth: 1,
     borderRadius: 12, paddingTop: 18, paddingHorizontal: 16, gap: 12 },

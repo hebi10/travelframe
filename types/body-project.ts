@@ -1,5 +1,5 @@
 export type ReferencePhotoMode = "first" | "latest";
-export type ProjectSaveMode = "cloud" | "local_cloud" | "local_only";
+export type ProjectSaveMode = "cloud" | "local_cloud" | "local_only" | "app_only";
 
 export type BodyProject = {
   id: string;

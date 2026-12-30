@@ -2,14 +2,9 @@ import { recordFilters, visibleProjectCards, type RecordFilter, type RecordSort 
 import { openPlans } from "@/lib/plan-navigation";
 import { AppText as Text } from "@/components/app-text";
 import { Feather } from "@expo/vector-icons";
-import {
-  Image } from "@/components/private-media-image";
-import { router,
-  useFocusEffect } from "expo-router";
-import { useCallback,
-  useMemo,
-  useRef,
-  useState } from "react";
+import { Image } from "@/components/private-media-image";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -24,10 +19,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppGuideOverlay } from "@/components/app-guide-overlay";
 import { bodyFrameDesign, bodyFrameTypography } from "@/constants/app-theme";
 import { BodyFrameProjectSwitcher } from "@/features/camera/BodyFrameProjectSwitcher";
+import { RecordPhotoJournal, RecordProjectPicker, type JournalAction } from "@/features/records/RecordPhotoJournal";
 import { useAuth } from "@/lib/auth-context";
 import {
   getBodyProjectPhotos,
-  getBodyProjectProgressSummary
+  getBodyProjectProgressSummary,
+  selectActiveBodyProject
 } from "@/lib/body-frame-camera-project";
 import {
   getBodyFrameProjectCreationLimitState,
@@ -41,12 +38,13 @@ import {
 } from "@/lib/body-project-library";
 import { permanentlyDeleteArchivedProject } from "@/lib/body-project-deletion";
 import { getUserFacingErrorMessage } from "@/lib/user-facing-error";
-import { setLastActiveProjectId } from "@/lib/body-project-preferences";
+import { getLastActiveProjectId, setLastActiveProjectId } from "@/lib/body-project-preferences";
+import { quickJournalProject } from "@/lib/quick-journal";
 import { getPhotos } from "@/lib/photo-library";
 import { initializeNewBodyProjectMeasurements } from "@/lib/body-measurement-library";
 import { getPlanEntitlements } from "@/lib/plan-entitlements";
 import { useAppAppearance } from "@/lib/app-appearance";
-import type { BodyProject, ReferencePhotoMode } from "@/types/body-project";
+import type { BodyProject } from "@/types/body-project";
 import type { PhotoItem } from "@/types/photo";
 
 const getProjectCover = (project: BodyProject, photos: PhotoItem[]) => {
@@ -78,11 +76,9 @@ const formatProjectDate = (createdAt: string) => {
     : "";
 };
 
-type CreateProjectInput = {
-  name: string;
-  targetPhotoCount: number;
-  referenceMode: ReferencePhotoMode;
-};
+type CreateProjectInput = Pick<BodyProject, "name" | "targetPhotoCount" | "referenceMode" | "saveMode">;
+type ProjectTarget = Exclude<JournalAction, "capture"> | "select";
+type QuickStart = { version: number; activate: (project: BodyProject) => Promise<void> };
 
 export default function BodyFrameRecordsScreen() {
   const insets = useSafeAreaInsets();
@@ -100,6 +96,10 @@ export default function BodyFrameRecordsScreen() {
   const [projects, setProjects] = useState<BodyProject[]>([]);
   const [archivedProjects, setArchivedProjects] = useState<BodyProject[]>([]);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [creatingFirstProject, setCreatingFirstProject] = useState(false);
+  const [viewportHeight, setViewportHeight] = useState(0);
+  const activeProject = selectActiveBodyProject(projects, activeId);
   const [filter, setFilter] = useState<RecordFilter>("all");
   const [sort, setSort] = useState<RecordSort>("recent");
   const [loadError, setLoadError] = useState(false);
@@ -107,25 +107,30 @@ export default function BodyFrameRecordsScreen() {
   const [loading, setLoading] = useState(true);
   const projectActivationInFlight = useRef(false);
   const focusVersion = useRef(0);
+  const reloadVersion = useRef(0);
   const navigationPending = useRef(false);
   const [openingProjectId, setOpeningProjectId] = useState<string | null>(null);
   const [restoringProjectId, setRestoringProjectId] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    const request = ++reloadVersion.current;
     setLoading(true);
     try {
-      const [storedProjects, storedPhotos] = await Promise.all([
+      const [storedProjects, storedPhotos, lastActiveId] = await Promise.all([
         getBodyProjects(),
-        getPhotos()
+        getPhotos(),
+        getLastActiveProjectId().catch(() => null)
       ]);
+      if (request !== reloadVersion.current) return;
+      setActiveId(lastActiveId);
       setProjects(storedProjects.filter((project) => !project.archived));
       setArchivedProjects(storedProjects.filter((project) => project.archived));
       setPhotos(storedPhotos);
       setLoadError(false);
     } catch {
-      setLoadError(true);
+      if (request === reloadVersion.current) setLoadError(true);
     } finally {
-      setLoading(false);
+      if (request === reloadVersion.current) setLoading(false);
     }
   }, []);
 
@@ -134,6 +139,7 @@ export default function BodyFrameRecordsScreen() {
       void reload();
       return () => {
         focusVersion.current += 1;
+        reloadVersion.current += 1;
         if (navigationPending.current) {
           navigationPending.current = false;
           projectActivationInFlight.current = false;
@@ -195,15 +201,31 @@ export default function BodyFrameRecordsScreen() {
     }
   };
 
-  const openProject = useCallback(async (project: BodyProject) => {
-    if (projectActivationInFlight.current) return;
+  const openProject = useCallback(async (project: BodyProject, target: ProjectTarget = "detail") => {
+    if (projectActivationInFlight.current || (project.archived && target !== "detail")) return;
     const version = focusVersion.current;
     projectActivationInFlight.current = true;
     setOpeningProjectId(project.id);
     try {
-      if (!project.archived) await setLastActiveProjectId(project.id);
-      if (focusVersion.current === version) {
-        navigationPending.current = true;
+      if (!project.archived) {
+        const stored = await getBodyProjectById(project.id);
+        if (focusVersion.current !== version) return;
+        if (!stored || stored.archived || stored.id !== project.id ||
+            await setLastActiveProjectId(project.id) !== project.id) {
+          throw new Error("프로젝트 선택 실패");
+        }
+        if (focusVersion.current !== version) return;
+        setActiveId(project.id);
+      }
+      if (target === "select") return;
+      navigationPending.current = true;
+      if (target === "import") {
+        router.push({ pathname: "/project/[id]", params: { id: project.id, importPhotos: "1" } });
+      } else if (target === "compare") {
+        router.push({ pathname: "/project/[id]/compare", params: { id: project.id } });
+      } else if (typeof target === "object") {
+        router.push({ pathname: "/photo/[id]", params: { id: target.photoId } });
+      } else {
         router.push({ pathname: "/project/[id]", params: { id: project.id } });
       }
     } catch {
@@ -282,14 +304,20 @@ export default function BodyFrameRecordsScreen() {
   };
 
   const handleCreateProject = useCallback(
-    async ({ name, targetPhotoCount, referenceMode }: CreateProjectInput) => {
+    async (input: CreateProjectInput, quickStart?: QuickStart) => {
       if (projectActivationInFlight.current) {
         throw new Error("프로젝트 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.");
       }
       projectActivationInFlight.current = true;
+      let project: BodyProject;
       try {
         const storedProjects = await getBodyProjects();
+        if (quickStart && quickStart.version !== focusVersion.current) return;
         const activeProjectCount = storedProjects.filter((project) => !project.archived).length;
+        if (quickStart && activeProjectCount > 0) {
+          await reload();
+          throw new Error("진행 중인 프로젝트가 있어요. 기록할 프로젝트를 선택해 주세요.");
+        }
         const projectLimitState = getBodyFrameProjectCreationLimitState({
           activeProjectCount,
           maxProjectCount: planEntitlements.maxProjectCount
@@ -301,24 +329,43 @@ export default function BodyFrameRecordsScreen() {
           );
         }
 
-        const project = await createBodyProject({
-          name,
-          targetPhotoCount,
-          referenceMode
-        });
+        project = await createBodyProject(input);
         await initializeNewBodyProjectMeasurements(project.id).catch(() => {
-          Alert.alert("수치 입력 설정", "프로젝트는 생성됐지만 촬영 후 수치 입력 설정을 저장하지 못했습니다. 프로젝트 설정에서 다시 활성화해 주세요.");
+          Alert.alert("수치 기록 설정", "프로젝트를 만들었지만 수치 기록 설정을 저장하지 못했어요. 프로젝트 설정에서 확인해 주세요.");
         });
-        await setLastActiveProjectId(project.id);
+        if (!quickStart) await setLastActiveProjectId(project.id);
         await reload();
       } finally {
         projectActivationInFlight.current = false;
       }
+      // Transfer the lock synchronously to the existing capture or import handler.
+      if (quickStart && quickStart.version === focusVersion.current) await quickStart.activate(project);
     },
     [planEntitlements.maxProjectCount, reload]
   );
 
-  const projectBusy = openingProjectId !== null || restoringProjectId !== null || deletingProjectId !== null;
+  const onJournalAction = async (action: JournalAction) => {
+    if (projectActivationInFlight.current) return;
+    const activate = (project: BodyProject) =>
+      action === "capture" ? startCapture(project) : openProject(project, action);
+    if (activeProject) return activate(activeProject);
+    if (action !== "capture" && action !== "import") return;
+
+    const version = focusVersion.current;
+    setCreatingFirstProject(true);
+    try {
+      await handleCreateProject(quickJournalProject, { version, activate });
+    } catch (error) {
+      if (version === focusVersion.current) {
+        Alert.alert("첫 기록", getUserFacingErrorMessage(error, "프로젝트를 만들지 못했어요. 다시 시도해 주세요."));
+      }
+    } finally {
+      setCreatingFirstProject(false);
+    }
+  };
+
+  const projectBusy = creatingFirstProject || openingProjectId !== null ||
+    restoringProjectId !== null || deletingProjectId !== null;
 
   if (loadError && !loading) {
     return (
@@ -347,19 +394,45 @@ export default function BodyFrameRecordsScreen() {
     <View style={[styles.screen, { backgroundColor: palette.background }]}>
       <ScrollView
         style={{ marginTop: insets.top }}
+        onLayout={event => setViewportHeight(event.nativeEvent.layout.height)}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
           {
-            paddingTop: Math.max(20, 28 - insets.top),
+            paddingTop: 6,
             paddingHorizontal: (outerWidth - contentWidth) / 2,
             paddingBottom: insets.bottom + 36
           }
         ]}
       >
         <View style={styles.header}>
-          <Text style={[styles.pageTitle, { color: palette.text }]}>기록</Text>
+          <Text
+            accessibilityRole="header"
+            accessibilityLabel={activeProject ? "기록" : "기록, 내 프로젝트"}
+            style={[styles.pageTitle, { color: palette.text }]}
+          >
+            기록
+          </Text>
+          {activeProject ? (
+            <RecordProjectPicker
+              activeProject={activeProject}
+              projects={projects}
+              disabled={projectBusy}
+              onSelect={project => void openProject(project, "select")}
+              onOpen={() => void openProject(activeProject)}
+            />
+          ) : null}
         </View>
+
+        <RecordPhotoJournal
+          project={activeProject}
+          photos={photos}
+          width={contentWidth}
+          viewportHeight={viewportHeight}
+          fontScale={fontScale}
+          disabled={projectBusy}
+          onAction={onJournalAction}
+        />
 
         <View style={[styles.projectsHeading, stacked && styles.headingStack]}>
           <View style={[styles.projectsHeadingIntro, stacked && styles.headingIntroStack]}>
@@ -647,7 +720,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24
   },
   header: {
-    marginBottom: 8
+    marginBottom: 8,
+    minHeight: bodyFrameDesign.primaryButtonHeight,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: bodyFrameDesign.controlGap
   },
   quickActions: {
     width: 184,

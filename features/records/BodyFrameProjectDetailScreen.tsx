@@ -85,6 +85,7 @@ import { useAuth } from "@/lib/auth-context";
 import { getPlanEntitlements } from "@/lib/plan-entitlements";
 import { getSelectedCloudBackupProjectIds } from "@/lib/cloud-backup-project-slots";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
+import { shouldOpenJournalImport } from "@/lib/quick-journal";
 import { getPausedSaveDescription, PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
 import {
   DEFAULT_PROJECT_REMINDER_MESSAGE,
@@ -512,7 +513,9 @@ function SortableProjectPhotoTile({
 }
 
 export default function BodyFrameProjectDetailScreen() {
-  const { id } = useLocalSearchParams<{ id?: string | string[] }>();
+  const { id, importPhotos } = useLocalSearchParams<{ id?: string | string[]; importPhotos?: string }>();
+  const openingPicker = useRef(false);
+  const importVisit = useRef(0);
   const projectId = Array.isArray(id) ? id[0] : id;
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -629,6 +632,7 @@ export default function BodyFrameProjectDetailScreen() {
       });
       return () => {
         focused = false;
+        importVisit.current += 1;
         projectActionRef.current = null;
       };
     }, [reload])
@@ -960,8 +964,12 @@ export default function BodyFrameProjectDetailScreen() {
   const openCamera = () => openProjectAction("camera");
   const openVideo = () => openProjectAction("video");
 
-  const importProjectPhotos = useCallback(async () => {
+  const importProjectPhotos = useCallback(async (fromJournal = false) => {
     if (!project || project.archived || isImportingPhotos) return;
+    const visit = importVisit.current;
+    const returnToJournal = () => {
+      if (fromJournal && visit === importVisit.current) router.replace("/studio");
+    };
 
     const remaining =
       planEntitlements.maxProgressPhotos === null
@@ -998,6 +1006,7 @@ export default function BodyFrameProjectDetailScreen() {
       });
 
       if (result.canceled) {
+        returnToJournal();
         return;
       }
 
@@ -1052,6 +1061,10 @@ export default function BodyFrameProjectDetailScreen() {
         }
       }
 
+      if (fromJournal && importedCount > 0 && !failedCount && !backupFailureCount) {
+        returnToJournal();
+        return;
+      }
       await reload();
 
       const details = [
@@ -1085,6 +1098,18 @@ export default function BodyFrameProjectDetailScreen() {
     subscription,
     user
   ]);
+
+  useFocusEffect(useCallback(() => {
+    if (importPhotos !== "1") {
+      openingPicker.current = false;
+      return;
+    }
+    if (openingPicker.current || isImportingPhotos ||
+        !shouldOpenJournalImport(importPhotos, projectId, project)) return;
+    openingPicker.current = true;
+    router.setParams({ importPhotos: "" });
+    void importProjectPhotos(true);
+  }, [importPhotos, importProjectPhotos, isImportingPhotos, project, projectId]));
 
   const handleProjectPhotoDrop = useCallback(
     async (fromIndex: number, toIndex: number) => {
@@ -2067,7 +2092,7 @@ export default function BodyFrameProjectDetailScreen() {
                       accessibilityHint={option.detail}
                       accessibilityState={{ selected: active, disabled: saving }}
                       style={[
-                        styles.choiceButton,
+                        styles.metricChoice,
                         {
                           borderColor: active ? modalSelectionColor : palette.line,
                           backgroundColor: active ? modalSelectionColor : palette.background
