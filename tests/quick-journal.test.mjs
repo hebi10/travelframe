@@ -69,6 +69,13 @@ test("the thinnest person guide uses the fine mask at the original scale", () =>
   assert.equal(fine[25], 6, "the guide must have an alpha channel");
 });
 
+test("the camera keeps progress and next sequence visible between saves", () => {
+  const wrapper = read("features/camera/BodyFrameCameraScreen.tsx");
+  const footer = wrapper.slice(wrapper.indexOf("footerStatus={"), wrapper.indexOf("{firstRecord &&"));
+  assert.ok(wrapper.includes('${activeSummary.photoCount} / ${activeSummary.targetPhotoCount} · 프로젝트 ${nextProjectSequence}번째 사진'));
+  assert.match(footer, /saveMessage && selectionStatus === "ready" \? \([\s\S]+?\) : \(\s*<View style=\{styles\.captureStatusRow\}>\s*<Text[^>]+>\s*\{firstPhotoHint\}/);
+});
+
 test("save review respects session changes, recovery, prompts and in-flight work", () => {
   const wrapper = read("features/camera/BodyFrameCameraScreen.tsx");
   const camera = read("features/camera/CameraScreen.tsx");

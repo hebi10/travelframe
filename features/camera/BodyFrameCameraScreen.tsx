@@ -497,10 +497,10 @@ export default function BodyFrameCameraScreen() {
     ? "촬영할 프로젝트를 다시 선택해 주세요."
     : selectionStatus === "loading" ? "촬영할 프로젝트를 확인하고 있어요." : null;
   const firstPhotoHint = selectionHint ?? captureBlockedReason ?? (
-    activeProject && activeSummary?.photoCount === 0
+    activeSummary?.photoCount === 0
       ? "첫 사진을 찍어 기준을 만들어주세요."
-      : activeProject
-        ? `프로젝트 ${nextProjectSequence}번째 사진`
+      : activeSummary
+        ? `${activeSummary.photoCount} / ${activeSummary.targetPhotoCount} · 프로젝트 ${nextProjectSequence}번째 사진`
         : "프로젝트를 먼저 만들어주세요."
   );
 
@@ -558,7 +558,7 @@ export default function BodyFrameCameraScreen() {
                 </Pressable>
               ) : null}
             </View>
-          ) : selectionHint || captureBlockedReason || !activeProject ? (
+          ) : (
             <View style={styles.captureStatusRow}>
               <Text style={styles.captureStatusText} numberOfLines={2}>
                 {firstPhotoHint}
@@ -575,7 +575,7 @@ export default function BodyFrameCameraScreen() {
                 </Pressable>
               ) : null}
             </View>
-          ) : null
+          )
         }
       />
       {firstRecord && isScreenFocused && firstRecord.projectId === activeProjectId ? (
