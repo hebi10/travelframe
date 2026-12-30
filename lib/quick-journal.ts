@@ -18,7 +18,7 @@ export const nextJournalTimer = (seconds: number) =>
 
 // Order and sequence can change after an import. Only review a persisted, matching ID.
 export function getJournalReview(
-  photos: readonly Pick<PhotoItem, "projectId" | "id">[],
+  photos: readonly Pick<PhotoItem, "projectId" | "id" | "uri" | "sequence">[],
   projectId: string | null,
   capturedId: string | null
 ) {
@@ -26,9 +26,9 @@ export function getJournalReview(
   let saved = false;
   let prior = false;
   for (const photo of photos) {
-    if (photo.projectId !== projectId) continue;
+    if (photo.projectId !== projectId || !photo.id || !photo.uri) continue;
     if (photo.id === capturedId) saved = true;
-    else prior = true;
+    else if (Number.isInteger(photo.sequence) && (photo.sequence ?? 0) > 0) prior = true;
   }
   return !saved ? null : prior ? "compare" : "first";
 }

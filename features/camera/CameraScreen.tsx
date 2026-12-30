@@ -548,10 +548,11 @@ export default function CameraScreen({
   const previewReady = cameraNativeControlsReady && cameraZoomReadySessionKeyRef.current === cameraSessionKey;
   useEffect(() => {
     setCameraStartupSlow(false);
-    if (!hasCameraPermission || !isCameraScreenFocused || appState !== "active" || previewReady) return;
+    if (!hasCameraPermission || !isCameraScreenFocused || appState !== "active" || previewReady ||
+        reviewingFirst || appGuideBlocking) return;
     const timeout = setTimeout(() => setCameraStartupSlow(true), 5_000);
     return () => clearTimeout(timeout);
-  }, [appState, cameraSessionKey, hasCameraPermission, isCameraScreenFocused, previewReady]);
+  }, [appGuideBlocking, appState, cameraSessionKey, hasCameraPermission, isCameraScreenFocused, previewReady, reviewingFirst]);
   const cameraLightAvailable = cameraFacing === "back" && Boolean(cameraDevice);
   const visibleTorchEnabled = cameraLightAvailable && torchEnabled;
   const cameraColorOverlayStyle = useMemo(
@@ -2799,7 +2800,7 @@ export default function CameraScreen({
   const frameInsetBottom = Math.max(12,
     frameTop + cameraFrame.height - cameraPreviewViewport.height + cameraPreviewBottomOffset + 52);
   const roomForGuidance = cameraFrame.height - frameInsetTop - frameInsetBottom > 164;
-  const liveGuidance = bodyFrameCameraSession.poseAlignmentEnabled && !!poseGuidance;
+  const liveGuidance = bodyFrameCameraSession.poseAlignmentEnabled ? poseGuidance : null;
   const usePersonGuide = guide === "person" && guideVisible && !hasReferenceOverlay;
   const framingHint = usePersonGuide
     ? "머리와 발 위치를 맞춰 보세요"
@@ -2917,7 +2918,7 @@ export default function CameraScreen({
           style={[
             styles.poseAlignmentBanner,
             { top: frameInsetTop },
-            liveGuidance && liveGuidance.aligned && styles.poseAlignmentBannerAligned
+            liveGuidance?.aligned && styles.poseAlignmentBannerAligned
           ]}
         >
           <Text selectable={false} style={styles.poseAlignmentText}>
@@ -4175,8 +4176,12 @@ export default function CameraScreen({
                         : "가이드 이미지 다시 표시"}
                       accessibilityHint="기준 사진을 겹쳐 보고 위치와 투명도를 조절합니다."
                     >
-                      <NativeImage source={{ uri: activeReferenceUri }} resizeMode="contain"
-                        style={styles.referenceThumbnail} accessible={false} />
+                      {hasReferenceOverlay ? (
+                        <NativeImage source={{ uri: activeReferenceUri }} resizeMode="contain"
+                          style={styles.referenceThumbnail} accessible={false} />
+                      ) : (
+                        <Feather name="eye-off" size={20} color={bodyFrameDarkColors.text} />
+                      )}
                       <Text selectable={false} style={styles.overlayQuickLabel} numberOfLines={1}>
                         {hasReferenceOverlay ? "기준 사진" : "다시 표시"}
                       </Text>

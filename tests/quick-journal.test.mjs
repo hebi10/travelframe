@@ -29,6 +29,9 @@ test("a persisted photo opens the correct result even after reordering or import
   assert.equal(review([other, shot], "q", "new"), null);
   assert.equal(review([shot, prior], null, "new"), null);
   assert.equal(review([shot, shot], "p", "new"), "first");
+  assert.equal(review([shot, { ...prior, uri: "" }], "p", "new"), "first");
+  assert.equal(review([shot, { ...prior, sequence: -1 }], "p", "new"), "first");
+  assert.equal(review([prior, { ...shot, uri: "" }], "p", "new"), null);
   assert.equal(review([shot, prior], "p", null), null);
 });
 
@@ -54,4 +57,19 @@ test("the optional person guide yields to a visible photo without disabling othe
   assert.match(read("components/camera-guide-overlay.tsx"), /person-guide\.png/);
   assert.match(read("features/camera/BodyFrameCameraScreen.tsx"),
     /if \(!\(await hasStoredAppSettings\(\)\)\) \{\s+await updateAppSettings\(\{ defaultGuide: "person"/);
+});
+
+test("save review respects session changes, recovery, prompts and in-flight work", () => {
+  const wrapper = read("features/camera/BodyFrameCameraScreen.tsx");
+  const camera = read("features/camera/CameraScreen.tsx");
+  const gate = camera.slice(camera.indexOf("const reviewReady ="), camera.indexOf("const guideOverlay ="));
+  for (const guard of ["isCameraScreenFocused", "!isPhotoSavePending", "!isCapturing",
+    "!isCameraModalOpen", "!errorMessage", "!failedCapture", "!countdown"]) {
+    assert.ok(gate.includes(guard), guard);
+  }
+  assert.ok(wrapper.includes("current.projectRevision === session.projectRevision"));
+  assert.ok(wrapper.includes("latestSavedPhotoId.current !== reviewId"));
+  assert.ok(wrapper.includes("activeCapturePrompt || projectSheetOpen || session.pendingSaveCount > 0"));
+  assert.ok(wrapper.includes("capturedId: reviewId"));
+  assert.ok(wrapper.includes("<FirstRecord photo={firstRecord}"));
 });

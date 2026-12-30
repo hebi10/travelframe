@@ -515,6 +515,7 @@ function SortableProjectPhotoTile({
 export default function BodyFrameProjectDetailScreen() {
   const { id, importPhotos } = useLocalSearchParams<{ id?: string | string[]; importPhotos?: string }>();
   const openingPicker = useRef(false);
+  const importVisit = useRef(0);
   const projectId = Array.isArray(id) ? id[0] : id;
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -631,6 +632,7 @@ export default function BodyFrameProjectDetailScreen() {
       });
       return () => {
         focused = false;
+        importVisit.current += 1;
         projectActionRef.current = null;
       };
     }, [reload])
@@ -962,8 +964,12 @@ export default function BodyFrameProjectDetailScreen() {
   const openCamera = () => openProjectAction("camera");
   const openVideo = () => openProjectAction("video");
 
-  const importProjectPhotos = useCallback(async () => {
+  const importProjectPhotos = useCallback(async (fromJournal = false) => {
     if (!project || project.archived || isImportingPhotos) return;
+    const visit = importVisit.current;
+    const returnToJournal = () => {
+      if (fromJournal && visit === importVisit.current) router.replace("/studio");
+    };
 
     const remaining =
       planEntitlements.maxProgressPhotos === null
@@ -1000,6 +1006,7 @@ export default function BodyFrameProjectDetailScreen() {
       });
 
       if (result.canceled) {
+        returnToJournal();
         return;
       }
 
@@ -1054,6 +1061,10 @@ export default function BodyFrameProjectDetailScreen() {
         }
       }
 
+      if (fromJournal && importedCount > 0 && !failedCount && !backupFailureCount) {
+        returnToJournal();
+        return;
+      }
       await reload();
 
       const details = [
@@ -1097,7 +1108,7 @@ export default function BodyFrameProjectDetailScreen() {
         !shouldOpenJournalImport(importPhotos, projectId, project)) return;
     openingPicker.current = true;
     router.setParams({ importPhotos: "" });
-    void importProjectPhotos();
+    void importProjectPhotos(true);
   }, [importPhotos, importProjectPhotos, isImportingPhotos, project, projectId]));
 
   const handleProjectPhotoDrop = useCallback(

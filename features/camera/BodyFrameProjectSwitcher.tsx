@@ -239,14 +239,16 @@ export function BodyFrameProjectSwitcher({
               </Text>
               <Feather name="chevron-down" size={compact ? 14 : 16} color="#A0A0A6" />
             </View>
-            <Text
-              numberOfLines={1}
-              style={[styles.headerStatus, compact && styles.headerStatusCompact]}
-            >
-              {activeSummary
-                ? `${activeSummary.photoCount} / ${activeSummary.targetPhotoCount} · ${formatDuration(activeSummary.durationSeconds)}초`
-                : "첫 프로젝트를 만들어주세요"}
-            </Text>
+            {!compact || !activeSummary ? (
+              <Text
+                numberOfLines={1}
+                style={[styles.headerStatus, compact && styles.headerStatusCompact]}
+              >
+                {activeSummary
+                  ? `${activeSummary.photoCount} / ${activeSummary.targetPhotoCount} · ${formatDuration(activeSummary.durationSeconds)}초`
+                  : "첫 프로젝트를 만들어주세요"}
+              </Text>
+            ) : null}
           </>
         )}
       </Pressable>
@@ -659,8 +661,8 @@ const styles = StyleSheet.create({
     fontWeight: "700"
   },
   headerTitleCompact: {
-    fontSize: 14,
-    lineHeight: 18,
+    fontSize: 17,
+    lineHeight: 23,
     textAlign: "center"
   },
   headerStatus: {

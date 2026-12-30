@@ -98,7 +98,7 @@ export function JournalWelcome({ start, finish }: {
               contentFit="contain" accessible={false} />
             <View style={styles.divider} />
             <Text style={[styles.badge, { left: 8, top: 8 }]}>11.29</Text>
-            <View style={styles.second}><Text style={styles.badge}>12.30</Text></View>
+            <Text style={[styles.badge, { left: "50%", marginLeft: 8, top: 8 }]}>12.30</Text>
             <Text style={[styles.badge, { bottom: 8, right: 8 }]}>예시</Text>
           </View>
           {scrollActions ? actions : null}
@@ -120,7 +120,6 @@ const styles = StyleSheet.create({
   divider: { position: "absolute", left: "50%", width: 1, top: 0, bottom: 0, backgroundColor: dark.background },
   badge: { position: "absolute", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 5, color: dark.text,
     fontSize: 13, fontWeight: "600", backgroundColor: "rgba(0,0,0,0.74)" },
-  second: { position: "absolute", top: 8, left: "50%", marginLeft: 8, width: "44%" },
   actions: { width: "100%", maxWidth: 520, gap: 6 },
   storage: { minHeight: 50, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10 },
   button: { flexDirection: "row", alignItems: "center", justifyContent: "center", minHeight: 52,

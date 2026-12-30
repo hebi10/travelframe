@@ -291,8 +291,11 @@ export default function BodyFrameCameraScreen() {
   ]);
 
   const handleCapturedPhotoSaved = useCallback((photo: PhotoItem) => {
-    const isCurrentProject = () =>
-      Boolean(photo.projectId) && getBodyFrameCameraSessionSnapshot().projectId === photo.projectId;
+    const isCurrentProject = () => {
+      const current = getBodyFrameCameraSessionSnapshot();
+      return Boolean(photo.projectId) && current.projectId === photo.projectId &&
+        current.projectRevision === session.projectRevision;
+    };
     if (photo.projectId && isCurrentProject()) {
       latestSavedPhotoId.current = photo.id;
       setReviewId(null);
@@ -310,7 +313,7 @@ export default function BodyFrameCameraScreen() {
         setSaveMessage("사진은 저장했습니다. 수치 정보는 사진 상세에서 입력할 수 있습니다.");
       }
     });
-  }, [reloadProjectState]);
+  }, [reloadProjectState, session.projectRevision]);
 
   const dismissCapturePrompt = useCallback((photoId: string) => {
     capturePromptQueueRef.current?.dismiss(photoId);
@@ -402,7 +405,7 @@ export default function BodyFrameCameraScreen() {
         saveMode
       });
       await initializeNewBodyProjectMeasurements(project.id).catch(() => {
-        Alert.alert("수치 입력 설정", "프로젝트는 생성됐지만 촬영 후 수치 입력 설정을 저장하지 못했습니다. 프로젝트 설정에서 다시 활성화해 주세요.");
+        Alert.alert("수치 입력 설정", "프로젝트는 생성됐지만 수치 기록 설정을 저장하지 못했어요. 프로젝트 설정에서 확인해 주세요.");
       });
       const storedPhotos = await getPhotos();
       const storedProjects = await getBodyProjects();
