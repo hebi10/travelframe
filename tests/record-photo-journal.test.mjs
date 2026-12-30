@@ -66,6 +66,13 @@ function visit(node) {
 }
 visit(ast);
 
+test("new project stays in the records header above the photo timeline", () => {
+  const header = source.slice(source.indexOf("<View style={styles.header}>"), source.indexOf("<RecordPhotoJournal"));
+  assert.match(header, /<BodyFrameProjectSwitcher\s+createOnly\b/);
+  assert.ok(header.includes("<RecordProjectPicker"));
+  assert.equal(source.match(/<BodyFrameProjectSwitcher\b/g)?.length, 1);
+});
+
 function fixture(activeProject = null) {
   const projects = activeProject ? [activeProject] : [];
   const routes = [], alerts = [], writes = [];

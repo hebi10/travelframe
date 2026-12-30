@@ -413,16 +413,33 @@ export default function BodyFrameRecordsScreen() {
           >
             기록
           </Text>
-          {activeProject ? (
-            <RecordProjectPicker
-              activeProject={activeProject}
-              projects={projects}
+          <View style={[styles.quickActions, fontScale >= 1.3 && styles.quickActionsLargeFont]}>
+            <BodyFrameProjectSwitcher
+              createOnly
               disabled={projectBusy}
-              onSelect={project => void openProject(project, "select")}
-              onOpen={() => void openProject(activeProject)}
+              compact
+              projects={projects}
+              photos={photos}
+              activeProject={null}
+              maxProgressPhotos={planEntitlements.maxProgressPhotos}
+              maxProjectCount={planEntitlements.maxProjectCount}
+              upgradePlanLabel={upgradePlanLabel}
+              onSelectProject={() => undefined}
+              onCreateProject={handleCreateProject}
+              onUpgrade={() => openPlans("records", upgradePlanLabel)}
             />
-          ) : null}
+          </View>
         </View>
+
+        {activeProject ? (
+          <RecordProjectPicker
+            activeProject={activeProject}
+            projects={projects}
+            disabled={projectBusy}
+            onSelect={project => void openProject(project, "select")}
+            onOpen={() => void openProject(activeProject)}
+          />
+        ) : null}
 
         <RecordPhotoJournal
           project={activeProject}
@@ -443,22 +460,6 @@ export default function BodyFrameRecordsScreen() {
             <Text style={[styles.projectsDescription, { color: palette.muted }]}>
               촬영한 사진으로 변화 과정을 기록하세요.
             </Text>
-          </View>
-          <View style={[styles.quickActions, fontScale >= 1.3 && styles.quickActionsLargeFont]}>
-            <BodyFrameProjectSwitcher
-              createOnly
-              disabled={projectBusy}
-              compact
-              projects={projects}
-              photos={photos}
-              activeProject={null}
-              maxProgressPhotos={planEntitlements.maxProgressPhotos}
-              maxProjectCount={planEntitlements.maxProjectCount}
-              upgradePlanLabel={upgradePlanLabel}
-              onSelectProject={() => undefined}
-              onCreateProject={handleCreateProject}
-              onUpgrade={() => openPlans("records", upgradePlanLabel)}
-            />
           </View>
         </View>
 
@@ -720,6 +721,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24
   },
   header: {
+    flexWrap: "wrap",
     marginBottom: 8,
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
@@ -729,6 +731,7 @@ const styles = StyleSheet.create({
   },
   quickActions: {
     width: 184,
+    maxWidth: "100%",
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "stretch",
