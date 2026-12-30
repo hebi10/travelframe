@@ -721,8 +721,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 24
   },
   header: {
-    flexWrap: "wrap",
     marginBottom: 8,
+    flexWrap: "wrap",
     minHeight: bodyFrameDesign.primaryButtonHeight,
     flexDirection: "row",
     alignItems: "center",
