@@ -52,7 +52,7 @@ def open_camera_settings(device):
 
 def open_camera_save_targets(device):
     open_camera_settings(device)
-    device.find_control("로컬에만", search="below")
+    device.find_control("앱 + 기기 앨범", search="below")
 
 def open_camera_guide_settings(device):
     open_camera_settings(device)
@@ -283,7 +283,7 @@ CASES = [
      ["프로젝트 이름", "목표 기록 수", "프로젝트 만들기"], open_camera_new_project),
     ("camera-settings", "촬영 설정·도구", "camera", ["촬영 도구", "촬영 옵션"], open_camera_settings),
     ("camera-settings-storage", "촬영 설정·저장 위치", "camera",
-     ["로컬 + 클라우드", "로컬에만"], open_camera_save_targets),
+     ["앱에만 저장", "앱 + 기기 앨범"], open_camera_save_targets),
     ("camera-guide-settings", "촬영 가이드 설정", "camera",
      ["가이드 설정", "가이드라인"], open_camera_guide_settings),
     ("camera-reference-adjust", "촬영 기준 사진 위치·투명도", "camera",
@@ -676,10 +676,10 @@ def main():
                 (directory / "new-project-light-large.json").write_text(
                     json.dumps(large_creation, indent=2, ensure_ascii=False), encoding="utf-8"
                 )
-                device.seed(True, font, theme_mode=theme, intro_seen=False)
+                device.seed(False, font, theme_mode=theme, intro_seen=False)
                 large_welcome = verified_capture(
                     device, directory, "onboarding-first-run-light-large", "camera",
-                    ["첫 사진을 남겨 보세요", "시작하기", "나중에 보기"]
+                    ["앱에만 저장", "첫 사진 찍기", "예전 사진 불러오기"]
                 )
                 large_welcome.update(profile=args.profile, variant=variant,
                                      label="라이트 테마 글자 150% 최초 실행")
@@ -694,10 +694,10 @@ def main():
                     record.update(profile=args.profile, variant=variant, label=label)
                     manifest["captures"].append(record)
                     (directory / f"{name}.json").write_text(json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8")
-                device.seed(True, font, theme_mode=theme, intro_seen=False)
+                device.seed(False, font, theme_mode=theme, intro_seen=False)
                 first_run = verified_capture(
                     device, directory, "onboarding-first-run", "camera",
-                    ["첫 사진을 남겨 보세요", "시작하기", "나중에 보기"]
+                    ["앱에만 저장", "첫 사진 찍기", "예전 사진 불러오기"]
                 )
                 first_run.update(profile=args.profile, variant=variant, label="최초 실행 환영 화면")
                 manifest["captures"].append(first_run)

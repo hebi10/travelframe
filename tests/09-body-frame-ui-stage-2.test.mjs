@@ -54,13 +54,16 @@ assert.ok(
 );
 assert.ok(
   cameraSource.includes("styles.overlayQuickButton") &&
-    cameraSource.includes('"다시 표시" : "투명도"'),
-  "bottom capture row should expose reference opacity instead of camera flip"
+    cameraSource.includes('onPress={reopenOverlaySetup}') &&
+    cameraSource.includes('hasReferenceOverlay ? "기준 사진" : "다시 표시"') &&
+    cameraSource.includes("기준 사진 투명도"),
+  "reference opacity and re-show must remain accessible directly from the preview"
 );
-assert.equal(
-  cameraSource.includes("styles.cameraFlipButton"),
-  false,
-  "camera facing toggle should move out of the primary bottom capture row"
+assert.ok(
+  cameraSource.includes("styles.cameraFlipButton") &&
+    cameraSource.includes("onPress={toggleCameraFacingBySwipe}") &&
+    cameraSource.includes("setShutterTimer(nextJournalTimer)"),
+  "shutter row and preview expose camera flip and timer without opening settings"
 );
 assert.ok(
   cameraStyles.includes("width: bodyFrameDesign.minTouchSize") &&

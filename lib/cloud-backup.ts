@@ -431,6 +431,7 @@ const backupBodyProjects = async (userId: string, projectId?: string) => {
   const projects = await getBodyProjects();
   for (const project of projects) {
     if (projectId && project.id !== projectId) continue;
+    if (project.saveMode === "app_only") continue;
     const { cloudResumeMode, ...data } = project;
     await setDoc(doc(firestore, "users", userId, "bodyProjects", project.id), {
       ...data,
@@ -1528,6 +1529,7 @@ export const backupProjectPhotoMetadata = async (user: User, photo: PhotoItem) =
   if (!firestore || firebaseAuth?.currentUser?.uid !== user.uid) {
     throw new Error("백업 계정이 변경되었습니다.");
   }
+  if (photo.projectId && !projectWantsCloudBackup(await getBodyProjectById(photo.projectId), true)) return;
   const snapshot = await getDoc(doc(firestore, "users", user.uid, "photoBackups", photo.id));
   const existing = snapshot.data();
   if (existing && !isPhotoBackupCurrent(photo, existing)) {
@@ -1563,7 +1565,7 @@ export const backupPhoto = async ({
     return null;
   }
   const currentProject = await getBodyProjectById(photo.projectId);
-  if (currentProject?.saveMode === "local_only") {
+  if (currentProject?.saveMode === "local_only" || currentProject?.saveMode === "app_only") {
     return null;
   }
   const selectedProjectIds = await getSelectedCloudBackupProjectIds(

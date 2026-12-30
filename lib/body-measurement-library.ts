@@ -117,7 +117,7 @@ export const initializeNewBodyProjectMeasurements = async (projectId: string) =>
     const settings = normalizeBodyMeasurementSettings({
       ...defaultBodyMeasurementSettings,
       enabled: true,
-      promptAfterCapture: true
+      promptAfterCapture: false
     });
     await localStorageAdapter.setItem(
       BODY_MEASUREMENT_SETTINGS_STORAGE_KEY,

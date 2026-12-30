@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { JournalWelcome, type JournalStart } from "@/features/camera/JournalWelcome";
 import { AppGuideCard, AppGuideNavigation } from "@/components/app-guide-card";
 import { bodyFrameDesign, bodyFrameTypography, getBodyFrameControlColors } from "@/constants/app-theme";
 import type { AppGuideTabKey } from "@/constants/app-guide-steps";
@@ -24,6 +25,7 @@ type AppGuideOverlayProps = {
   transparentBackdrop?: boolean;
   replaySignal?: number;
   autoShowFirstRun?: boolean;
+  journalStart?: JournalStart;
   onBlockingChange?: (blocking: boolean) => void;
 };
 
@@ -32,6 +34,7 @@ export function AppGuideOverlay({
   transparentBackdrop = false,
   replaySignal = 0,
   autoShowFirstRun = true,
+  journalStart,
   onBlockingChange
 }: AppGuideOverlayProps) {
   const insets = useSafeAreaInsets();
@@ -59,6 +62,9 @@ export function AppGuideOverlay({
   }
 
   const isWelcome = tabKey === "camera" && step.id === "body-frame-welcome" && replaySignal === 0;
+  if (isWelcome && journalStart) {
+    return visible ? <JournalWelcome start={journalStart} finish={skip} /> : null;
+  }
   const compactWelcome = windowHeight < 720 || fontSizeScale * systemFontScale >= 1.3;
 
   return (

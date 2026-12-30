@@ -58,10 +58,12 @@ import {
   type FlashMode
 } from "react-native-vision-camera";
 
+import { nextJournalTimer, showJournalGuide } from "@/lib/quick-journal";
+import type { JournalStart } from "@/features/camera/JournalWelcome";
 import { AppGuideOverlay } from "@/components/app-guide-overlay";
 import { CameraGuideOverlay } from "@/components/camera-guide-overlay";
 import { PhotoReferenceOverlay, type PhotoReferenceOverlayHandle } from "@/components/photo-reference-overlay";
-import { bodyFrameDarkColors, colors } from "@/constants/app-theme";
+import { bodyFrameDarkColors, colors, journalAccent } from "@/constants/app-theme";
 import { GUIDE_LABELS, GUIDE_TYPES, type GuideType } from "@/constants/camera-guides";
 import {
   CameraSettingToggleRow,
@@ -210,6 +212,10 @@ type CameraScreenProps = {
   projectCloudResumeMode?: "cloud" | "local_cloud";
   onProjectSaveModeChange?: (projectId: string, mode: ProjectSaveMode) => Promise<void>;
   onPhotoSaved?: (photo: PhotoItem) => void;
+  onReviewReady?: () => void;
+  reviewingFirst?: boolean;
+  prepareJournal?: JournalStart["prepare"];
+  checkingJournal?: boolean;
   externalModalOpen?: boolean;
   headerCenter?: ReactNode;
   footerStatus?: ReactNode;
@@ -227,6 +233,10 @@ export default function CameraScreen({
   projectCloudResumeMode,
   onProjectSaveModeChange,
   onPhotoSaved,
+  onReviewReady,
+  reviewingFirst = false,
+  prepareJournal,
+  checkingJournal = false,
   externalModalOpen = false,
   headerCenter,
   footerStatus,
@@ -430,7 +440,7 @@ export default function CameraScreen({
     focused: isCameraScreenFocused,
     ready: isCameraReady && !cameraRecoveryPending,
     authLoading: isAuthLoading,
-    modalOpen: isCameraModalOpen,
+    modalOpen: isCameraModalOpen || Boolean(onReviewReady),
     guideBlocking: appGuideBlocking,
     capturing: isCapturing,
     saving: isPhotoSavePending || Boolean(failedCapture),
@@ -529,6 +539,7 @@ export default function CameraScreen({
       : CAMERA_EXPOSURE_BIAS_MAX;
   const isCameraSessionActive =
     hasCameraPermission &&
+    !reviewingFirst && !appGuideBlocking &&
     Boolean(cameraDevice) &&
     isCameraScreenFocused &&
     appState === "active" &&
@@ -2680,6 +2691,32 @@ export default function CameraScreen({
     </View>
   ) : null;
 
+  // Device/backup work continues after the app copy. Never cover a retry notice
+  // or navigate while the user is capturing, adjusting a guide, or in another tab.
+  const reviewReady = isCameraScreenFocused && appState === "active" && !appGuideBlocking &&
+    !isCameraModalOpen && !isPhotoSavePending && !isCapturing && !countdown &&
+    !errorMessage && !failedCapture && !overlaySetupActive && !activeCameraControlPanel &&
+    !isGuidePositionAdjusting && !isGridLineControlAdjusting;
+  useEffect(() => {
+    if (reviewReady) onReviewReady?.();
+  }, [onReviewReady, reviewReady]);
+
+  const guideOverlay = (
+    <AppGuideOverlay tabKey="camera" transparentBackdrop onBlockingChange={setAppGuideBlocking}
+      journalStart={prepareJournal ? {
+        loading: checkingJournal || isAuthLoading,
+        prepare: prepareJournal,
+        open: (projectId, importPhotos) => {
+          if (importPhotos) {
+            router.push({ pathname: "/project/[id]", params: { id: projectId, importPhotos: "1" } });
+          } else if (!hasCameraPermission && canRequestCameraPermission) {
+            void requestCameraPermission();
+          }
+        }
+      } : undefined}
+    />
+  );
+
   if (!hasCameraPermission) {
     return (
       <View style={[styles.permissionScreen, { backgroundColor: palette.background }]}>
@@ -2749,9 +2786,24 @@ export default function CameraScreen({
             </Text>
           </Pressable>
         </View>
+        {guideOverlay}
       </View>
     );
   }
+
+  const showFraming = previewReady && captureTargetReady && !isCameraModalOpen &&
+    !isGuidePositionAdjusting && !isGridLineControlAdjusting && !overlaySetupActive &&
+    !activeCameraControlPanel && !countdown && !errorMessage && !failedCapture;
+  const frameTop = cameraPreviewFrameStyle.top ?? 0;
+  const frameInsetTop = Math.max(10, cameraPreviewTopOffset - frameTop);
+  const frameInsetBottom = Math.max(12,
+    frameTop + cameraFrame.height - cameraPreviewViewport.height + cameraPreviewBottomOffset + 52);
+  const roomForGuidance = cameraFrame.height - frameInsetTop - frameInsetBottom > 164;
+  const liveGuidance = bodyFrameCameraSession.poseAlignmentEnabled && !!poseGuidance;
+  const usePersonGuide = guide === "person" && guideVisible && !hasReferenceOverlay;
+  const framingHint = usePersonGuide
+    ? "머리와 발 위치를 맞춰 보세요"
+    : hasReferenceOverlay ? "기준 사진에 맞춰 서세요" : "전신이 보이게 서세요";
 
   return (
     <View style={styles.screen}>
@@ -2816,7 +2868,8 @@ export default function CameraScreen({
       >
         <CameraGuideOverlay
           guide={guide}
-          visible={guideVisible}
+          visible={showJournalGuide(guideVisible, guide, hasReferenceOverlay, isGuidePositionAdjusting)}
+          personInsets={roomForGuidance ? { top: frameInsetTop + 28, bottom: frameInsetBottom } : undefined}
           size={guideSize}
           strokeWidth={guideStrokeWidth}
           color={guideColor}
@@ -2842,17 +2895,33 @@ export default function CameraScreen({
         resetKey={overlayResetKey}
       />
 
-      {previewReady && bodyFrameCameraSession.poseAlignmentEnabled && poseGuidance ? (
+      {showFraming && roomForGuidance && (!guideVisible || guide === "person") ? (
+        <View pointerEvents="none" style={[styles.frameCorners, {
+          top: frameInsetTop + 18, bottom: frameInsetBottom + 8
+        }]}>
+          {(["0deg", "90deg", "270deg", "180deg"] as const).map((rotation, index) => (
+            <View key={rotation} style={[styles.frameCorner, {
+              left: index % 2 ? undefined : 0, right: index % 2 ? 0 : undefined,
+              top: index < 2 ? 0 : undefined, bottom: index < 2 ? undefined : 0,
+              transform: [{ rotate: rotation }]
+            }]}>
+              <View style={styles.frameHorizontal} />
+              <View style={styles.frameVertical} />
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {showFraming && roomForGuidance ? (
         <View
           pointerEvents="none"
           style={[
             styles.poseAlignmentBanner,
-            poseGuidance.aligned && styles.poseAlignmentBannerAligned
+            { top: frameInsetTop },
+            liveGuidance && liveGuidance.aligned && styles.poseAlignmentBannerAligned
           ]}
         >
           <Text selectable={false} style={styles.poseAlignmentText}>
-            {poseGuidance.aligned ? "✓ " : ""}
-            {poseGuidance.message}
+            {liveGuidance && poseGuidance ? (poseGuidance.aligned ? "✓ 위치가 맞아요" : poseGuidance.message) : framingHint}
           </Text>
         </View>
       ) : null}
@@ -3669,6 +3738,11 @@ export default function CameraScreen({
               >
                 <View style={styles.modalSection}>
                   <Text selectable={false} style={styles.modalSectionTitle}>가이드라인</Text>
+                  {guide === "person" ? (
+                    <Text style={styles.cameraSettingsSectionDetail}>
+                      머리와 발 위치만 참고하세요. 기준 사진을 겹쳐 보면 사람 윤곽은 잠시 숨겨져요.
+                    </Text>
+                  ) : null}
                   <View style={[styles.optionGrid, styles.guideTypeGrid]}>
                     {GUIDE_TYPES.map((type) => (
                       <Pressable accessibilityRole="button"
@@ -4089,6 +4163,38 @@ export default function CameraScreen({
                 </View>
               ) : null}
 
+              {activeCameraControlPanel === null && !errorMessage && !failedCapture ? (
+                <View style={styles.cameraShortcutRow} pointerEvents="box-none">
+                  {hasReferenceSource && activeReferenceUri ? (
+                    <Pressable
+                      style={styles.overlayQuickButton}
+                      onPress={reopenOverlaySetup}
+                      accessibilityRole="button"
+                      accessibilityLabel={hasReferenceOverlay
+                        ? `기준 사진 투명도 ${Math.round(overlayOpacity * 100)}퍼센트`
+                        : "가이드 이미지 다시 표시"}
+                      accessibilityHint="기준 사진을 겹쳐 보고 위치와 투명도를 조절합니다."
+                    >
+                      <NativeImage source={{ uri: activeReferenceUri }} resizeMode="contain"
+                        style={styles.referenceThumbnail} accessible={false} />
+                      <Text selectable={false} style={styles.overlayQuickLabel} numberOfLines={1}>
+                        {hasReferenceOverlay ? "기준 사진" : "다시 표시"}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  <Pressable
+                    style={styles.journalTimer}
+                    disabled={isCapturing || !!countdown}
+                    accessibilityRole="button"
+                    accessibilityLabel={`촬영 타이머 ${shutterTimer ? shutterTimer + "초" : "꺼짐"}`}
+                    accessibilityHint="누를 때마다 3초, 10초, 끄기 순서로 바뀝니다."
+                    onPress={() => setShutterTimer(nextJournalTimer)}
+                  >
+                    <Feather name="clock" size={19} color={shutterTimer ? journalAccent : bodyFrameDarkColors.text} />
+                    <Text style={styles.overlayQuickLabel}>{shutterTimer ? shutterTimer + "초" : "끔"}</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <View
                 style={[styles.cameraControlBottomTray, { paddingBottom: bottomSafePadding }]}
                 onLayout={handleCameraBottomTrayLayout}
@@ -4136,25 +4242,13 @@ export default function CameraScreen({
                     <View style={styles.shutterInner} />
                   </Pressable>
                   <Pressable
-                    disabled={!hasReferenceSource}
-                    style={[
-                      styles.overlayQuickButton,
-                      !hasReferenceSource && styles.overlayQuickButtonDisabled
-                    ]}
-                    onPress={reopenOverlaySetup}
                     accessibilityRole="button"
-                    accessibilityLabel={
-                      hasReferenceOverlay
-                        ? `기준 사진 투명도 ${Math.round(overlayOpacity * 100)}퍼센트`
-                        : hasReferenceSource ? "가이드 이미지 다시 표시" : "기준 사진 없음"
-                    }
+                    accessibilityLabel={cameraFacing === "back" ? "전면 카메라로 전환" : "후면 카메라로 전환"}
+                    style={styles.cameraFlipButton}
+                    disabled={isCapturing || !!countdown}
+                    onPress={toggleCameraFacingBySwipe}
                   >
-                    <Text selectable={false} style={styles.overlayQuickValue}>
-                      {hasReferenceOverlay ? `${Math.round(overlayOpacity * 100)}%` : "--"}
-                    </Text>
-                    <Text selectable={false} style={styles.overlayQuickLabel}>
-                      {!referenceOverlayVisible && hasReferenceSource ? "다시 표시" : "투명도"}
-                    </Text>
+                    <Feather name="refresh-cw" size={28} color={bodyFrameDarkColors.text} />
                   </Pressable>
                 </View>
               </View>
@@ -4196,7 +4290,7 @@ export default function CameraScreen({
           </Pressable>
         </View>
       ) : null}
-      <AppGuideOverlay tabKey="camera" transparentBackdrop onBlockingChange={setAppGuideBlocking} />
+      {guideOverlay}
     </View>
   );
 }

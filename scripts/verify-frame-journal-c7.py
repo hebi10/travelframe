@@ -60,8 +60,8 @@ EXPECTED_BY_VARIANT = {
 }
 ACTION_REQUIREMENTS = {
     "camera-color-panel": ("색감 조절값 초기화", "선택한 색감 슬롯에 현재 설정 저장"),
-    "onboarding-first-run": ("시작하기", "나중에 보기"),
-    "onboarding-first-run-light-large": ("시작하기", "나중에 보기"),
+    "onboarding-first-run": ("첫 사진 찍기", "예전 사진 불러오기"),
+    "onboarding-first-run-light-large": ("첫 사진 찍기", "예전 사진 불러오기"),
     "camera-permission-denied": ("기록으로 이동",)
 }
 PACKAGE = "com.haebi.photoguide"

@@ -85,6 +85,7 @@ import { useAuth } from "@/lib/auth-context";
 import { getPlanEntitlements } from "@/lib/plan-entitlements";
 import { getSelectedCloudBackupProjectIds } from "@/lib/cloud-backup-project-slots";
 import { enqueueProjectCloudSync } from "@/lib/project-cloud-sync-queue";
+import { shouldOpenJournalImport } from "@/lib/quick-journal";
 import { getPausedSaveDescription, PROJECT_SAVE_MODE_OPTIONS, isProjectCloudSaveMode } from "@/lib/project-save-policy";
 import {
   DEFAULT_PROJECT_REMINDER_MESSAGE,
@@ -512,7 +513,8 @@ function SortableProjectPhotoTile({
 }
 
 export default function BodyFrameProjectDetailScreen() {
-  const { id } = useLocalSearchParams<{ id?: string | string[] }>();
+  const { id, importPhotos } = useLocalSearchParams<{ id?: string | string[]; importPhotos?: string }>();
+  const openingPicker = useRef(false);
   const projectId = Array.isArray(id) ? id[0] : id;
   const insets = useSafeAreaInsets();
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -1085,6 +1087,18 @@ export default function BodyFrameProjectDetailScreen() {
     subscription,
     user
   ]);
+
+  useFocusEffect(useCallback(() => {
+    if (importPhotos !== "1") {
+      openingPicker.current = false;
+      return;
+    }
+    if (openingPicker.current || isImportingPhotos ||
+        !shouldOpenJournalImport(importPhotos, projectId, project)) return;
+    openingPicker.current = true;
+    router.setParams({ importPhotos: "" });
+    void importProjectPhotos();
+  }, [importPhotos, importProjectPhotos, isImportingPhotos, project, projectId]));
 
   const handleProjectPhotoDrop = useCallback(
     async (fromIndex: number, toIndex: number) => {
@@ -2067,7 +2081,7 @@ export default function BodyFrameProjectDetailScreen() {
                       accessibilityHint={option.detail}
                       accessibilityState={{ selected: active, disabled: saving }}
                       style={[
-                        styles.choiceButton,
+                        styles.metricChoice,
                         {
                           borderColor: active ? modalSelectionColor : palette.line,
                           backgroundColor: active ? modalSelectionColor : palette.background

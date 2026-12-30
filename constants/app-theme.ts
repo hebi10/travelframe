@@ -56,6 +56,8 @@ export const getBodyFrameStatusColors = (palette: { background: string }) =>
     ? bodyFrameStatusColors
     : bodyFrameDarkStatusColors;
 
+export const journalAccent = "#C1F756";
+
 export const bodyFrameDarkColors = {
   background: "#0E0E10",
   chrome: "#0E0E10",
