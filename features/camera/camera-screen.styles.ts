@@ -42,8 +42,8 @@ export const styles = StyleSheet.create({
   },
   frameCorners: { position: "absolute", left: 18, right: 18 },
   frameCorner: { position: "absolute", width: 22, height: 22 },
-  frameHorizontal: { width: 22, height: 2, backgroundColor: "rgba(255,255,255,0.9)" },
-  frameVertical: { width: 2, height: 20, backgroundColor: "rgba(255,255,255,0.9)" },
+  frameHorizontal: { width: 22, height: 1, backgroundColor: "rgba(255,255,255,0.5)" },
+  frameVertical: { width: 1, height: 21, backgroundColor: "rgba(255,255,255,0.5)" },
   poseAlignmentBanner: {
     position: "absolute",
     alignSelf: "center",

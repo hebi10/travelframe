@@ -92,7 +92,7 @@ function renderCrossGuideLines(
   ));
 }
 
-// Reuse one transparent outline for each stroke setting, without changing the captured file.
+// The default mask draws a single fine line. Heavier settings retain their original offsets.
 function personOutlineOffsets(stroke: number) {
   const radius = (stroke - 1) / 2;
   return radius ? [[0, 0], [-radius, 0], [radius, 0], [0, -radius], [0, radius]] : [[0, 0]];
@@ -290,7 +290,11 @@ export function CameraGuideOverlay({
                 height: `${safeSize <= 44 ? safeSize * 2 : 88 + (safeSize - 44) * 12 / 42}%`
               }}>
                 {personOutlineOffsets(safeStrokeWidth).map(([x, y], index) => (
-                  <Image key={index} source={require("@/assets/images/person-guide.png")}
+                  <Image
+                    key={index}
+                    source={safeStrokeWidth === 1
+                      ? require("@/assets/images/person-guide-fine.png")
+                      : require("@/assets/images/person-guide.png")}
                     accessible={false} resizeMode="contain"
                     style={[StyleSheet.absoluteFill, {
                       width: "100%", height: "100%", tintColor: color,

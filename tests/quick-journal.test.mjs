@@ -59,6 +59,16 @@ test("the optional person guide yields to a visible photo without disabling othe
     /if \(!\(await hasStoredAppSettings\(\)\)\) \{\s+await updateAppSettings\(\{ defaultGuide: "person"/);
 });
 
+test("the thinnest person guide uses the fine mask at the original scale", () => {
+  const overlay = read("components/camera-guide-overlay.tsx");
+  assert.match(overlay, /safeStrokeWidth === 1\s*\?\s*require\("@\/assets\/images\/person-guide-fine\.png"\)\s*:\s*require\("@\/assets\/images\/person-guide\.png"\)/);
+  const fine = fs.readFileSync("assets/images/person-guide-fine.png");
+  const regular = fs.readFileSync("assets/images/person-guide.png");
+  // Matching PNG canvas dimensions keep head and foot positions stable.
+  assert.deepEqual(fine.subarray(16, 24), regular.subarray(16, 24));
+  assert.equal(fine[25], 6, "the guide must have an alpha channel");
+});
+
 test("save review respects session changes, recovery, prompts and in-flight work", () => {
   const wrapper = read("features/camera/BodyFrameCameraScreen.tsx");
   const camera = read("features/camera/CameraScreen.tsx");
