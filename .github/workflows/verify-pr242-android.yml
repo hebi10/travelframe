@@ -1,0 +1,157 @@
+name: Body Frame PR 242 targeted Android checks
+on:
+  push:
+    branches: ['codex/travelframe-pr242-api30-api37-20261231']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    outputs:
+      apk: ${{ steps.digest.outputs.apk }}
+    env:
+      EXPO_NO_DOTENV: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install exact dependencies
+        run: npm ci
+      - name: Generate Android project
+        run: npm run android:prebuild:ci
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Configure standalone release host with disposable QA debugging
+        run: |
+          python3 - <<'PYQA'
+          from pathlib import Path
+          import re
+          launcher = Path('node_modules/expo-dev-launcher/android')
+          delegates = [launcher/'src/disableInRelease/java/expo/modules/devlauncher/DevLauncherPackageDelegate.kt', launcher/'src/release/java/expo/modules/devlauncher/DevLauncherPackageDelegate.kt']
+          contracts = ['createApplicationLifecycleListeners', 'createReactActivityHandlers', 'createReactNativeHostHandlers']
+          inert = next((path for path in delegates if path.exists() and all(re.search(r'fun\s+' + name + r'\([^)]*\)\s*:\s*List<[^>]+>\s*=\s*emptyList\(\)', path.read_text()) for name in contracts)), None)
+          if inert is None:
+              raise SystemExit('Installed DevLauncher has no verified inert release delegate')
+          factory = Path('node_modules/expo/android/src/main/java/expo/modules/ExpoReactHostFactory.kt')
+          if not factory.exists() or 'useDevSupport: Boolean' not in factory.read_text():
+              raise SystemExit('Installed Expo host contract does not expose useDevSupport')
+          apps = list(Path('android/app/src/main/java').rglob('MainApplication.kt'))
+          if len(apps) != 1 or 'ExpoReactHostFactory.getDefaultReactHost(' not in apps[0].read_text():
+              raise SystemExit('Generated application does not match the verified Expo55 host contract')
+          app = apps[0]
+          app.write_text(app.read_text().replace('ExpoReactHostFactory.getDefaultReactHost(', 'ExpoReactHostFactory.getDefaultReactHost(\n      useDevSupport = false,', 1))
+          gradle = Path('android/app/build.gradle')
+          gradle.write_text(gradle.read_text() + '\nandroid { buildTypes { qaRelease { initWith release; debuggable true; signingConfig signingConfigs.debug; matchingFallbacks = ["release"] } } }\n')
+          print('QA variant selects release dependency source sets, embedded JS and developer support disabled; run-as enabled only for disposable emulator seeding')
+          PYQA
+      - name: Build x86_64 native APK
+        env:
+          NODE_ENV: production
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
+        run: |
+          mkdir -p artifacts
+          set -o pipefail
+          bash android/gradlew -p android --no-daemon --build-cache --max-workers=2 --console=plain -Pexpo.devlauncher.configureInRelease=false -PreactNativeArchitectures=x86_64 :app:assembleQaRelease 2>&1 | tee artifacts/native-build.log
+          unzip -Z1 android/app/build/outputs/apk/qaRelease/app-qaRelease.apk | grep -Fx 'assets/index.android.bundle'
+      - name: Identify the APK for this targeted branch test
+        id: digest
+        run: echo "apk=$(sha256sum android/app/build/outputs/apk/qaRelease/app-qaRelease.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload standalone APK independently of captures
+        uses: actions/upload-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: android/app/build/outputs/apk/qaRelease/app-qaRelease.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  target:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: '37.0'
+            sdk: '37'
+            profile: phone-412dp
+          - api: '27'
+            sdk: '27'
+            profile: phone-360dp
+          - api: '30'
+            sdk: '30'
+            profile: tablet
+    env:
+      EXPECTED_MAIN_SHA: ${{ github.sha }}
+      EXPECTED_APK_SHA256: ${{ needs.build.outputs.apk }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: artifacts/apk
+      - name: Ensure inspection tools and KVM access
+        run: |
+          set -euo pipefail
+          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify branch APK
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Exercise export cancellation, reference opacity or project creation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.sdk == '27' && 'default' || 'google_apis' }}
+          arch: x86_64
+          profile: pixel_2
+          avd-name: pr242
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 6000M
+          force-avd-creation: true
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name pr242 --profile ${{ matrix.profile }}
+          script: >-
+            mkdir -p artifacts/checks/preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile ${{ matrix.profile }} > artifacts/checks/preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/preflight
+            && if [ "$EXPECTED_ANDROID_SDK" = '37' ]; then
+            python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/video
+            && python3 scripts/verify_ui_r05_video_qa.py --root artifacts/checks/video --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/audit --expected-sdk 37;
+            elif [ "$EXPECTED_ANDROID_SDK" = '27' ]; then
+            python3 scripts/pr242-reference.py;
+            else
+            python3 scripts/capture-android-qa.py --scenario all --profile tablet --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/tablet;
+            fi
+      - name: Verify tested source and device
+        run: |
+          jq -e --arg sdk "$EXPECTED_ANDROID_SDK" --arg sha "$GITHUB_SHA" --arg apk "$(sha256sum artifacts/apk/app-qaRelease.apk | cut -d' ' -f1)" \
+            '.status == "PASS" and (.androidDevice.sdk|tostring) == $sdk and .sourceCommit == $sha and .apkSha256 == $apk' artifacts/checks/preflight/emulator-preflight.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr242-api-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/checks
+          if-no-files-found: error
+          retention-days: 14
