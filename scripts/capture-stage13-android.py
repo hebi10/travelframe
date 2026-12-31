@@ -70,14 +70,32 @@ def open_camera_guide_settings(device):
 
 def open_camera_reference_setup(device):
     device.ready(["프로젝트 선택", "사진 촬영"])
-    labels = [
-        node.get("content-desc", "")
-        for node in qa.ET.fromstring(device.dump()).iter("node")
-        if node.get("content-desc", "").startswith("기준 사진 투명도 ")
-    ]
-    if len(set(labels)) != 1:
-        raise RuntimeError("Exactly one reference photo opacity control must be visible")
-    device.open_control(labels[0], ["기준 사진 조정", "확인"])
+    deadline = time.monotonic() + 12
+    viewport = device.viewport()
+    while True:
+        xml = device.dump()
+        matches = []
+        for node in qa.ET.fromstring(xml).iter("node"):
+            label = node.get("content-desc", "")
+            if not label.startswith("기준 사진 투명도 ") or node.get("visible-to-user") == "false":
+                continue
+            # Count the actual Android buttons. Two nodes can have the same label.
+            if node.get("clickable") != "true" or node.get("enabled") != "true":
+                continue
+            try:
+                qa.target_bounds(qa.ET.tostring(node), label, viewport=viewport)
+            except RuntimeError:
+                continue
+            matches.append(label)
+        if len(matches) == 1:
+            modal = device.open_control(matches[0], ["기준 사진 조정", "확인"])
+            qa.target_bounds(modal, "기준 사진 위치 및 투명도 설정 완료", viewport=viewport)
+            return
+        if time.monotonic() >= deadline:
+            warning = "카메라 노출을 적용하지 못했습니다" in xml
+            raise RuntimeError(f"Exactly one reference photo opacity control must be visible; "
+                               f"found {len(matches)}, exposure warning={warning}")
+        time.sleep(0.5)
 
 def open_camera_color_panel(device):
     open_camera_settings(device)

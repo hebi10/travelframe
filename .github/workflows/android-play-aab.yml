@@ -153,6 +153,9 @@ jobs:
   build:
     name: Build and verify signed AAB and installation APK
     needs: plan
+    permissions:
+      actions: read
+      contents: read
     if: needs.plan.outputs.mode == 'build' || needs.plan.outputs.mode == 'deploy'
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -230,6 +233,12 @@ jobs:
           npm run typecheck
           npm run format:check
           npm test
+      - name: Recheck exact main and latest OS QA before accessing signing material
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_SHA"
+          python3 build-tools/scripts/check_os_qa_gate.py "$SOURCE_SHA"
       - name: Match existing Play upload certificate and configure release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

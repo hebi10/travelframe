@@ -524,7 +524,8 @@ jobs:
     name: os-stage13-${{ matrix.api }}-${{ matrix.profile }}
     needs: prepare
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    # Two bounded attempts leave room to archive evidence even if teardown stalls.
+    timeout-minutes: 135
     strategy:
       fail-fast: false
       max-parallel: 16
@@ -570,6 +571,7 @@ jobs:
           python3 scripts/test_configure_android_qa_avd.py
       - name: Capture all stage13 screens for this OS and profile
         id: emu_stage13
+        timeout-minutes: 55
         continue-on-error: ${{ matrix.api == '28' || matrix.api == '29' }}
         uses: reactivecircus/android-emulator-runner@v2
         with: &emu_stage13
@@ -593,6 +595,10 @@ jobs:
             && adb shell pm list packages com.google.android.gms > artifacts/stage13/preflight/google-play-services-packages.txt
             && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13/preflight
             && python3 scripts/capture-stage13-android.py --profile ${{ matrix.profile }} --apk artifacts/apk/app-qaRelease.apk --output artifacts/stage13
+            && python3 scripts/stage13_shutdown.py record ${{ matrix.profile }}
+      - name: Distinguish capture completion from emulator shutdown (emu_stage13)
+        if: always() && steps.emu_stage13.outcome != 'skipped'
+        run: python3 scripts/stage13_shutdown.py verify ${{ matrix.profile }} ${{ steps.emu_stage13.outcome }}
       - name: Check stage13 failure before a fresh boot
         id: verify_stage13
         if: steps.emu_stage13.outcome == 'failure'
@@ -600,9 +606,14 @@ jobs:
           FAILED_SCOPE: stage13-${{ matrix.profile }}
         run: *check_emulator_failure
       - name: Repeat stage13 once on a fresh emulator
+        id: retry_stage13
+        timeout-minutes: 55
         if: steps.verify_stage13.outcome == 'success'
         uses: reactivecircus/android-emulator-runner@v2
         with: *emu_stage13
+      - name: Distinguish capture completion from emulator shutdown (retry_stage13)
+        if: always() && steps.retry_stage13.outcome != 'skipped'
+        run: python3 scripts/stage13_shutdown.py verify ${{ matrix.profile }} ${{ steps.retry_stage13.outcome }}
       - name: Preserve every screenshot, native XML and failure
         if: always()
         uses: actions/upload-artifact@v4
@@ -853,7 +864,7 @@ jobs:
               result:'FAIL', sourceSha:source, apkSha256:apkSha, nativeRunId:process.env.NATIVE_RUN_ID,
               osQaRunId:context.runId, osQaAttempt:Number(process.env.GITHUB_RUN_ATTEMPT),
               existingApi35:'The selected exact-main native QA run is the API 35 evidence.',
-              apis, profiles,
+              apis, profiles, missingArtifacts:[],
               requestedSystemImages:Object.fromEntries(apis.map(api => [api,
                 `system-images;android-${api};${api === '27' ? 'default' : 'google_apis'};x86_64`])),
               systemImageEvidenceScope:'Requested images only; see each emulator artifact for observed fingerprint and package listing.',
@@ -880,7 +891,7 @@ jobs:
               if (checkout !== source) report.problems.push('Aggregator checkout does not match exact main');
               const actualApk = crypto.createHash('sha256').update(fs.readFileSync('artifacts/apk/app-qaRelease.apk')).digest('hex');
               if (actualApk !== apkSha) report.problems.push('Aggregator APK hash differs from the native build');
-              const response = (await github.rest.actions.listJobsForWorkflowRun({...context.repo, run_id:context.runId, per_page:100, filter:'latest'})).data;
+              const response = (await github.rest.actions.listJobsForWorkflowRunAttempt({...context.repo, run_id:context.runId, attempt_number:report.osQaAttempt, per_page:100})).data;
               if (response.total_count !== 90 || response.jobs.length !== 90) report.problems.push('Expected exactly 90 jobs in the current workflow attempt');
               const ownJob = response.jobs.filter(job => job.name === 'aggregate');
               if (ownJob.length !== 1 || ownJob[0].status !== 'in_progress') report.problems.push('Current aggregate job was not uniquely identified');
@@ -903,13 +914,24 @@ jobs:
               }
               for (const name of expectedArtifacts) {
                 const found = artifactData.filter(item => item.name === name);
-                if (found.length !== 1 || found[0].expired !== false || !Number.isSafeInteger(found[0].size_in_bytes) || found[0].size_in_bytes <= 0) report.problems.push('Required uploaded artifact missing, expired, empty or duplicated: ' + name);
+                if (found.length !== 1 || found[0].expired !== false || !Number.isSafeInteger(found[0].size_in_bytes) || found[0].size_in_bytes <= 0) {
+                  report.missingArtifacts.push(name);
+                  report.problems.push('Required uploaded artifact missing, expired, empty or duplicated: ' + name);
+                }
               }
               report.requiredJobs = expectedJobs.length;
               report.requiredUploadedArtifacts = expectedArtifacts.length;
               if (report.problems.length === 0) report.result = 'PASS';
             } catch (error) {
               report.problems.push('Unable to independently confirm OS QA: ' + String(error.message || error));
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+                '## OS QA attempt ' + report.osQaAttempt + ' · ' + report.result,
+                'Partial retries are diagnostic only. Final evidence requires all 90 jobs and 89 artifacts in one attempt.',
+                'Missing or invalid artifacts identified: ' + report.missingArtifacts.length,
+                ...report.missingArtifacts.map(name => '- ' + name), ''
+              ].join('\n'));
             }
             fs.mkdirSync('artifacts/os-qa-report', {recursive:true});
             fs.writeFileSync('artifacts/os-qa-report/os-qa-summary.json', JSON.stringify(report, null, 2));
