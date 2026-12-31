@@ -1592,7 +1592,7 @@ def replace_focused_input(device,value):
                 return node.get('text','')
         return None
     # The IME and accessibility focus can arrive on different frames.
-    # Poll only before the first key event, never replay a partial edit.
+    # Wait for focus before editing. After typing, only re-read, never replay keys.
     for attempt in range(4):
         if focused_value(device.dump()) is not None: break
         if attempt < 3: time.sleep(.25)
@@ -1606,9 +1606,9 @@ def replace_focused_input(device,value):
         device.shell('input', 'text', value[start:start + 4])
     for attempt in range(3):
         actual=focused_value(device.dump())
-        if actual is None: raise RuntimeError('Expected project EditText is not focused')
-        if actual==value:return dict(inputExactlySet=True,value=value)
+        if actual is not None and actual==value:return dict(inputExactlySet=True,value=value)
         if attempt<2:time.sleep(.2)
+    if actual is None: raise RuntimeError('Expected project EditText is not focused')
     raise RuntimeError(f'Project input did not exactly match the requested synthetic name: {actual!r}')
 
 
