@@ -806,6 +806,32 @@ class CaptureHelpersTest(unittest.TestCase):
             self.assertTrue(qa.replace_focused_input(device, 'QA')['inputExactlySet'])
         self.assertEqual([c[0] for c in device.mock_calls], ['dump', 'dump', 'shell', 'shell', 'shell', 'dump'])
 
+    def test_project_focus_can_be_transiently_absent_after_typing_without_replaying_input(self):
+        initial = ('<hierarchy><node class="android.widget.EditText" content-desc="프로젝트 이름" '
+                   'focused="true" text="새 프로젝트"/></hierarchy>')
+        exact = initial.replace('새 프로젝트', 'QA')
+        unfocused = exact.replace('focused="true"', 'focused="false"')
+        wrong = exact.replace('프로젝트 이름', '목표 기록 수')
+        for snapshots, expected_reads, success in [
+            ([unfocused, unfocused, exact], 4, True),
+            ([unfocused, unfocused, unfocused], 4, False),
+            ([wrong, exact], 2, False),
+        ]:
+            with self.subTest(snapshots=snapshots), patch.object(qa.time, 'sleep'):
+                device = Mock()
+                device.dump.side_effect = [initial, *snapshots]
+                if success:
+                    self.assertTrue(qa.replace_focused_input(device, 'QA')['inputExactlySet'])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, 'not focused'):
+                        qa.replace_focused_input(device, 'QA')
+                self.assertEqual(device.dump.call_count, expected_reads)
+                self.assertEqual([c.args for c in device.shell.call_args_list], [
+                    ('input', 'keyevent', 'KEYCODE_MOVE_END'),
+                    ('input', 'keyevent', *(['KEYCODE_DEL'] * 40)),
+                    ('input', 'text', 'QA'),
+                ])
+
     def test_no_keyboard_events_without_project_focus(self):
         for field, reads in [('<node class="android.widget.EditText" focused="false"/>', 4),
                              ('<node class="android.widget.EditText" focused="true" content-desc="목표 기록 수"/>', 1)]:
