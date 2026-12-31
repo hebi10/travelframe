@@ -111,4 +111,46 @@ unset.calls[1].resolve();
 unsetSession.stop();
 await flush();
 
+const retry = makeNativeController();
+const failures = [];
+let applied = 0;
+const retrySession = createCameraExposureSession(
+  (error, value) => failures.push({ error, value }),
+  () => { applied++; }
+);
+retrySession.start(retry);
+retrySession.setExposureBias(0.5);
+retrySession.setExposureBias(0.5);
+assert.equal(retry.calls.length, 1, "duplicate pending requests are coalesced");
+retry.calls[0].reject(nativeFailure);
+await flush();
+assert.deepEqual(failures, [{ error: nativeFailure, value: 0.5 }]);
+assert.equal(applied, 0, "failure must not commit the exposure");
+retrySession.setExposureBias(0.5);
+assert.equal(retry.calls.length, 2, "the exact same value is retryable after rejection");
+retry.calls[1].resolve();
+await flush();
+retrySession.setExposureBias(0.5);
+assert.equal(retry.calls.length, 2, "confirmed values are deduplicated");
+retrySession.setExposureBias(1);
+retrySession.setExposureBias(0.5);
+assert.equal(retry.calls.length, 4, "returning to the last applied value must supersede a pending change");
+retry.calls[2].reject(staleFailure);
+retry.calls[3].resolve();
+await flush();
+assert.deepEqual(failures.at(-1), { error: staleFailure, value: undefined },
+  "stale errors remain diagnostic and must not reset the active camera");
+assert.equal(applied, 2);
+retrySession.setExposureBias(-1);
+retrySession.stop();
+retry.calls[4].resolve();
+await flush();
+assert.equal(applied, 2, "stopped cameras cannot signal success to the current screen");
+
+const screen = fs.readFileSync("features/camera/CameraScreen.tsx", "utf8");
+assert.match(screen, /if \(cameraSupportsExposureBias\) \{\s*cameraExposureSession\.start\(controller\);/);
+const exposureSetup = screen.slice(screen.indexOf("const cameraExposureSession ="), screen.indexOf("const stopCameraZoomSession ="));
+assert.ok(exposureSetup.includes("setCameraExposureBias(defaultAppSettings.cameraExposureBias)"));
+assert.ok(!exposureSetup.includes("setErrorMessage("), "optional exposure cannot hide the reference photo toolbar");
+
 console.log("ok - camera exposure waits for session start, restores across sessions and handles native promise failures");

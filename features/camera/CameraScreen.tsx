@@ -323,6 +323,7 @@ export default function CameraScreen({
   const [focusIndicatorVisible, setFocusIndicatorVisible] = useState(false);
   const [cameraFocusLocked, setCameraFocusLocked] = useState(false);
   const [cameraExposureBias, setCameraExposureBias] = useState(defaultAppSettings.cameraExposureBias);
+  const [exposureUnavailable, setExposureUnavailable] = useState(false);
   const [cameraColorTemperature, setCameraColorTemperature] = useState(defaultAppSettings.cameraColorTemperature);
   const [cameraColorTint, setCameraColorTint] = useState(defaultAppSettings.cameraColorTint);
   const [cameraBrightness, setCameraBrightness] = useState(defaultAppSettings.cameraBrightness);
@@ -396,12 +397,18 @@ export default function CameraScreen({
     }
     setErrorMessage("카메라 확대를 적용하지 못했습니다. 다시 시도해 주세요.");
   }), []);
-  const cameraExposureSession = useMemo(() => createCameraExposureSession((error) => {
+  const cameraExposureSession = useMemo(() => createCameraExposureSession((error, failedBias) => {
     if (__DEV__) {
       console.warn("[camera] exposure update failed", error);
     }
-    setErrorMessage("카메라 노출을 적용하지 못했습니다. 다시 시도해 주세요.");
-  }), []);
+    if (failedBias === undefined || failedBias !== cameraExposureBiasRef.current) return;
+    // Exposure is optional. Keep reference photo controls and capture recovery accessible.
+    setExposureUnavailable(true);
+    if (failedBias !== defaultAppSettings.cameraExposureBias) {
+      cameraExposureBiasRef.current = defaultAppSettings.cameraExposureBias;
+      setCameraExposureBias(defaultAppSettings.cameraExposureBias);
+    }
+  }, () => setExposureUnavailable(false)), []);
   const stopCameraZoomSession = useCallback(() => {
     // Both native control promises belong to the current started camera session.
     cameraZoomReadySessionKeyRef.current = null;
@@ -1037,13 +1044,15 @@ export default function CameraScreen({
     const controller = cameraRef.current?.controller;
     if (controller) {
       cameraZoomSession.start(controller);
-      cameraExposureSession.start(controller);
+      if (cameraSupportsExposureBias) {
+        cameraExposureSession.start(controller);
+      }
     }
     return () => {
       cameraZoomSession.stop();
       cameraExposureSession.stop();
     };
-  }, [cameraExposureSession, cameraNativeControlsReady, cameraSessionKey, cameraStartedRevision, cameraZoomSession]);
+  }, [cameraExposureSession, cameraNativeControlsReady, cameraSessionKey, cameraStartedRevision, cameraSupportsExposureBias, cameraZoomSession]);
 
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (nextState) => {
@@ -1242,13 +1251,14 @@ export default function CameraScreen({
       const nextBias = Math.max(cameraExposureMin, Math.min(cameraExposureMax, value));
       const nextRoundedBias = Number(nextBias.toFixed(2));
       if (cameraExposureBiasRef.current === nextRoundedBias) {
+        if (exposureUnavailable) cameraExposureSession.setExposureBias(nextRoundedBias);
         return;
       }
 
       cameraExposureBiasRef.current = nextRoundedBias;
       setCameraExposureBias(nextRoundedBias);
     },
-    [cameraExposureMax, cameraExposureMin]
+    [cameraExposureMax, cameraExposureMin, cameraExposureSession, exposureUnavailable]
   );
 
   const applyCameraColorTemperature = useCallback((value: number) => {
@@ -3118,8 +3128,10 @@ export default function CameraScreen({
                                               색감
                                             </Text>
                                           </View>
-                                          <Text selectable={false} style={styles.cameraColorHint}>
-                                            색감을 조절한 뒤 아래 버튼에서 현재 슬롯에 저장하세요.
+                                          <Text selectable={false} style={styles.cameraColorHint} accessibilityLiveRegion="polite">
+                                            {cameraSupportsExposureBias && exposureUnavailable
+                                              ? "노출을 적용하지 못했습니다. 값을 다시 조절해 주세요."
+                                              : "색감을 조절한 뒤 아래 버튼에서 현재 슬롯에 저장하세요."}
                                           </Text>
                                         </View>
                                         <Pressable
@@ -3185,17 +3197,21 @@ export default function CameraScreen({
                                       </View>
               
                                       <View style={styles.cameraColorSliderList}>
-                                        <SmoothValueSlider
-                                          compact
-                                          dark
-                                          value={cameraExposureBias}
-                                          min={cameraExposureMin}
-                                          max={cameraExposureMax}
-                                          label="노출"
-                                          formatValue={formatCameraExposureValue}
-                                          onChange={applyCameraExposureBias}
-                                          onCommit={applyCameraExposureBias}
-                                        />
+                                        {cameraSupportsExposureBias ? (
+                                          <SmoothValueSlider
+                                            compact
+                                            dark
+                                            value={cameraExposureBias}
+                                            min={cameraExposureMin}
+                                            max={cameraExposureMax}
+                                            label="노출"
+                                            formatValue={formatCameraExposureValue}
+                                            onChange={applyCameraExposureBias}
+                                            onCommit={applyCameraExposureBias}
+                                          />
+                                        ) : (
+                                          <Text style={styles.cameraColorHint}>이 카메라는 노출 조절을 지원하지 않습니다.</Text>
+                                        )}
                                         <SmoothValueSlider
                                           compact
                                           dark
