@@ -1,279 +1,176 @@
 name: Body Frame recapture verified existing APK
-
+run-name: PR 242 · Targeted Android QA
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/body-frame-device-recapture.yml'
-      - '.github/workflows/body-frame-device-qa.yml'
-      - '.github/workflows/body-frame-os-qa.yml'
-      - 'scripts/capture-android-qa.py'
-      - 'scripts/capture-stage13-android.py'
-      - 'scripts/test_capture_android_qa.py'
-      - 'scripts/test_capture_stage13_qa.py'
-      - 'scripts/verify-frame-journal-c7.py'
-      - 'scripts/test_verify_frame_journal_c7.py'
-      - 'scripts/verify_ui_r00_baseline.py'
-      - 'scripts/test_ui_r00_baseline.py'
-      - 'scripts/verify-android-qa-apk.py'
-      - 'scripts/test_verify_android_qa_apk.py'
-      - 'scripts/verify_body_frame_os_qa.py'
-      - 'scripts/test_verify_body_frame_os_qa.py'
-      - 'scripts/configure_android_qa_avd.py'
-      - 'scripts/test_configure_android_qa_avd.py'
-      - 'scripts/combine_os_qa_captures.py'
-      - 'scripts/test_combine_os_qa_captures.py'
-      - 'scripts/verify_ui_r05_video_qa.py'
-      - 'scripts/test_verify_ui_r05_video_qa.py'
-      - 'scripts/verify_android10_album.py'
-      - 'scripts/test_verify_android10_album.py'
-      - 'scripts/android-qa-apk-selection.json'
-      - 'tests/android-qa/BodyFrameQaHierarchy.java'
   workflow_dispatch:
     inputs:
-      apk_run_id:
-        description: Successful APK build run ID in this repository
+      reviewed_pr_sha:
+        description: Exact reviewed head of PR 242
         required: true
         type: string
-      apk_sha256:
-        description: SHA256 of the exact reviewed APK to capture
-        required: true
-        type: string
-
-      capture_scenario:
-        description: Native capture scope
-        required: false
-        type: choice
-        default: all
-        options:
-          - all
-          - keyboard
-          - project-capture
-          - video
-          - visual
-          - stage13
-      api_level:
-        description: Android emulator API level (26–37)
-        required: false
-        type: choice
-        default: '35'
-        options:
-          - '26'
-          - '27'
-          - '28'
-          - '29'
-          - '30'
-          - '31'
-          - '32'
-          - '33'
-          - '34'
-          - '35'
-          - '36'
-          - '37'
-      capture_profile:
-        description: Native device or a single visual QA display profile
-        required: false
-        type: choice
-        default: all
-        options:
-          - all
-          - mobile
-          - tablet
-          - phone-360dp
-          - phone-412dp
-          - tablet-600dp
-          - tablet-750dp
 
 permissions:
   contents: read
-  actions: read
-
-concurrency:
-  group: body-frame-native-recapture-${{ github.event.pull_request.number || format('{0}-{1}-{2}-{3}', github.ref, inputs.api_level || '35', inputs.capture_scenario || 'all', inputs.capture_profile || 'all') }}
-  cancel-in-progress: true
 
 jobs:
-  verify-capture-helpers:
-    if: github.event_name == 'pull_request'
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 75
+    outputs:
+      apk: ${{ steps.digest.outputs.apk }}
+    env:
+      EXPO_NO_DOTENV: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Require the reviewed PR and the isolated GitHub-hosted QA branch
+        env:
+          REVIEWED_PR: ${{ inputs.reviewed_pr_sha }}
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = hebi10/travelframe
+          test "$GITHUB_REF" = refs/heads/codex/travelframe-pr242-manual-qa-20261231
+          test "$REVIEWED_PR" = 6ac42fbf93dae4afff5594f028716f511904c599
+          test "$(git rev-parse HEAD^)" = "$REVIEWED_PR"
+          changed="$(git diff --name-only HEAD^ HEAD)"
+          test "$changed" = "$(printf '%s\n' '.github/workflows/body-frame-device-recapture.yml' 'scripts/pr242-reference.py')"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Ensure JPEG inspection tools for host tests
+          cache: npm
+      - name: Install exact dependencies
+        run: npm ci
+      - name: Generate Android project
+        run: npm run android:prebuild:ci
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Configure standalone release host with disposable QA debugging
         run: |
-          if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
-          fi
-      - name: Verify capture helpers
+          python3 - <<'PYQA'
+          from pathlib import Path
+          import re
+          launcher = Path('node_modules/expo-dev-launcher/android')
+          delegates = [launcher/'src/disableInRelease/java/expo/modules/devlauncher/DevLauncherPackageDelegate.kt', launcher/'src/release/java/expo/modules/devlauncher/DevLauncherPackageDelegate.kt']
+          contracts = ['createApplicationLifecycleListeners', 'createReactActivityHandlers', 'createReactNativeHostHandlers']
+          inert = next((path for path in delegates if path.exists() and all(re.search(r'fun\s+' + name + r'\([^)]*\)\s*:\s*List<[^>]+>\s*=\s*emptyList\(\)', path.read_text()) for name in contracts)), None)
+          if inert is None:
+              raise SystemExit('Installed DevLauncher has no verified inert release delegate')
+          factory = Path('node_modules/expo/android/src/main/java/expo/modules/ExpoReactHostFactory.kt')
+          if not factory.exists() or 'useDevSupport: Boolean' not in factory.read_text():
+              raise SystemExit('Installed Expo host contract does not expose useDevSupport')
+          apps = list(Path('android/app/src/main/java').rglob('MainApplication.kt'))
+          if len(apps) != 1 or 'ExpoReactHostFactory.getDefaultReactHost(' not in apps[0].read_text():
+              raise SystemExit('Generated application does not match the verified Expo55 host contract')
+          app = apps[0]
+          app.write_text(app.read_text().replace('ExpoReactHostFactory.getDefaultReactHost(', 'ExpoReactHostFactory.getDefaultReactHost(\n      useDevSupport = false,', 1))
+          gradle = Path('android/app/build.gradle')
+          gradle.write_text(gradle.read_text() + '\nandroid { buildTypes { qaRelease { initWith release; debuggable true; signingConfig signingConfigs.debug; matchingFallbacks = ["release"] } } }\n')
+          print('QA variant selects release dependency source sets, embedded JS and developer support disabled; run-as enabled only for disposable emulator seeding')
+          PYQA
+      - name: Build x86_64 native APK
+        env:
+          NODE_ENV: production
+          CMAKE_BUILD_PARALLEL_LEVEL: '2'
         run: |
-          python3 scripts/test_capture_android_qa.py
-          python3 scripts/test_capture_stage13_qa.py
-          python3 scripts/test_verify_android_qa_apk.py
-          python3 scripts/test_verify_frame_journal_c7.py
-          python3 scripts/test_ui_r00_baseline.py
-          python3 scripts/test_verify_body_frame_os_qa.py
-          python3 scripts/test_configure_android_qa_avd.py
-          python3 scripts/test_combine_os_qa_captures.py
-          python3 scripts/test_verify_ui_r05_video_qa.py
-          python3 scripts/test_verify_android10_album.py
-  capture-existing-apk:
-    if: github.event_name == 'workflow_dispatch'
+          mkdir -p artifacts
+          set -o pipefail
+          bash android/gradlew -p android --no-daemon --build-cache --max-workers=2 --console=plain -Pexpo.devlauncher.configureInRelease=false -PreactNativeArchitectures=x86_64 :app:assembleQaRelease 2>&1 | tee artifacts/native-build.log
+          unzip -Z1 android/app/build/outputs/apk/qaRelease/app-qaRelease.apk | grep -Fx 'assets/index.android.bundle'
+      - name: Identify the APK for this targeted branch test
+        id: digest
+        run: echo "apk=$(sha256sum android/app/build/outputs/apk/qaRelease/app-qaRelease.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload standalone APK independently of captures
+        uses: actions/upload-artifact@v4
+        with:
+          name: body-frame-native-qa-apk
+          path: android/app/build/outputs/apk/qaRelease/app-qaRelease.apk
+          if-no-files-found: error
+          retention-days: 3
+
+  target:
+    needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: '37.0'
+            sdk: '37'
+            profile: phone-412dp
+          - api: '27'
+            sdk: '27'
+            profile: phone-360dp
+          - api: '30'
+            sdk: '30'
+            profile: tablet
+    env:
+      EXPECTED_MAIN_SHA: ${{ github.sha }}
+      EXPECTED_APK_SHA256: ${{ needs.build.outputs.apk }}
+      EXPECTED_ANDROID_SDK: ${{ matrix.sdk }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
-      - name: Resolve authenticated selected build and its actual checkout
-        id: selected
-        uses: actions/github-script@v7
-        env:
-          APK_RUN_ID: ${{ inputs.apk_run_id }}
-          APK_SHA256: ${{ inputs.apk_sha256 }}
-          CAPTURE_SCENARIO: ${{ inputs.capture_scenario }}
-          CAPTURE_API_LEVEL: ${{ inputs.api_level }}
-          CAPTURE_PROFILE: ${{ inputs.capture_profile }}
-        with:
-          script: |
-            const fs = require('fs');
-            let selection = {apk_run_id:process.env.APK_RUN_ID,apk_sha256:process.env.APK_SHA256,capture_scenario:process.env.CAPTURE_SCENARIO || 'all'};
-            if (!selection.apk_run_id) {
-              const path = 'scripts/android-qa-apk-selection.json';
-              if (!fs.existsSync(path)) throw new Error('An explicit reviewed APK selection JSON is required for PR recapture; there is no latest-build fallback');
-              selection = JSON.parse(fs.readFileSync(path,'utf8'));
-            }
-            const captureScenario = selection.capture_scenario ?? 'all';
-            if (!['all','keyboard','project-capture','video','visual','stage13'].includes(captureScenario)) throw new Error('Invalid capture scenario');
-            core.setOutput('capture_scenario',captureScenario);
-            const captureProfile = process.env.CAPTURE_PROFILE || 'all';
-            const allowedProfiles = ['visual','stage13'].includes(captureScenario)
-              ? ['phone-360dp','phone-412dp','tablet-600dp','tablet-750dp']
-              : captureScenario === 'all' ? ['all','mobile','tablet'] : ['all'];
-            if (!allowedProfiles.includes(captureProfile)) {
-              throw new Error('Invalid single profile for the selected QA scenario');
-            }
-            core.setOutput('capture_profile',captureProfile);
-            const apiLevel = process.env.CAPTURE_API_LEVEL ?? '35';
-            if (!/^(?:2[6-9]|3[0-7])$/.test(apiLevel)) throw new Error('Invalid Android API level; expected 26 through 37');
-            core.setOutput('api_level',apiLevel);
-            const sdkPackageLevel = apiLevel === '37' ? '37.0' : apiLevel;
-            core.setOutput('platform_api_level',sdkPackageLevel);
-            core.setOutput('system_image_api_level',sdkPackageLevel);
-            core.setOutput('system_image_target',apiLevel === '27' ? 'default' : 'google_apis');
-            const runId = Number(selection.apk_run_id);
-            if (!/^[a-fA-F0-9]{64}$/.test(selection.apk_sha256 || '')) throw new Error('Explicit reviewed APK SHA256 is required');
-            core.setOutput('run_id',String(runId));
-            core.setOutput('apk_sha256',selection.apk_sha256.toLowerCase());
-            if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error('Invalid selected APK run ID');
-            const run = (await github.rest.actions.getWorkflowRun({...context.repo,run_id:runId})).data;
-            if (run.repository.full_name !== `${context.repo.owner}/${context.repo.repo}`) throw new Error('Selected run is outside this repository');
-            const jobs = (await github.rest.actions.listJobsForWorkflowRun({...context.repo,run_id:runId})).data.jobs;
-            const build = jobs.find(job => job.name === 'build-apk' && job.conclusion === 'success');
-            if (!build) throw new Error('Selected run has no successful native APK build job');
-            const response = await github.rest.actions.downloadJobLogsForWorkflowRun({...context.repo,job_id:build.id});
-            const logs = typeof response.data === 'string' ? response.data : Buffer.from(response.data).toString('utf8');
-            const checkout = logs.match(/git log -1 --format=%H[^\n]*\n[^\n]*?\b([a-f0-9]{40})\b/);
-            if (!checkout) throw new Error('Cannot prove the actual checkout SHA from the successful build checkout log');
-            fs.mkdirSync('artifacts/native-qa',{recursive:true});
-            fs.writeFileSync('artifacts/selected-run.json',JSON.stringify({repository:run.repository.full_name,runId,runUrl:run.html_url,headSha:run.head_sha,checkoutSha:checkout[1],buildJobId:build.id,buildConclusion:build.conclusion},null,2));
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: body-frame-native-qa-apk
           path: artifacts/apk
-          run-id: ${{ steps.selected.outputs.run_id }}
-          github-token: ${{ github.token }}
-      - name: Verify exact APK hash and unchanged client/build inputs
-        env:
-          EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}
+      - name: Ensure inspection tools and KVM access
         run: |
-          selected="$(python3 -c 'import json;print(json.load(open("artifacts/selected-run.json"))["checkoutSha"])')"
-          git cat-file -e "$selected" || git fetch origin "$selected" --depth=1
-          python3 scripts/verify-android-qa-apk.py --run-metadata artifacts/selected-run.json --apk artifacts/apk/app-qaRelease.apk --expected-sha256 "$EXPECTED_APK_SHA256" --output artifacts/native-qa/apk-trust-manifest.json
-      - name: Ensure host image/video inspection tools
-        run: |
+          set -euo pipefail
           if ! command -v ffprobe >/dev/null || ! command -v ffmpeg >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y ffmpeg
+            timeout 150s sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+            timeout 600s sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y --no-install-recommends ffmpeg
           fi
-      - name: Verify capture helpers
-        run: |
-          python3 scripts/test_capture_android_qa.py
-          python3 scripts/test_capture_stage13_qa.py
-          python3 scripts/test_ui_r00_baseline.py
-          python3 scripts/test_verify_android_qa_apk.py
-          python3 scripts/test_configure_android_qa_avd.py
-      - name: Enable KVM access
-        run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      - name: Record requested SDK and system image
-        env:
-          EXPECTED_ANDROID_API: ${{ steps.selected.outputs.api_level }}
-          PLATFORM_API_LEVEL: ${{ steps.selected.outputs.platform_api_level }}
-          SYSTEM_IMAGE_API_LEVEL: ${{ steps.selected.outputs.system_image_api_level }}
-          SYSTEM_IMAGE_TARGET: ${{ steps.selected.outputs.system_image_target }}
+      - name: Verify branch APK
         run: |
-          mkdir -p artifacts/native-qa
-          printf 'expected_runtime_sdk=%s\nplatform=android-%s\nrequested_system_image=system-images;android-%s;%s;x86_64\ncoverage_limit=Google Play services functionality is not established by image choice or package presence.\n' "$EXPECTED_ANDROID_API" "$PLATFORM_API_LEVEL" "$SYSTEM_IMAGE_API_LEVEL" "$SYSTEM_IMAGE_TARGET" > artifacts/native-qa/emulator-request.txt
-      - name: Capture native mobile/tablet (${{ steps.selected.outputs.capture_scenario }})
-        id: emulator
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '%s  %s\n' "$EXPECTED_APK_SHA256" artifacts/apk/app-qaRelease.apk | sha256sum --check -
+      - name: Exercise export cancellation, reference opacity or project creation
         uses: reactivecircus/android-emulator-runner@v2
-        env:
-          CAPTURE_SCENARIO: ${{ steps.selected.outputs.capture_scenario }}
-          CAPTURE_PROFILE: ${{ steps.selected.outputs.capture_profile }}
-          EXPECTED_ANDROID_API: ${{ steps.selected.outputs.api_level }}
-          EXPECTED_ANDROID_SDK: ${{ steps.selected.outputs.api_level }}
-          EXPECTED_MAIN_SHA: ${{ github.sha }}
-          EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}
         with:
-          api-level: ${{ steps.selected.outputs.platform_api_level }}
-          system-image-api-level: ${{ steps.selected.outputs.system_image_api_level }}
-          target: ${{ steps.selected.outputs.system_image_target }}
+          api-level: ${{ matrix.api }}
+          system-image-api-level: ${{ matrix.api }}
+          target: ${{ matrix.sdk == '27' && 'default' || 'google_apis' }}
           arch: x86_64
           profile: pixel_2
-          avd-name: qa-recapture
+          avd-name: pr242
           ram-size: 3072M
           heap-size: 512M
           disk-size: 6000M
+          force-avd-creation: true
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back emulated -camera-front none
-          pre-emulator-launch-script: >-
-            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile mobile; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile phone-412dp; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --avd-name qa-recapture --profile "$CAPTURE_PROFILE"; fi
-          script: |
-            adb shell getprop ro.build.version.sdk | tr -d '\r\n' > artifacts/native-qa/device-api-observed.txt
-            test "$(cat artifacts/native-qa/device-api-observed.txt)" = "$EXPECTED_ANDROID_API" || { echo 'Android runtime SDK does not match the requested API'; exit 1; }
-            if [ "$CAPTURE_SCENARIO" = 'project-capture' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile mobile > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile phone-412dp > artifacts/native-qa/display-preflight.json; elif [ "$CAPTURE_PROFILE" != 'all' ]; then python3 scripts/configure_android_qa_avd.py --verify-device --profile "$CAPTURE_PROFILE" > artifacts/native-qa/display-preflight.json; fi
-            adb shell getprop ro.build.fingerprint > artifacts/native-qa/device-fingerprint.txt && grep -q '[^[:space:]]' artifacts/native-qa/device-fingerprint.txt && adb shell pm list packages com.google.android.gms > artifacts/native-qa/google-play-services-packages.txt
-            if [ "$CAPTURE_SCENARIO" = 'stage13' ]; then python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-stage13-android.py --profile "$CAPTURE_PROFILE" --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/stage13; elif [ "$CAPTURE_SCENARIO" = 'video' ]; then python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video; else if [ "$CAPTURE_PROFILE" != 'all' ]; then set -- --profile "$CAPTURE_PROFILE"; else set --; fi; python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/preflight && python3 scripts/capture-android-qa.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa --trust-manifest artifacts/native-qa/apk-trust-manifest.json --scenario "$CAPTURE_SCENARIO" "$@"; fi
-            if [ "$CAPTURE_SCENARIO" = 'video' ] && [ "$EXPECTED_ANDROID_SDK" = '29' ]; then python3 scripts/verify_android10_album.py --root artifacts/native-qa/video --output artifacts/native-qa/album-check.json; fi
-      - name: Independently audit the Android 10 video and published copy
-        if: steps.selected.outputs.capture_scenario == 'video' && steps.selected.outputs.api_level == '29'
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back emulated -camera-front none
+          pre-emulator-launch-script: python3 scripts/configure_android_qa_avd.py --avd-name pr242 --profile ${{ matrix.profile }}
+          script: >-
+            mkdir -p artifacts/checks/preflight
+            && python3 scripts/configure_android_qa_avd.py --verify-device --profile ${{ matrix.profile }} > artifacts/checks/preflight/display-preflight.json
+            && python3 scripts/capture-stage13-android.py --preflight --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/preflight
+            && if [ "$EXPECTED_ANDROID_SDK" = '37' ]; then
+            python3 scripts/run_ui_r05_native_video.py --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/video
+            && python3 scripts/verify_ui_r05_video_qa.py --root artifacts/checks/video --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/audit --expected-sdk 37;
+            elif [ "$EXPECTED_ANDROID_SDK" = '27' ]; then
+            python3 scripts/pr242-reference.py;
+            else
+            python3 scripts/capture-android-qa.py --scenario all --profile tablet --apk artifacts/apk/app-qaRelease.apk --output artifacts/checks/tablet;
+            fi
+      - name: Verify tested source and device
         run: |
-          test -s artifacts/native-qa/album-check.json
-          python3 scripts/verify_ui_r05_video_qa.py --root artifacts/native-qa/video --apk artifacts/apk/app-qaRelease.apk --output artifacts/native-qa/video-audit --expected-sdk 29
-      - name: Independently audit the selected visual profile
-        if: steps.selected.outputs.capture_scenario == 'visual'
-        env:
-          EXPECTED_ANDROID_SDK: ${{ steps.selected.outputs.api_level }}
-          EXPECTED_APK_SHA256: ${{ steps.selected.outputs.apk_sha256 }}
-          CAPTURE_PROFILE: ${{ steps.selected.outputs.capture_profile }}
-        run: python3 scripts/verify_body_frame_os_qa.py single-visual --stage6 artifacts/native-qa --profile "$CAPTURE_PROFILE" --expected-sdk "$EXPECTED_ANDROID_SDK" --apk-sha "$EXPECTED_APK_SHA256" --output artifacts/native-qa/single-visual-audit.json
-      - name: Record emulator outcome
-        if: always() && steps.selected.outcome == 'success'
-        env:
-          EMULATOR_OUTCOME: ${{ steps.emulator.outcome }}
-        run: |
-          mkdir -p artifacts/native-qa
-          printf 'emulator_step_outcome=%s\n' "$EMULATOR_OUTCOME" > artifacts/native-qa/emulator-outcome.txt
-      - name: Upload capture and strict trust evidence
+          jq -e --arg sdk "$EXPECTED_ANDROID_SDK" --arg sha "$GITHUB_SHA" --arg apk "$(sha256sum artifacts/apk/app-qaRelease.apk | cut -d' ' -f1)" \
+            '.status == "PASS" and (.androidDevice.sdk|tostring) == $sdk and .sourceCommit == $sha and .apkSha256 == $apk' artifacts/checks/preflight/emulator-preflight.json
+      - uses: actions/upload-artifact@v4
         if: always()
-        uses: actions/upload-artifact@v4
         with:
-          name: body-frame-native-recapture-${{ github.run_id }}
-          path: artifacts/
-          if-no-files-found: warn
+          name: pr242-api-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/checks
+          if-no-files-found: error
           retention-days: 14
