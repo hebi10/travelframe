@@ -110,7 +110,17 @@ test("OS QA selects the official default image only for API 27 and records each 
     for (const [index, scope] of scopeNames.entries()) {
       const first = boots[index * 2];
       const position = steps.indexOf(first);
-      const [guard, retry] = steps.slice(position + 1, position + 3);
+      const guardIndex = position + (job === "stage13" ? 2 : 1);
+      const [guard, retry] = steps.slice(guardIndex, guardIndex + 2);
+      if (job === "stage13") {
+        for (const boot of [first, retry]) {
+          const shutdown = steps[steps.indexOf(boot) + 1];
+          assert.ok(boot.with.script.trimEnd().endsWith("&& python3 scripts/stage13_shutdown.py record ${{ matrix.profile }}"));
+          assert.equal(shutdown.if, `always() && steps.${boot.id}.outcome != 'skipped'`);
+          assert.equal(shutdown.run, "python3 scripts/stage13_shutdown.py verify ${{ matrix.profile }} ${{ steps." + boot.id + ".outcome }}");
+          assert.equal(shutdown["continue-on-error"], undefined);
+        }
+      }
       assert.equal(first.if, undefined);
       assert.equal(first["continue-on-error"], job === "stage13"
         ? "${{ matrix.api == '28' || matrix.api == '29' }}" : "${{ matrix.api == '29' }}");
