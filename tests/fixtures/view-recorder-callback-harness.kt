@@ -22,7 +22,16 @@ private class MediaCodec {
     const val BUFFER_FLAG_END_OF_STREAM = 4
   }
   class CodecException : IllegalStateException("codec failure")
-  class BufferInfo(val size: Int = 0, val flags: Int = 0)
+  class BufferInfo(var size: Int = 0, var flags: Int = 0) {
+    var offset = 0
+    var presentationTimeUs = 0L
+    fun set(offset: Int, size: Int, time: Long, flags: Int) {
+      this.offset = offset
+      this.size = size
+      presentationTimeUs = time
+      this.flags = flags
+    }
+  }
   abstract class Callback {
     abstract fun onInputBufferAvailable(codec: MediaCodec, index: Int)
     abstract fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: BufferInfo)
@@ -50,25 +59,34 @@ private class MediaCodec {
   fun release() { stopped = true }
 }
 
-private class MuxerState {
-  var started = true
-  var stopped = false
+private class MediaMuxer(private val codec: MediaCodec) {
+  var started = false
   var writes = 0
   var formats = 0
+  var releases = 0
+  var closedBeforeCodec = false
   var gate: Gate? = null
-  fun writeOrBuffer(buf: ByteBuffer, info: MediaCodec.BufferInfo, isAudio: Boolean) {
-    check(buf.capacity() == 4 && info.size == 4 && !isAudio)
+  fun writeSampleData(track: Int, buf: ByteBuffer, info: MediaCodec.BufferInfo) {
+    check(buf.capacity() == 4 && info.size == 4 && track == 0 && started)
     writes++
     gate?.visit("write")
-    check(!stopped) { "muxer write during stop" }
+    check(!codec.stopped && releases == 0) { "Output freed during MP4 write" }
   }
-  fun registerTrack(format: MediaFormat, isAudio: Boolean) {
-    check(!isAudio)
+  fun addTrack(format: MediaFormat): Int {
     formats++
     gate?.visit("format")
-    check(!stopped) { "muxer format during stop" }
+    check(releases == 0) { "Track added after release" }
+    return 0
+  }
+  fun start() { started = true }
+  fun stop() { started = false }
+  fun release() {
+    releases++
+    closedBeforeCodec = !started && !codec.stopped
   }
 }
+
+__RECORDER_MUXER_STATE__
 
 private class Resource {
   fun release() {}
@@ -77,10 +95,6 @@ private class Resource {
   fun quitSafely() {}
 }
 private class Handler { fun post(action: () -> Unit) { action() } }
-private class Muxer(private val state: MuxerState) {
-  fun stop() { state.stopped = true }
-  fun release() { state.stopped = true }
-}
 private class EncoderSession(
   val codecStopped: AtomicBoolean,
   val encoder: MediaCodec,
@@ -90,7 +104,7 @@ private class EncoderSession(
   val audioEncoder: MediaCodec? = null
   val eglHandler = Handler()
   val egl = Resource()
-  val muxer = Muxer(muxerState)
+  val muxer = muxerState.muxer
   val inputSurface = Resource()
   val bitmap = Resource()
   val callbackThread = Resource()
@@ -101,16 +115,19 @@ private object Log {
   fun e(tag: String, message: String, error: Throwable) {}
 }
 
-private class RecorderHarness {
+private class RecorderHarness(started: Boolean = true) {
   val TAG = "fixture"
   val sessionId = "fixture"
   val codecStopped = AtomicBoolean(false)
   val codec = MediaCodec()
-  val muxerState = MuxerState()
+  val muxer = MediaMuxer(codec)
+  val muxerState = MuxerState(muxer, 1)
   val eosLatch = CountDownLatch(1)
   var codecError: MediaCodec.CodecException? = null
   val session = EncoderSession(codecStopped, codec, muxerState)
   val callback = __RECORDER_CALLBACK__
+
+  init { if (started) format() }
 
   __RELEASE_SESSION__
 
@@ -129,14 +146,17 @@ private fun expectFailure(expected: Throwable, block: () -> Unit) {
 fun main() {
   RecorderHarness().apply {
     output()
-    check(codec.reads == 1 && codec.releases == 1 && muxerState.writes == 1)
+    check(codec.reads == 1 && codec.releases == 1 && muxer.writes == 1)
     check(eosLatch.count == 1L)
-    format()
-    check(muxerState.formats == 1)
+    check(muxer.formats == 1)
+    stop()
+    check(muxer.closedBeforeCodec && codec.stopped) { "Codec freed before MP4 writer finished" }
+    muxerState.writeOrBuffer(ByteBuffer.allocate(4), MediaCodec.BufferInfo(4), false)
+    check(muxer.writes == 1 && muxer.releases == 1)
   }
   RecorderHarness().apply {
     output(MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
-    check(codec.reads == 0 && codec.releases == 1 && muxerState.writes == 0)
+    check(codec.reads == 0 && codec.releases == 1 && muxer.writes == 0)
   }
   RecorderHarness().apply {
     output(MediaCodec.BUFFER_FLAG_END_OF_STREAM, 0)
@@ -148,22 +168,22 @@ fun main() {
     check(codecError === error && eosLatch.count == 0L)
   }
   for (phase in listOf("read", "release", "write", "format")) {
-    RecorderHarness().apply {
+    RecorderHarness(started = phase != "format").apply {
       val error = IllegalStateException("active failure")
       val gate = Gate(phase, error)
       gate.resume.countDown()
       codec.gate = gate
-      muxerState.gate = gate
+      muxer.gate = gate
       expectFailure(error) { if (phase == "format") format() else output() }
     }
   }
   for (phase in listOf("release", "read", "write", "format")) {
     for (codecFailure in listOf(false, true)) {
-      val recorder = RecorderHarness()
+      val recorder = RecorderHarness(started = phase != "format")
       val error = if (codecFailure) MediaCodec.CodecException() else null
       val gate = Gate(phase, error)
       recorder.codec.gate = gate
-      recorder.muxerState.gate = gate
+      recorder.muxer.gate = gate
       val failure = AtomicReference<Throwable?>()
       val callbackThread = Thread {
         try {
@@ -172,21 +192,38 @@ fun main() {
       }
       callbackThread.start()
       check(gate.entered.await(5, TimeUnit.SECONDS)) { "Callback did not reach $phase" }
-      recorder.stop()
-      gate.resume.countDown()
+      if (phase == "write" || phase == "format") {
+        val teardown = Thread { recorder.stop() }
+        teardown.start()
+        try {
+          val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+          while (teardown.isAlive && teardown.state != Thread.State.BLOCKED && System.nanoTime() < deadline) {
+            Thread.sleep(1)
+          }
+          check(teardown.state == Thread.State.BLOCKED && !recorder.codec.stopped && recorder.muxer.releases == 0)
+        } finally {
+          gate.resume.countDown()
+          teardown.join(5000)
+        }
+        check(!teardown.isAlive && recorder.muxer.closedBeforeCodec && recorder.codec.stopped)
+      } else {
+        recorder.stop()
+        gate.resume.countDown()
+      }
       callbackThread.join(5000)
       check(!callbackThread.isAlive) { "Callback did not finish" }
       if (codecFailure) check(failure.get() === error) { "CodecException was swallowed during stop" }
       else check(failure.get() == null) { "Stop race escaped from $phase: ${failure.get()}" }
     }
   }
-  RecorderHarness().apply {
+  RecorderHarness(started = false).apply {
     stop()
+    muxerState.registerTrack(MediaFormat(), false)
     output()
     output(MediaCodec.BUFFER_FLAG_CODEC_CONFIG)
     output(MediaCodec.BUFFER_FLAG_END_OF_STREAM, 0)
     format()
-    check(codec.reads == 0 && codec.releases == 0 && muxerState.writes == 0 && muxerState.formats == 0)
+    check(codec.reads == 0 && codec.releases == 0 && muxer.writes == 0 && muxer.formats == 0)
   }
   println("ok - recorder callbacks preserve normal output, EOS and real errors while surviving queued/in-flight teardown races")
 }

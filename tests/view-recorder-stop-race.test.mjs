@@ -23,7 +23,9 @@ test("installed Android recorder callbacks survive stop races without hiding act
   try {
     const callback = between(installedSource, "object : MediaCodec.Callback() {", "\n          },\n          callbackHandler,") + "\n          }";
     const release = between(installedSource, "private fun releaseSession(session: EncoderSession) {", "\n\n  override fun invalidate()");
+    const muxerState = between(installedSource, "private class MuxerState(", "\n\n// ── Drain audio encoder");
     const fixture = fs.readFileSync(path.join(root, "tests/fixtures/view-recorder-callback-harness.kt"), "utf8")
+      .replace("__RECORDER_MUXER_STATE__", () => muxerState)
       .replace("__RECORDER_CALLBACK__", () => callback)
       .replace("__RELEASE_SESSION__", () => release);
     const input = path.join(directory, "RecorderStopRace.kt");
