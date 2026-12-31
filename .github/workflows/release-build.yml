@@ -125,6 +125,13 @@ jobs:
           print("KST batch:",batch)
           print("This job requests a downstream signed AAB build. Play will not be changed by this job.")
           PY
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require a successful OS matrix if started on this main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/check_os_qa_gate.py "$EXPECTED_MAIN_SHA"
       - name: Dispatch existing signed AAB build-only mode
         env:
           GH_TOKEN: ${{ github.token }}

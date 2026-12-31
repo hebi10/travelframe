@@ -730,7 +730,10 @@ const github = {
     git: {getRef: async () => ({data:{object:{sha:input.main}}})},
     actions: {
       getWorkflowRun: async () => ({data:input.native}),
-      listJobsForWorkflowRun: async () => ({data:input.jobs}),
+      listJobsForWorkflowRunAttempt: async opts => {
+        if (opts.attempt_number !== input.attempt) throw Error('Wrong attempt');
+        return {data:input.jobs};
+      },
       listWorkflowRunArtifacts: async () => ({})
     }
   },
@@ -787,6 +790,17 @@ class MockedGithubAggregateTest(unittest.TestCase):
                                 text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)
+
+    def test_full_rerun_cannot_borrow_one_artifact_from_an_earlier_attempt(self):
+        fixture = self.fixture()
+        fixture["attempt"] = 2
+        for item in fixture["artifacts"][1:]:
+            item["name"] = item["name"][:-1] + "2"
+        report = self.run_mock(fixture)["report"]
+        self.assertEqual(report["result"], "FAIL")
+        self.assertEqual(report["missingArtifacts"], ["os-qa-provenance-701-2"])
+        fixture["artifacts"][0]["name"] = "os-qa-provenance-701-2"
+        self.assertEqual(self.run_mock(fixture)["report"]["result"], "PASS")
 
     def test_requires_all_90_jobs_and_89_uploaded_artifacts(self):
         fixture = self.fixture()

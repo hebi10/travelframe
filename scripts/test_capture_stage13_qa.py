@@ -569,21 +569,37 @@ class Stage13CaptureTest(unittest.TestCase):
 
     def test_c4_reference_adjustment_uses_existing_accessible_opacity_control(self):
         device = Mock()
-        device.dump.return_value = (
-            '<hierarchy><node content-desc="기준 사진 투명도 42퍼센트"/></hierarchy>'
-        )
-        stage13.open_camera_reference_setup(device)
+        device.viewport.return_value = (0, 24, 720, 1500)
+        button = ('<node content-desc="기준 사진 투명도 42퍼센트" clickable="true" '
+                  'enabled="true" bounds="[100,100][400,200]"/>')
+        device.dump.side_effect = ["<hierarchy/>", "<hierarchy>" + button +
+                                   button.replace("100,100", "100,0") + "</hierarchy>"]
+        device.open_control.return_value = button.replace(
+            "기준 사진 투명도 42퍼센트", "기준 사진 위치 및 투명도 설정 완료")
+        with patch.object(stage13.time, "sleep"):
+            stage13.open_camera_reference_setup(device)
         device.open_control.assert_called_once_with(
             "기준 사진 투명도 42퍼센트", ["기준 사진 조정", "확인"]
         )
         self.assertIn("camera-reference-adjust", [item[0] for item in stage13.CASES])
+        device.dump.side_effect = [button]
+        device.open_control.return_value = "<hierarchy/>"
+        with self.assertRaisesRegex(RuntimeError, "설정 완료"):
+            stage13.open_camera_reference_setup(device)
 
     def test_c4_reference_adjustment_requires_one_unambiguous_source(self):
-        device = Mock()
-        device.dump.return_value = '<hierarchy><node content-desc="다른 동작"/></hierarchy>'
-        with self.assertRaisesRegex(RuntimeError, "Exactly one reference photo"):
-            stage13.open_camera_reference_setup(device)
-        device.open_control.assert_not_called()
+        button = ('<node content-desc="기준 사진 투명도 42퍼센트" clickable="true" '
+                  'enabled="true" bounds="[100,100][400,200]"/>')
+        for nodes in ["", button * 2, button.replace("true", "false"),
+                      button.replace("100,100", "100,0"),
+                      button.replace("<node", '<node visible-to-user="false"')]:
+            with self.subTest(nodes=nodes), patch.object(stage13.time, "monotonic", side_effect=[0, 13]):
+                device = Mock()
+                device.viewport.return_value = (0, 24, 720, 1500)
+                device.dump.return_value = "<hierarchy>" + nodes + "</hierarchy>"
+                with self.assertRaisesRegex(RuntimeError, "Exactly one reference photo"):
+                    stage13.open_camera_reference_setup(device)
+                device.open_control.assert_not_called()
 
     def test_c5_color_save_and_reset_are_visible_without_scrolling(self):
         device = Mock()
