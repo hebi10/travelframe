@@ -515,7 +515,7 @@ jobs:
         if: always() && hashFiles('artifacts/failed-emulators/**') != ''
         uses: actions/upload-artifact@v4
         with:
-          name: os-qa-recovery-${{ github.job }}-${{ matrix.api }}-${{ matrix.profile || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: os-qa-recovery-${{ github.job }}-${{ matrix.api }}-${{ env.RECOVERY_PROFILE || 'default' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/failed-emulators/
           if-no-files-found: error
           retention-days: 14
@@ -533,6 +533,7 @@ jobs:
         api: ['26', '27', '28', '29', '30', '31', '32', '33', '34', '36', '37.0']
         profile: [phone-360dp, phone-412dp, tablet-600dp, tablet-750dp]
     env:
+      RECOVERY_PROFILE: ${{ matrix.profile }}
       EXPECTED_MAIN_SHA: ${{ needs.prepare.outputs.source_sha }}
       EXPECTED_APK_SHA256: ${{ needs.prepare.outputs.apk_sha256 }}
       EXPECTED_ANDROID_SDK: ${{ matrix.api == '37.0' && '37' || matrix.api }}
